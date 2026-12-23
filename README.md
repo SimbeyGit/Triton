@@ -3,26 +3,71 @@
 Triton is a Win32 HTML document control. It builds as `Triton.dll` and
 supports OLE hosting, browser automation, editing and printing.
 
+## Screenshots
+
+**Rendering HTML in Mail Viewer.** Triton renders the newsletter's text
+and inline SVG illustration.
+
+![A Beacon Point newsletter with a lighthouse, sailboats and walking directions](screenshots/rendering-html.jpg)
+
+**Editing HTML in Send Mail.** The author has applied bold formatting to
+the selected text in Triton's editor.
+
+![An HTML draft with a schedule table and the words “sketchbook and a warm layer” selected while Bold is active](screenshots/editing-html.jpg)
+
+## Windows compatibility
+
+| Windows version | Triton support |
+| --- | --- |
+| Windows 11 | Full support, including scripting |
+| Windows 10 | Full support, including scripting |
+| Windows 8.1 | Supported without scripting |
+
+[Windows 8.1 is the minimum version](Triton/TritonRuntime.h). Scripting
+requires the [system Chakra runtime](https://blogs.windows.com/msedgedev/2015/05/18/using-chakra-for-scripting-applications-across-windows-10/)
+(`chakra.dll`) introduced in Windows 10. If the runtime is unavailable,
+Triton still works without scripting. Scripts are off by default. The host
+must allow them for each document load through
+[`DISPID_TRITON_ALLOWSCRIPTS`](Published/TritonHost.h).
+
 ## Build
 
-Open [Triton.sln](Triton/Triton.sln) in Visual Studio 2008 with the Win32
-C++ tools and Windows SDK installed. Build **Debug | Win32** and
-**Release | Win32** before running the tests. From a Visual Studio 2008 x86
-command prompt at the repository root, run
+Both solutions use the Win32 C++ tools and Windows SDK. They build
+[zlib](shared/zlib/zlib.h) as a static library for WOFF fonts. The
+[Gumbo parser](Triton/Gumbo/README.port.md), COM class factory, formatting
+and Base64 helpers compile into Triton. The graphics headers are under
+`tools`. Neither solution requires an external source tree.
+
+### Visual Studio 2008
+
+Open [Triton/Triton.sln](Triton/Triton.sln) and build **Debug | Win32** and
+**Release | Win32**. To build from the command line, run these commands
+from the repository root in a Visual Studio 2008 x86 command prompt.
 
 ```bat
 vcbuild.exe /nologo Triton\Triton.sln "Debug|Win32"
 vcbuild.exe /nologo Triton\Triton.sln "Release|Win32"
 ```
 
-The solution builds [zlib](shared/zlib/zlib.h) as a static library for WOFF
-fonts. The [Gumbo parser](Triton/Gumbo/README.port.md), COM class factory,
-formatting and Base64 helpers compile into Triton. The graphics headers used
-with this SDK are under `tools`. The build requires no external source tree.
-
 DLLs go to `target\Debug` and `target\Release`, import libraries to
-`target\lib`, and symbols to `target\pdb`. The control checks for Windows 8.1
-or later and uses the matching x86 Visual C++ 2008 runtime.
+`target\lib`, and symbols to `target\pdb`. This build requires the x86
+Visual C++ 2008 runtime.
+
+### Visual Studio 2010
+
+Open [Triton/VS2010/Triton.sln](Triton/VS2010/Triton.sln) and build
+**Debug | Win32** and **Release | Win32** with the `v100` toolset.
+To build from the command line, run these commands from the repository
+root in a Visual Studio 2010 x86 command prompt.
+
+```bat
+msbuild.exe Triton\VS2010\Triton.sln /p:Configuration=Debug /p:Platform=Win32
+msbuild.exe Triton\VS2010\Triton.sln /p:Configuration=Release /p:Platform=Win32
+```
+
+Each configuration writes `Triton.dll`, `Triton.lib`, `Triton.pdb` and
+`zlib.lib` to `target\VS2010\Debug` or `target\VS2010\Release`.
+This build requires the x86 Visual C++ 2010 runtime.
 
 ## Hosting
 
@@ -37,9 +82,11 @@ contracts shared with existing hosts.
 
 ## Tests
 
-Run these commands from the repository root in PowerShell. The document test
-builds the executable used by the loopback test. The latter needs Python 3
-and builds a WOFF fixture from the local Consolas font.
+The test scripts use the Visual Studio 2008 tools and output paths. Build
+both [Visual Studio 2008](#visual-studio-2008) configurations first, then
+run these commands from the repository root in PowerShell. The document
+test builds the executable used by the loopback test. The latter needs
+Python 3 and builds a WOFF fixture from the local Consolas font.
 
 ```powershell
 .\tests\Triton\RunBase64.cmd
