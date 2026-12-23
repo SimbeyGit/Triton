@@ -1,0 +1,663 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="Library">
+      <UniqueIdentifier>{BB0CC662-86DC-53B6-8B1C-3547B8C09F06}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Library\Core">
+      <UniqueIdentifier>{2E6EC373-3310-5223-847D-503DE061ABE5}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Library\ActiveX">
+      <UniqueIdentifier>{2C2B028A-53CC-5119-B972-F397E79DA448}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Library\Util">
+      <UniqueIdentifier>{A4226C23-FEC9-522B-A774-D42CBD70FE49}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Gumbo">
+      <UniqueIdentifier>{618D0C15-8A77-558A-B9B5-9F2E2576C033}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Source Files">
+      <UniqueIdentifier>{471EE880-FE38-5E78-B623-7B2A40BA841A}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Header Files">
+      <UniqueIdentifier>{46BDD77F-2A31-5C8A-A687-1277B9FC088F}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="JavaScript">
+      <UniqueIdentifier>{A8E5F33A-0239-5C6A-9BD8-29C9800490A7}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Resource Files">
+      <UniqueIdentifier>{3A26BA0C-7796-508B-A271-89CF5A273696}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Published">
+      <UniqueIdentifier>{905A8683-4B05-5CBF-8516-505683D21E01}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\shared\library\core\Assert.cpp">
+      <Filter>Library\Core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\shared\library\core\BaseStream.cpp">
+      <Filter>Library\Core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\shared\library\core\BaseUnknown.cpp">
+      <Filter>Library\Core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\shared\library\core\CoreDefs.cpp">
+      <Filter>Library\Core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\shared\library\core\Endian.cpp">
+      <Filter>Library\Core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\shared\library\util\Formatting.cpp">
+      <Filter>Library\Core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\shared\library\util\TextHelpers.cpp">
+      <Filter>Library\Core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\shared\library\ActiveX\ClassFactory.cpp">
+      <Filter>Library\ActiveX</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\shared\library\ActiveX\DLLServer.cpp">
+      <Filter>Library\ActiveX</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\shared\library\util\Shell.cpp">
+      <Filter>Library\Util</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\shared\library\StreamCoding.cpp">
+      <Filter>Library\Util</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Gumbo\attribute.cpp">
+      <Filter>Gumbo</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Gumbo\char_ref.cpp">
+      <Filter>Gumbo</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Gumbo\char_ref_gperf.cpp">
+      <Filter>Gumbo</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Gumbo\error.cpp">
+      <Filter>Gumbo</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Gumbo\parser.cpp">
+      <Filter>Gumbo</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Gumbo\string_buffer.cpp">
+      <Filter>Gumbo</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Gumbo\string_piece.cpp">
+      <Filter>Gumbo</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Gumbo\tag.cpp">
+      <Filter>Gumbo</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Gumbo\tokenizer.cpp">
+      <Filter>Gumbo</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Gumbo\utf8.cpp">
+      <Filter>Gumbo</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Gumbo\util.cpp">
+      <Filter>Gumbo</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Gumbo\vector.cpp">
+      <Filter>Gumbo</Filter>
+    </ClCompile>
+    <ClCompile Include="..\DllMain.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonAccessibility.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonAccessibleRange.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonBoundaries.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonBrowser.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonBrowserEvents.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonClipboardImages.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonContextMenu.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonControl.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonCookies.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonCss.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonCurrentStyle.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonDialogs.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonDisclosure.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonDocument.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonDocumentLoad.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonDomEvents.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonDragDrop.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonEditing.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonFactory.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonFind.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonFlexLayout.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonFonts.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonForms.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonFormText.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonFormWindows.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonGradient.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonGrapheme.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonHtmlDom.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonInlineFrames.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonInlineLayout.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonInlineSpelling.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonInput.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonInteraction.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonMarkup.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonObjectEditing.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonPagination.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonPositioning.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonPrintCommands.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonPrintDecorations.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonPrintDisplay.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonPrinterSettings.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonPrintJob.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonPrintManager.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonPrintPreview.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonPrintSnapshot.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonPrintText.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonRendering.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonResources.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonScript.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonSelection.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonSpellReview.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonSpellText.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonSpellWork.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonStructuralEdit.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonSvg.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonTableBorders.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonTableLayout.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonTextContent.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonTextServices.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonTransfer.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonUrlLoad.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonViewportInput.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonWindowsPrint.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\TritonWindowsSpell.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\..\shared\library\ActiveX\ClassFactory.h">
+      <Filter>Library\ActiveX</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\shared\library\ActiveX\DLLServer.h">
+      <Filter>Library\ActiveX</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\shared\library\util\Shell.h">
+      <Filter>Library\Util</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\shared\library\util\StackBSTR.h">
+      <Filter>Library\Util</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\shared\library\StreamCoding.h">
+      <Filter>Library\Util</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Gumbo\attribute.h">
+      <Filter>Gumbo</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Gumbo\char_ref.h">
+      <Filter>Gumbo</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Gumbo\compat.h">
+      <Filter>Gumbo</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Gumbo\error.h">
+      <Filter>Gumbo</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Gumbo\exports.h">
+      <Filter>Gumbo</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Gumbo\gumbo.h">
+      <Filter>Gumbo</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Gumbo\insertion_mode.h">
+      <Filter>Gumbo</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Gumbo\parser.h">
+      <Filter>Gumbo</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Gumbo\string_buffer.h">
+      <Filter>Gumbo</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Gumbo\string_piece.h">
+      <Filter>Gumbo</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Gumbo\tag_enum.h">
+      <Filter>Gumbo</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Gumbo\tag_gperf.h">
+      <Filter>Gumbo</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Gumbo\tag_sets.h">
+      <Filter>Gumbo</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Gumbo\tag_sizes.h">
+      <Filter>Gumbo</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Gumbo\tag_strings.h">
+      <Filter>Gumbo</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Gumbo\token_type.h">
+      <Filter>Gumbo</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Gumbo\tokenizer.h">
+      <Filter>Gumbo</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Gumbo\tokenizer_states.h">
+      <Filter>Gumbo</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Gumbo\utf8.h">
+      <Filter>Gumbo</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Gumbo\util.h">
+      <Filter>Gumbo</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Gumbo\vector.h">
+      <Filter>Gumbo</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonAccessibility.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonCssMath.inl">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonCssVariables.inl">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonDataTransfer.inl">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonDetached.inl">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonDomMoves.inl">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonDomStorage.inl">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonGridLayout.inl">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonGridStyle.inl">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonInertMarkup.inl">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonInlineStyle.inl">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonElementEvents.inl">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonLiveProjection.inl">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonLiveTree.inl">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonScriptBindings.inl">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonScriptData.inl">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonScriptHtml.inl">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonScriptNetwork.inl">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonScriptNodes.inl">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonScriptQuery.inl">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonScriptSources.inl">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonScriptStyle.inl">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonUiaIds.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonAutomation.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonRuntime.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonBoundaries.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonBrowserEvents.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonChakra.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonControl.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonCss.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonDisclosure.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonDisclosureResources.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonDocument.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonDomEvents.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonEditingResources.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonFactory.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonFonts.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonFormInterfaces.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonForms.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonFrameAbi.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonGradient.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonGrapheme.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonGraphemeData.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonHtmlDom.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonHtmlInterfaces.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonInlineSpelling.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonInput.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonLanguages.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonLivePrint.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonPagination.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonPrintDecorations.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonPrintDisplay.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonPrinterSettings.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonPrintJob.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonPrintManager.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonPrintManagerAbi.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonPrintPreview.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonPrintResources.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonRendering.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonResources.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonScriptDiagnostics.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonScriptSite.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonSelection.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonSpellProvider.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonSpellText.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonSpellWork.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonSvg.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonTableBorders.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonTextContent.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonTransfer.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonUrlLoad.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonWindowsPrint.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonWindowsPrintAbi.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonBootstrap.h">
+      <Filter>JavaScript</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonScriptOperations.h">
+      <Filter>JavaScript</Filter>
+    </ClInclude>
+    <ClInclude Include="..\TritonScriptResources.h">
+      <Filter>JavaScript</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Published\InternetProtocol.h">
+      <Filter>Published</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Published\TritonAPI.h">
+      <Filter>Published</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Published\TritonHost.h">
+      <Filter>Published</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\Published\TritonPrintAPI.h">
+      <Filter>Published</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\Triton.def">
+      <Filter>Source Files</Filter>
+    </None>
+    <None Include="..\JavaScript\Data.js">
+      <Filter>JavaScript</Filter>
+    </None>
+    <None Include="..\JavaScript\Events.js">
+      <Filter>JavaScript</Filter>
+    </None>
+    <None Include="..\JavaScript\Factory.js">
+      <Filter>JavaScript</Filter>
+    </None>
+    <None Include="..\JavaScript\Html.js">
+      <Filter>JavaScript</Filter>
+    </None>
+    <None Include="..\JavaScript\Node.js">
+      <Filter>JavaScript</Filter>
+    </None>
+    <None Include="..\JavaScript\Primitives.js">
+      <Filter>JavaScript</Filter>
+    </None>
+    <None Include="..\JavaScript\Query.js">
+      <Filter>JavaScript</Filter>
+    </None>
+    <None Include="..\JavaScript\Style.js">
+      <Filter>JavaScript</Filter>
+    </None>
+    <None Include="..\TritonPrint.ico">
+      <Filter>Resource Files</Filter>
+    </None>
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="..\Triton.rc">
+      <Filter>Resource Files</Filter>
+    </ResourceCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <Midl Include="..\TritonBrowser.idl">
+      <Filter>Resource Files</Filter>
+    </Midl>
+  </ItemGroup>
+</Project>

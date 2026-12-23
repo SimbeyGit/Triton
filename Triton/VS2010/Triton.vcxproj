@@ -1,0 +1,346 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|Win32">
+      <Configuration>Debug</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|Win32">
+      <Configuration>Release</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{C35C5612-3B01-44DA-9E13-6FDBAA1DCE0A}</ProjectGuid>
+    <Keyword>Win32Proj</Keyword>
+    <RootNamespace>Triton</RootNamespace>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>v100</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v100</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings" />
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup Label="UserMacros" />
+  <PropertyGroup>
+    <OutDir>$(ProjectDir)..\..\target\VS2010\$(Configuration)\</OutDir>
+    <IntDir>$(OutDir)obj\$(ProjectName)\</IntDir>
+    <LinkIncremental>false</LinkIncremental>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <!-- Load the Windows SDK DXGI_FORMAT before the bundled D2D header uses the same include guard. -->
+    <ClCompile>
+      <ForcedIncludeFiles>dxgiformat.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
+    <ClCompile>
+      <Optimization>Disabled</Optimization>
+      <AdditionalIncludeDirectories>..\..\shared;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>WIN32;_DEBUG;_WINDOWS;_USRDLL;UNICODE;_UNICODE;TRITON_EXPORTS;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <MinimalRebuild>false</MinimalRebuild>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <ExceptionHandling>false</ExceptionHandling>
+      <BasicRuntimeChecks>EnableFastChecks</BasicRuntimeChecks>
+      <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <WarningLevel>Level4</WarningLevel>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <CompileAs>CompileAsCpp</CompileAs>
+    </ClCompile>
+    <Midl>
+      <TargetEnvironment>Win32</TargetEnvironment>
+      <OutputDirectory>$(IntDir)</OutputDirectory>
+      <TypeLibraryName>TritonBrowser.tlb</TypeLibraryName>
+    </Midl>
+    <ResourceCompile>
+      <AdditionalIncludeDirectories>$(IntDir);..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
+    <Link>
+      <AdditionalDependencies>ole32.lib;oleaut32.lib;uuid.lib;shlwapi.lib;shell32.lib;wininet.lib;urlmon.lib;delayimp.lib;windowscodecs.lib;xmllite.lib;comctl32.lib;comdlg32.lib;oleacc.lib;uiautomationcore.lib;winspool.lib;gdi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <ModuleDefinitionFile>..\Triton.def</ModuleDefinitionFile>
+      <DelayLoadDLLs>wininet.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <SubSystem>Windows</SubSystem>
+      <RandomizedBaseAddress>true</RandomizedBaseAddress>
+      <DataExecutionPrevention>true</DataExecutionPrevention>
+      <TargetMachine>MachineX86</TargetMachine>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
+    <ClCompile>
+      <Optimization>MaxSpeed</Optimization>
+      <AdditionalIncludeDirectories>..\..\shared;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>WIN32;NDEBUG;_WINDOWS;_USRDLL;UNICODE;_UNICODE;TRITON_EXPORTS;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <MinimalRebuild>false</MinimalRebuild>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <ExceptionHandling>false</ExceptionHandling>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <WarningLevel>Level4</WarningLevel>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <CompileAs>CompileAsCpp</CompileAs>
+    </ClCompile>
+    <Midl>
+      <TargetEnvironment>Win32</TargetEnvironment>
+      <OutputDirectory>$(IntDir)</OutputDirectory>
+      <TypeLibraryName>TritonBrowser.tlb</TypeLibraryName>
+    </Midl>
+    <ResourceCompile>
+      <AdditionalIncludeDirectories>$(IntDir);..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
+    <Link>
+      <AdditionalDependencies>ole32.lib;oleaut32.lib;uuid.lib;shlwapi.lib;shell32.lib;wininet.lib;urlmon.lib;delayimp.lib;windowscodecs.lib;xmllite.lib;comctl32.lib;comdlg32.lib;oleacc.lib;uiautomationcore.lib;winspool.lib;gdi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <ModuleDefinitionFile>..\Triton.def</ModuleDefinitionFile>
+      <DelayLoadDLLs>wininet.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <SubSystem>Windows</SubSystem>
+      <LinkTimeCodeGeneration>UseLinkTimeCodeGeneration</LinkTimeCodeGeneration>
+      <RandomizedBaseAddress>true</RandomizedBaseAddress>
+      <DataExecutionPrevention>true</DataExecutionPrevention>
+      <TargetMachine>MachineX86</TargetMachine>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\shared\library\core\Assert.cpp" />
+    <ClCompile Include="..\..\shared\library\core\BaseStream.cpp" />
+    <ClCompile Include="..\..\shared\library\core\BaseUnknown.cpp" />
+    <ClCompile Include="..\..\shared\library\core\CoreDefs.cpp">
+      <DisableSpecificWarnings Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">4100;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+    </ClCompile>
+    <ClCompile Include="..\..\shared\library\core\Endian.cpp" />
+    <ClCompile Include="..\..\shared\library\util\Formatting.cpp" />
+    <ClCompile Include="..\..\shared\library\util\TextHelpers.cpp" />
+    <ClCompile Include="..\..\shared\library\ActiveX\ClassFactory.cpp" />
+    <ClCompile Include="..\..\shared\library\ActiveX\DLLServer.cpp" />
+    <ClCompile Include="..\..\shared\library\util\Shell.cpp" />
+    <ClCompile Include="..\..\shared\library\StreamCoding.cpp" />
+    <ClCompile Include="..\Gumbo\attribute.cpp" />
+    <ClCompile Include="..\Gumbo\char_ref.cpp" />
+    <ClCompile Include="..\Gumbo\char_ref_gperf.cpp" />
+    <ClCompile Include="..\Gumbo\error.cpp" />
+    <ClCompile Include="..\Gumbo\parser.cpp" />
+    <ClCompile Include="..\Gumbo\string_buffer.cpp" />
+    <ClCompile Include="..\Gumbo\string_piece.cpp" />
+    <ClCompile Include="..\Gumbo\tag.cpp" />
+    <ClCompile Include="..\Gumbo\tokenizer.cpp" />
+    <ClCompile Include="..\Gumbo\utf8.cpp" />
+    <ClCompile Include="..\Gumbo\util.cpp" />
+    <ClCompile Include="..\Gumbo\vector.cpp" />
+    <ClCompile Include="..\DllMain.cpp" />
+    <ClCompile Include="..\TritonAccessibility.cpp" />
+    <ClCompile Include="..\TritonAccessibleRange.cpp" />
+    <ClCompile Include="..\TritonBoundaries.cpp" />
+    <ClCompile Include="..\TritonBrowser.cpp" />
+    <ClCompile Include="..\TritonBrowserEvents.cpp" />
+    <ClCompile Include="..\TritonClipboardImages.cpp" />
+    <ClCompile Include="..\TritonContextMenu.cpp" />
+    <ClCompile Include="..\TritonControl.cpp" />
+    <ClCompile Include="..\TritonCookies.cpp" />
+    <ClCompile Include="..\TritonCss.cpp" />
+    <ClCompile Include="..\TritonCurrentStyle.cpp" />
+    <ClCompile Include="..\TritonDialogs.cpp" />
+    <ClCompile Include="..\TritonDisclosure.cpp" />
+    <ClCompile Include="..\TritonDocument.cpp" />
+    <ClCompile Include="..\TritonDocumentLoad.cpp" />
+    <ClCompile Include="..\TritonDomEvents.cpp" />
+    <ClCompile Include="..\TritonDragDrop.cpp" />
+    <ClCompile Include="..\TritonEditing.cpp" />
+    <ClCompile Include="..\TritonFactory.cpp" />
+    <ClCompile Include="..\TritonFind.cpp" />
+    <ClCompile Include="..\TritonFlexLayout.cpp" />
+    <ClCompile Include="..\TritonFonts.cpp" />
+    <ClCompile Include="..\TritonForms.cpp" />
+    <ClCompile Include="..\TritonFormText.cpp" />
+    <ClCompile Include="..\TritonFormWindows.cpp" />
+    <ClCompile Include="..\TritonGradient.cpp" />
+    <ClCompile Include="..\TritonGrapheme.cpp" />
+    <ClCompile Include="..\TritonHtmlDom.cpp" />
+    <ClCompile Include="..\TritonInlineFrames.cpp" />
+    <ClCompile Include="..\TritonInlineLayout.cpp" />
+    <ClCompile Include="..\TritonInlineSpelling.cpp" />
+    <ClCompile Include="..\TritonInput.cpp" />
+    <ClCompile Include="..\TritonInteraction.cpp" />
+    <ClCompile Include="..\TritonMarkup.cpp" />
+    <ClCompile Include="..\TritonObjectEditing.cpp" />
+    <ClCompile Include="..\TritonPagination.cpp" />
+    <ClCompile Include="..\TritonPositioning.cpp" />
+    <ClCompile Include="..\TritonPrintCommands.cpp" />
+    <ClCompile Include="..\TritonPrintDecorations.cpp" />
+    <ClCompile Include="..\TritonPrintDisplay.cpp" />
+    <ClCompile Include="..\TritonPrinterSettings.cpp" />
+    <ClCompile Include="..\TritonPrintJob.cpp" />
+    <ClCompile Include="..\TritonPrintManager.cpp" />
+    <ClCompile Include="..\TritonPrintPreview.cpp" />
+    <ClCompile Include="..\TritonPrintSnapshot.cpp" />
+    <ClCompile Include="..\TritonPrintText.cpp" />
+    <ClCompile Include="..\TritonRendering.cpp" />
+    <ClCompile Include="..\TritonResources.cpp" />
+    <ClCompile Include="..\TritonScript.cpp" />
+    <ClCompile Include="..\TritonSelection.cpp" />
+    <ClCompile Include="..\TritonSpellReview.cpp" />
+    <ClCompile Include="..\TritonSpellText.cpp" />
+    <ClCompile Include="..\TritonSpellWork.cpp" />
+    <ClCompile Include="..\TritonStructuralEdit.cpp" />
+    <ClCompile Include="..\TritonSvg.cpp" />
+    <ClCompile Include="..\TritonTableBorders.cpp" />
+    <ClCompile Include="..\TritonTableLayout.cpp" />
+    <ClCompile Include="..\TritonTextContent.cpp" />
+    <ClCompile Include="..\TritonTextServices.cpp" />
+    <ClCompile Include="..\TritonTransfer.cpp" />
+    <ClCompile Include="..\TritonUrlLoad.cpp" />
+    <ClCompile Include="..\TritonViewportInput.cpp" />
+    <ClCompile Include="..\TritonWindowsPrint.cpp" />
+    <ClCompile Include="..\TritonWindowsSpell.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\..\shared\library\ActiveX\ClassFactory.h" />
+    <ClInclude Include="..\..\shared\library\ActiveX\DLLServer.h" />
+    <ClInclude Include="..\..\shared\library\util\Shell.h" />
+    <ClInclude Include="..\..\shared\library\util\StackBSTR.h" />
+    <ClInclude Include="..\..\shared\library\StreamCoding.h" />
+    <ClInclude Include="..\Gumbo\attribute.h" />
+    <ClInclude Include="..\Gumbo\char_ref.h" />
+    <ClInclude Include="..\Gumbo\compat.h" />
+    <ClInclude Include="..\Gumbo\error.h" />
+    <ClInclude Include="..\Gumbo\exports.h" />
+    <ClInclude Include="..\Gumbo\gumbo.h" />
+    <ClInclude Include="..\Gumbo\insertion_mode.h" />
+    <ClInclude Include="..\Gumbo\parser.h" />
+    <ClInclude Include="..\Gumbo\string_buffer.h" />
+    <ClInclude Include="..\Gumbo\string_piece.h" />
+    <ClInclude Include="..\Gumbo\tag_enum.h" />
+    <ClInclude Include="..\Gumbo\tag_gperf.h" />
+    <ClInclude Include="..\Gumbo\tag_sets.h" />
+    <ClInclude Include="..\Gumbo\tag_sizes.h" />
+    <ClInclude Include="..\Gumbo\tag_strings.h" />
+    <ClInclude Include="..\Gumbo\token_type.h" />
+    <ClInclude Include="..\Gumbo\tokenizer.h" />
+    <ClInclude Include="..\Gumbo\tokenizer_states.h" />
+    <ClInclude Include="..\Gumbo\utf8.h" />
+    <ClInclude Include="..\Gumbo\util.h" />
+    <ClInclude Include="..\Gumbo\vector.h" />
+    <ClInclude Include="..\TritonAccessibility.h" />
+    <ClInclude Include="..\TritonCssMath.inl" />
+    <ClInclude Include="..\TritonCssVariables.inl" />
+    <ClInclude Include="..\TritonDataTransfer.inl" />
+    <ClInclude Include="..\TritonDetached.inl" />
+    <ClInclude Include="..\TritonDomMoves.inl" />
+    <ClInclude Include="..\TritonDomStorage.inl" />
+    <ClInclude Include="..\TritonGridLayout.inl" />
+    <ClInclude Include="..\TritonGridStyle.inl" />
+    <ClInclude Include="..\TritonInertMarkup.inl" />
+    <ClInclude Include="..\TritonInlineStyle.inl" />
+    <ClInclude Include="..\TritonElementEvents.inl" />
+    <ClInclude Include="..\TritonLiveProjection.inl" />
+    <ClInclude Include="..\TritonLiveTree.inl" />
+    <ClInclude Include="..\TritonScriptBindings.inl" />
+    <ClInclude Include="..\TritonScriptData.inl" />
+    <ClInclude Include="..\TritonScriptHtml.inl" />
+    <ClInclude Include="..\TritonScriptNetwork.inl" />
+    <ClInclude Include="..\TritonScriptNodes.inl" />
+    <ClInclude Include="..\TritonScriptQuery.inl" />
+    <ClInclude Include="..\TritonScriptSources.inl" />
+    <ClInclude Include="..\TritonScriptStyle.inl" />
+    <ClInclude Include="..\TritonUiaIds.h" />
+    <ClInclude Include="..\TritonAutomation.h" />
+    <ClInclude Include="..\TritonRuntime.h" />
+    <ClInclude Include="..\TritonBoundaries.h" />
+    <ClInclude Include="..\TritonBrowserEvents.h" />
+    <ClInclude Include="..\TritonChakra.h" />
+    <ClInclude Include="..\TritonControl.h" />
+    <ClInclude Include="..\TritonCss.h" />
+    <ClInclude Include="..\TritonDisclosure.h" />
+    <ClInclude Include="..\TritonDisclosureResources.h" />
+    <ClInclude Include="..\TritonDocument.h" />
+    <ClInclude Include="..\TritonDomEvents.h" />
+    <ClInclude Include="..\TritonEditingResources.h" />
+    <ClInclude Include="..\TritonFactory.h" />
+    <ClInclude Include="..\TritonFonts.h" />
+    <ClInclude Include="..\TritonFormInterfaces.h" />
+    <ClInclude Include="..\TritonForms.h" />
+    <ClInclude Include="..\TritonFrameAbi.h" />
+    <ClInclude Include="..\TritonGradient.h" />
+    <ClInclude Include="..\TritonGrapheme.h" />
+    <ClInclude Include="..\TritonGraphemeData.h" />
+    <ClInclude Include="..\TritonHtmlDom.h" />
+    <ClInclude Include="..\TritonHtmlInterfaces.h" />
+    <ClInclude Include="..\TritonInlineSpelling.h" />
+    <ClInclude Include="..\TritonInput.h" />
+    <ClInclude Include="..\TritonLanguages.h" />
+    <ClInclude Include="..\TritonLivePrint.h" />
+    <ClInclude Include="..\TritonPagination.h" />
+    <ClInclude Include="..\TritonPrintDecorations.h" />
+    <ClInclude Include="..\TritonPrintDisplay.h" />
+    <ClInclude Include="..\TritonPrinterSettings.h" />
+    <ClInclude Include="..\TritonPrintJob.h" />
+    <ClInclude Include="..\TritonPrintManager.h" />
+    <ClInclude Include="..\TritonPrintManagerAbi.h" />
+    <ClInclude Include="..\TritonPrintPreview.h" />
+    <ClInclude Include="..\TritonPrintResources.h" />
+    <ClInclude Include="..\TritonRendering.h" />
+    <ClInclude Include="..\TritonResources.h" />
+    <ClInclude Include="..\TritonScriptDiagnostics.h" />
+    <ClInclude Include="..\TritonScriptSite.h" />
+    <ClInclude Include="..\TritonSelection.h" />
+    <ClInclude Include="..\TritonSpellProvider.h" />
+    <ClInclude Include="..\TritonSpellText.h" />
+    <ClInclude Include="..\TritonSpellWork.h" />
+    <ClInclude Include="..\TritonSvg.h" />
+    <ClInclude Include="..\TritonTableBorders.h" />
+    <ClInclude Include="..\TritonTextContent.h" />
+    <ClInclude Include="..\TritonTransfer.h" />
+    <ClInclude Include="..\TritonUrlLoad.h" />
+    <ClInclude Include="..\TritonWindowsPrint.h" />
+    <ClInclude Include="..\TritonWindowsPrintAbi.h" />
+    <ClInclude Include="..\TritonBootstrap.h" />
+    <ClInclude Include="..\TritonScriptOperations.h" />
+    <ClInclude Include="..\TritonScriptResources.h" />
+    <ClInclude Include="..\..\Published\InternetProtocol.h" />
+    <ClInclude Include="..\..\Published\TritonAPI.h" />
+    <ClInclude Include="..\..\Published\TritonHost.h" />
+    <ClInclude Include="..\..\Published\TritonPrintAPI.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\Triton.def" />
+    <None Include="..\JavaScript\Data.js" />
+    <None Include="..\JavaScript\Events.js" />
+    <None Include="..\JavaScript\Factory.js" />
+    <None Include="..\JavaScript\Html.js" />
+    <None Include="..\JavaScript\Node.js" />
+    <None Include="..\JavaScript\Primitives.js" />
+    <None Include="..\JavaScript\Query.js" />
+    <None Include="..\JavaScript\Style.js" />
+    <None Include="..\TritonPrint.ico" />
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="..\Triton.rc" />
+  </ItemGroup>
+  <ItemGroup>
+    <Midl Include="..\TritonBrowser.idl" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="zlib.vcxproj">
+      <Project>{86A47905-2A09-4086-997D-6C4C2BA18DF1}</Project>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <LinkLibraryDependencies>true</LinkLibraryDependencies>
+    </ProjectReference>
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets" />
+</Project>

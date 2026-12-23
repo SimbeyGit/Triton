@@ -1,24 +1,20 @@
-# Triton and Canvas header ownership
+# Triton host interfaces
 
-Triton can operate as a standalone OLE control. Canvas can select Triton at
-runtime. In the original Shell tree, `Canvas/CanvasBackend.cpp` loads a sibling
-`Triton.dll`, resolves `GetTritonControlFactory`, and negotiates ABI version 3.
-`CTridentCanvas::Initialize` can fall back to Trident under the automatic
-policy. Neither the factory nor a standalone client needs a Canvas binary.
+Triton is a standalone OLE control. Hosts can include
+[TritonHost.h](../Published/TritonHost.h) for document and editing contracts
+and [InternetProtocol.h](../Published/InternetProtocol.h) for optional resource
+handlers. Both headers match the published Shell headers in Subversion.
+Neither requires Canvas headers or binaries.
 
-Three includes in the original Triton sources reverse that dependency at
-compile time. They import definitions from `Canvas/CanvasDocumentLifecycle.h`,
-`Canvas/CanvasResourceScheme.h` and `Published/CanvasAPI.h`. The standalone
-copy separates the contracts below using their existing binary identities.
-Original paths in this note are relative to `platform/Shell` in Subversion.
+## Triton contracts
 
-## Contracts Triton should publish
+Canvas is one example of a host. It can load a sibling `Triton.dll`, resolve
+`GetTritonControlFactory` and negotiate ABI version 3. Its automatic selection
+policy also allows fallback to Trident. Existing Canvas clients can keep the
+names in the first column. Standalone hosts use the second column.
+Calls below are synchronous on the owning single-threaded apartment.
 
-[TritonHost.h](../Published/TritonHost.h) defines the interfaces and constants
-needed by a host. Canvas is one possible implementation of that host. All calls
-below are synchronous on the owning single-threaded apartment.
-
-| Original name | Standalone name | Implementation and caller |
+| Canvas compatibility name | Triton name | Implementation and caller |
 | --- | --- | --- |
 | `ICanvasDocumentLifecycle` | `ITritonDocumentLifecycle` | The host queries the Triton control. [TritonDocumentLoad.cpp](../Triton/TritonDocumentLoad.cpp) handles the notifications. |
 | `ICanvasAuthoredMarkup` | `ITritonAuthoredMarkup` | The host queries the committed document. [TritonDocument.cpp](../Triton/TritonDocument.cpp) returns a consistent pair of strings. |
@@ -70,11 +66,11 @@ committed URL, input and browser. Consent starts false. Triton requires
 `S_OK`, `VARIANT_TRUE` and a still-current load. The grant covers classic
 scripts for that load only. Resource and data services have separate contracts.
 
-## Shared protocol and Canvas-specific API
+## Shared protocol
 
-Move the protocol types from `Published/CanvasAPI.h` into a neutral header
-shared by both projects. [InternetProtocol.h](../Published/InternetProtocol.h)
-shows the subset needed by Triton.
+[InternetProtocol.h](../Published/InternetProtocol.h) declares three COM
+interfaces. Their Win32 methods use plain `virtual HRESULT`. Implementations
+must preserve that calling convention and method order.
 
 - `IInternetProtocolHandler` (IID `85B20095-3EDD-4E6B-8C39-549D39E23A74`)
   supplies `CreateStream`. Triton implements this for clipboard images.
@@ -84,32 +80,16 @@ shows the subset needed by Triton.
   the extended handler, registers a per-document image handler and unregisters
   it on teardown. When the service is absent, eligible operations can use
   inline PNG data URLs.
-- `IInternetProtocolFactory` appears only as a pointer in the first extended
-  method. Triton uses a forward declaration. Keep the method in its original
-  slot even though Triton never calls it. In Subversion the shared header can
-  also carry the full factory declaration for clients that need it.
+- `IInternetProtocolFactory` (IID `F9649FDF-CEAB-40A1-9924-10C729F03284`)
+  exposes `RegisterProtocol` and `UnregisterProtocol`. Hosts can obtain it
+  through `IInternetProtocolHandlerEx::CreateInternetProtocolFactory`.
+  Triton uses the handler directly and needs no factory implementation.
 
-Keep `ICanvas`, `CanvasMode`, Canvas creation and registration functions,
-the toolbar DISPIDs, `DIID_DCanvasEvents`, and `IExternalLinkModifier` in
-Canvas. None is necessary for standalone Triton. The existing
-[TritonFactory.h](../Triton/TritonFactory.h) already owns
+## Compatibility
+
+[TritonFactory.h](../Triton/TritonFactory.h) defines
 `ITritonCanvasCapabilities`, `ITritonContentBootstrap` and `ITritonContentPolicy`.
-Its capability names describe a compatibility profile and do not require a host.
-
-## Suggested Subversion transition
-
-1. Give each declaration one owner. Put the five Triton contracts in
-   `Published/TritonHost.h` and the protocol declarations in
-   `Published/InternetProtocol.h`. Update Triton to include those headers
-   directly. Remove the duplicate definitions from `CanvasAPI.h`.
-2. Keep the old headers as forwarding includes, as Canvas already does for
-   `CanvasAuthoredMarkup.h` and `CanvasDialogCommands.h`. Preserve existing
-   source names with typedefs and constant aliases, including the four
-   command values and the DISPID. Retain every IID, base interface, method
-   order, calling convention, argument type and ownership rule. In particular,
-   the protocol methods use plain `virtual HRESULT` in the Win32 ABI.
-3. Build each project independently. Test a standalone host, a legacy Canvas
-   client with the new DLL, and automatic fallback with Triton absent. Include
-   moniker replacement, failed mode changes, serialization, clipboard handler
-   teardown and script consent. The standalone [document tests](../tests/Triton/Milestone2/DocumentTests.cpp)
-   exercise the lifecycle pair, authored strings and command discovery.
+The Canvas name identifies a compatibility profile. The standalone
+[document tests](../tests/Triton/Milestone2/DocumentTests.cpp) query that
+profile and exercise the lifecycle pair, authored strings and dialog command
+discovery without loading Canvas.
