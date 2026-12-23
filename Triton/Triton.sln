@@ -1,0 +1,33 @@
+Microsoft Visual Studio Solution File, Format Version 10.00
+# Visual Studio 2008
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Triton", "Triton.vcproj", "{C35C5612-3B01-44DA-9E13-6FDBAA1DCE0A}"
+	ProjectSection(ProjectDependencies) = postProject
+		{86A47905-2A09-4086-997D-6C4C2BA18DF1} = {86A47905-2A09-4086-997D-6C4C2BA18DF1}
+	EndProjectSection
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "zlib", "..\shared\zlib\zlib.vcproj", "{86A47905-2A09-4086-997D-6C4C2BA18DF1}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Shared", "Shared", "{E5D4DE60-3B7D-4E93-9352-ED1F2466A01F}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Win32 = Debug|Win32
+		Release|Win32 = Release|Win32
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{C35C5612-3B01-44DA-9E13-6FDBAA1DCE0A}.Debug|Win32.ActiveCfg = Debug|Win32
+		{C35C5612-3B01-44DA-9E13-6FDBAA1DCE0A}.Debug|Win32.Build.0 = Debug|Win32
+		{C35C5612-3B01-44DA-9E13-6FDBAA1DCE0A}.Release|Win32.ActiveCfg = Release|Win32
+		{C35C5612-3B01-44DA-9E13-6FDBAA1DCE0A}.Release|Win32.Build.0 = Release|Win32
+		{86A47905-2A09-4086-997D-6C4C2BA18DF1}.Debug|Win32.ActiveCfg = Debug|Win32
+		{86A47905-2A09-4086-997D-6C4C2BA18DF1}.Debug|Win32.Build.0 = Debug|Win32
+		{86A47905-2A09-4086-997D-6C4C2BA18DF1}.Release|Win32.ActiveCfg = Release|Win32
+		{86A47905-2A09-4086-997D-6C4C2BA18DF1}.Release|Win32.Build.0 = Release|Win32
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{86A47905-2A09-4086-997D-6C4C2BA18DF1} = {E5D4DE60-3B7D-4E93-9352-ED1F2466A01F}
+	EndGlobalSection
+EndGlobal

@@ -1,0 +1,82 @@
+import "exdisp.idl";
+import "mshtml.idl";
+#include <mshtmdid.h>
+
+#ifndef DISPID_IHTMLIFRAMEELEMENT3_CONTENTDOCUMENT
+// The VS2008 SDK predates the IE8 iframe interface. Match TritonFrameAbi.h.
+[
+	odl,
+	oleautomation,
+	dual,
+	uuid(30510433-98b5-11cf-bb82-00aa00bdce0b)
+]
+interface IHTMLIFrameElement3 : IDispatch
+{
+	[propget, id(DISPID_FRAMESITE + 1120)] HRESULT contentDocument([out, retval] IDispatch** p);
+	[propput, id(DISPID_FRAMESITE + 1121)] HRESULT src([in] BSTR v);
+	[propget, id(DISPID_FRAMESITE + 1121)] HRESULT src([out, retval] BSTR* p);
+	[propput, id(DISPID_FRAMESITE + 1122)] HRESULT longDesc([in] BSTR v);
+	[propget, id(DISPID_FRAMESITE + 1122)] HRESULT longDesc([out, retval] BSTR* p);
+	[propput, id(DISPID_FRAMESITE + 1123)] HRESULT frameBorder([in] BSTR v);
+	[propget, id(DISPID_FRAMESITE + 1123)] HRESULT frameBorder([out, retval] BSTR* p);
+};
+#endif
+
+[
+	uuid(278A126A-C617-499D-A59E-426B388DBDC3),
+	version(1.0)
+]
+library TritonBrowser
+{
+	importlib("stdole2.tlb");
+	interface IWebBrowser;
+	interface IWebBrowserApp;
+	interface IWebBrowser2;
+	dispinterface DWebBrowserEvents2;
+	interface IHTMLDocument2;
+	interface IHTMLDocument3;
+	interface IHTMLDocument5;
+	dispinterface DispHTMLDocument;
+	interface IHTMLWindow2;
+	interface IHTMLWindow4;
+	interface IHTMLFramesCollection2;
+	dispinterface DispHTMLWindow2;
+	interface IHTMLElement;
+	interface IHTMLElement2;
+	interface IHTMLElement3;
+	interface IHTMLDOMNode;
+	interface IHTMLDOMNode2;
+	interface IHTMLDOMTextNode;
+	dispinterface DispHTMLDOMTextNode;
+	dispinterface DispHTMLGenericElement;
+	interface IHTMLFrameBase;
+	interface IHTMLFrameBase2;
+	interface IHTMLIFrameElement;
+	interface IHTMLIFrameElement2;
+	interface IHTMLIFrameElement3;
+	dispinterface DispHTMLIFrame;
+	interface IHTMLFormElement;
+	interface IHTMLInputElement;
+	interface IHTMLSelectElement;
+	interface IHTMLOptionElement;
+	interface IHTMLTextAreaElement;
+	interface IHTMLButtonElement;
+	dispinterface DispHTMLFormElement;
+	dispinterface DispHTMLInputElement;
+	dispinterface DispHTMLSelectElement;
+	dispinterface DispHTMLOptionElement;
+	dispinterface DispHTMLTextAreaElement;
+	dispinterface DispHTMLButtonElement;
+	interface IHTMLElementCollection;
+	interface IHTMLDOMChildrenCollection;
+	interface IHTMLSelectionObject;
+	interface IHTMLTxtRange;
+	interface IHTMLControlRange;
+	interface IHTMLControlRange2;
+	interface IHTMLRect;
+	interface IHTMLRectCollection;
+	interface IHTMLCurrentStyle;
+	dispinterface HTMLDocumentEvents;
+	interface IHTMLEventObj;
+	dispinterface HTMLDocumentEvents2;
+};

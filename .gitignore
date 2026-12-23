@@ -1,0 +1,11 @@
+/target/
+/tests/results/
+Debug/
+Release/
+x64/
+.vs/
+*.ncb
+*.suo
+*.user
+*.aps
+*.sln.cache

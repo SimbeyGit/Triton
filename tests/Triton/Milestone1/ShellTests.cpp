@@ -1,0 +1,962 @@
+#include <windows.h>
+#include <ole2.h>
+#include <oleauto.h>
+#include <olectl.h>
+#include <exdisp.h>
+#include <exdispid.h>
+#include <mshtmhst.h>
+#include <mshtmcid.h>
+#include <mshtml.h>
+#include <stdio.h>
+#include "Triton/TritonFactory.h"
+#include "shared/library/core/BaseUnknown.h"
+#include "shared/library/util/StackBSTR.h"
+
+#define VerifyShell(condition) \
+	if(!(condition)) \
+	{ \
+		wprintf(L"FAIL at line %d: %hs\n", __LINE__, #condition); \
+		hr = E_FAIL; \
+		goto Cleanup; \
+	}
+
+class CTestSite : public CBaseUnknown, public IOleClientSite, public IOleInPlaceSite, public IDocHostUIHandler, public IOleInPlaceFrame
+{
+public:
+	HWND m_hwnd;
+	HRESULT m_hrCanActivate;
+	HRESULT m_hrContext;
+	HRESULT m_hrShow;
+	HRESULT m_hrUIActivate;
+	UINT m_cInPlaceActivate;
+	UINT m_cInPlaceDeactivate;
+	UINT m_cUIActivate;
+	UINT m_cUIDeactivate;
+	UINT m_cContextMenus;
+	bool m_fContextValid;
+	IOleObject* m_pCloseOnContextMenu;
+	CHAR m_activationTrace[48];
+	UINT m_activationEvents;
+	UINT m_cAccelerators;
+	UINT m_cResizeBorder;
+	HRESULT m_hrAccelerator;
+	RECT m_border;
+	BOOL m_borderFrame;
+	bool m_fSupplyFrame;
+
+	CTestSite (HWND hwnd) :
+		m_hwnd(hwnd),
+		m_hrCanActivate(S_OK),
+		m_hrContext(S_OK),
+		m_hrShow(S_OK),
+		m_hrUIActivate(S_OK),
+		m_cInPlaceActivate(0),
+		m_cInPlaceDeactivate(0),
+		m_cUIActivate(0),
+		m_cUIDeactivate(0),
+		m_cContextMenus(0),
+		m_fContextValid(false),
+		m_pCloseOnContextMenu(NULL),
+		m_activationEvents(0),
+		m_cAccelerators(0),
+		m_cResizeBorder(0),
+		m_hrAccelerator(E_NOTIMPL),
+		m_borderFrame(FALSE),
+		m_fSupplyFrame(false)
+	{
+		ZeroMemory(&m_border, sizeof(m_border));
+		ZeroMemory(m_activationTrace, sizeof(m_activationTrace));
+	}
+
+	IMP_BASE_UNKNOWN
+
+	BEGIN_UNK_MAP
+		UNK_INTERFACE(IOleClientSite)
+		UNK_INTERFACE(IOleInPlaceSite)
+		UNK_INTERFACE_PATH(IOleWindow, IOleInPlaceSite)
+		UNK_INTERFACE(IDocHostUIHandler)
+		UNK_INTERFACE(IOleInPlaceFrame)
+		UNK_INTERFACE_PATH(IOleInPlaceUIWindow, IOleInPlaceFrame)
+		*ppvObj = NULL;
+	END_UNK_MAP
+
+	IFACEMETHODIMP SaveObject ()
+	{
+		return E_NOTIMPL;
+	}
+
+	IFACEMETHODIMP GetMoniker (DWORD, DWORD, IMoniker** ppMoniker)
+	{
+		*ppMoniker = NULL;
+		return E_NOTIMPL;
+	}
+
+	IFACEMETHODIMP GetContainer (IOleContainer** ppContainer)
+	{
+		*ppContainer = NULL;
+		return E_NOINTERFACE;
+	}
+
+	IFACEMETHODIMP ShowObject ()
+	{
+		return m_hrShow;
+	}
+
+	IFACEMETHODIMP OnShowWindow (BOOL)
+	{
+		return S_OK;
+	}
+
+	IFACEMETHODIMP RequestNewObjectLayout ()
+	{
+		return E_NOTIMPL;
+	}
+
+	IFACEMETHODIMP GetWindow (HWND* phwnd)
+	{
+		*phwnd = m_hwnd;
+		return S_OK;
+	}
+
+	IFACEMETHODIMP ContextSensitiveHelp (BOOL)
+	{
+		return E_NOTIMPL;
+	}
+
+	IFACEMETHODIMP CanInPlaceActivate ()
+	{
+		return m_hrCanActivate;
+	}
+
+	IFACEMETHODIMP OnInPlaceActivate ()
+	{
+		TraceActivation('I');
+		m_cInPlaceActivate++;
+		return S_OK;
+	}
+
+	IFACEMETHODIMP OnUIActivate ()
+	{
+		if(SUCCEEDED(m_hrUIActivate))
+		{
+			TraceActivation('U');
+			m_cUIActivate++;
+		}
+		return m_hrUIActivate;
+	}
+
+	IFACEMETHODIMP GetWindowContext (IOleInPlaceFrame** ppFrame, IOleInPlaceUIWindow** ppDocument,
+		LPRECT prcPosition, LPRECT prcClip, LPOLEINPLACEFRAMEINFO pInfo)
+	{
+		*ppFrame = NULL;
+		*ppDocument = NULL;
+		if(FAILED(m_hrContext))
+			return m_hrContext;
+		GetClientRect(m_hwnd, prcPosition);
+		*prcClip = *prcPosition;
+		pInfo->hwndFrame = m_hwnd;
+		if(m_fSupplyFrame)
+		{
+			SetInterface(*ppFrame, static_cast<IOleInPlaceFrame*>(this));
+		}
+		return S_OK;
+	}
+
+	IFACEMETHODIMP Scroll (SIZE)
+	{
+		return E_NOTIMPL;
+	}
+
+	IFACEMETHODIMP OnUIDeactivate (BOOL)
+	{
+		TraceActivation('u');
+		m_cUIDeactivate++;
+		return S_OK;
+	}
+
+	IFACEMETHODIMP OnInPlaceDeactivate ()
+	{
+		TraceActivation('i');
+		m_cInPlaceDeactivate++;
+		return S_OK;
+	}
+
+	IFACEMETHODIMP DiscardUndoState ()
+	{
+		return E_NOTIMPL;
+	}
+
+	IFACEMETHODIMP DeactivateAndUndo ()
+	{
+		return E_NOTIMPL;
+	}
+
+	IFACEMETHODIMP OnPosRectChange (LPCRECT)
+	{
+		return E_NOTIMPL;
+	}
+
+	IFACEMETHODIMP ShowContextMenu (DWORD kind, POINT* point, IUnknown* commands, IDispatch* target)
+	{
+		TStackRef<IOleCommandTarget> commandTarget;
+		TStackRef<IHTMLElement> element;
+		OLECMD selectAll = {IDM_SELECTALL, 0};
+		m_cContextMenus++;
+		m_fContextValid = CONTEXT_MENU_DEFAULT == kind && point && commands && target &&
+			SUCCEEDED(commands->QueryInterface(&commandTarget)) && SUCCEEDED(target->QueryInterface(&element)) &&
+			SUCCEEDED(commandTarget->QueryStatus(&CGID_MSHTML, 1, &selectAll, NULL)) && (selectAll.cmdf & OLECMDF_ENABLED);
+		if(m_pCloseOnContextMenu)
+		{
+			m_pCloseOnContextMenu->Close(OLECLOSE_NOSAVE);
+			return S_FALSE;
+		}
+		return S_OK;
+	}
+
+	IFACEMETHODIMP GetHostInfo (DOCHOSTUIINFO*)
+	{
+		return E_NOTIMPL;
+	}
+
+	IFACEMETHODIMP ShowUI (DWORD, IOleInPlaceActiveObject*, IOleCommandTarget*, IOleInPlaceFrame*, IOleInPlaceUIWindow*)
+	{
+		return E_NOTIMPL;
+	}
+
+	IFACEMETHODIMP HideUI ()
+	{
+		return E_NOTIMPL;
+	}
+
+	IFACEMETHODIMP UpdateUI ()
+	{
+		return E_NOTIMPL;
+	}
+
+	IFACEMETHODIMP EnableModeless (BOOL)
+	{
+		return E_NOTIMPL;
+	}
+
+	IFACEMETHODIMP OnDocWindowActivate (BOOL)
+	{
+		return E_NOTIMPL;
+	}
+
+	IFACEMETHODIMP OnFrameWindowActivate (BOOL)
+	{
+		return E_NOTIMPL;
+	}
+
+	VOID TraceActivation (CHAR event)
+	{
+		if(m_activationEvents + 1 < ARRAYSIZE(m_activationTrace))
+		{
+			m_activationTrace[m_activationEvents++] = event;
+		}
+	}
+
+	IFACEMETHODIMP ResizeBorder (LPCRECT border, IOleInPlaceUIWindow*, BOOL frame)
+	{
+		m_cResizeBorder++;
+		m_border = *border;
+		m_borderFrame = frame;
+		return S_OK;
+	}
+
+	IFACEMETHODIMP TranslateAccelerator (LPMSG, const GUID*, DWORD)
+	{
+		m_cAccelerators++;
+		return m_hrAccelerator;
+	}
+
+	IFACEMETHODIMP GetBorder (LPRECT)
+	{
+		return E_NOTIMPL;
+	}
+
+	IFACEMETHODIMP RequestBorderSpace (LPCBORDERWIDTHS)
+	{
+		return INPLACE_E_NOTOOLSPACE;
+	}
+
+	IFACEMETHODIMP SetBorderSpace (LPCBORDERWIDTHS)
+	{
+		return S_OK;
+	}
+
+	IFACEMETHODIMP SetActiveObject (IOleInPlaceActiveObject* object, LPCOLESTR)
+	{
+		TraceActivation(object ? 'A' : 'a');
+		return S_OK;
+	}
+
+	IFACEMETHODIMP InsertMenus (HMENU, LPOLEMENUGROUPWIDTHS)
+	{
+		return E_NOTIMPL;
+	}
+
+	IFACEMETHODIMP SetMenu (HMENU, HOLEMENU, HWND)
+	{
+		return S_OK;
+	}
+
+	IFACEMETHODIMP RemoveMenus (HMENU)
+	{
+		return S_OK;
+	}
+
+	IFACEMETHODIMP SetStatusText (LPCOLESTR)
+	{
+		return S_OK;
+	}
+
+	IFACEMETHODIMP TranslateAccelerator (LPMSG, WORD)
+	{
+		return S_FALSE;
+	}
+
+	IFACEMETHODIMP GetOptionKeyPath (LPOLESTR*, DWORD)
+	{
+		return E_NOTIMPL;
+	}
+
+	IFACEMETHODIMP GetDropTarget (IDropTarget*, IDropTarget**)
+	{
+		return E_NOTIMPL;
+	}
+
+	IFACEMETHODIMP GetExternal (IDispatch**)
+	{
+		return E_NOTIMPL;
+	}
+
+	IFACEMETHODIMP TranslateUrl (DWORD, OLECHAR*, OLECHAR**)
+	{
+		return E_NOTIMPL;
+	}
+
+	IFACEMETHODIMP FilterDataObject (IDataObject*, IDataObject**)
+	{
+		return E_NOTIMPL;
+	}
+};
+
+class CBrowserSink : public CBaseUnknown, public IDispatch
+{
+public:
+	IConnectionPoint* m_pUnadvise;
+	DWORD m_dwCookie;
+	IOleObject* m_pClose;
+	HRESULT m_hrCallback;
+	UINT m_cVisible;
+	UINT m_cStatus;
+	VARIANT_BOOL m_fVisible;
+	UINT m_cchStatus;
+	WCHAR m_wchStatusEnd;
+
+	CBrowserSink () :
+		m_pUnadvise(NULL),
+		m_dwCookie(0),
+		m_pClose(NULL),
+		m_hrCallback(E_UNEXPECTED),
+		m_cVisible(0),
+		m_cStatus(0),
+		m_fVisible(VARIANT_FALSE),
+		m_cchStatus(0),
+		m_wchStatusEnd(0)
+	{
+	}
+
+	IMP_BASE_UNKNOWN
+
+	BEGIN_UNK_MAP
+		UNK_INTERFACE(IDispatch)
+		*ppvObj = NULL;
+	END_UNK_MAP
+
+	IFACEMETHODIMP GetTypeInfoCount (UINT* pcTypeInfo)
+	{
+		*pcTypeInfo = 0;
+		return S_OK;
+	}
+
+	IFACEMETHODIMP GetTypeInfo (UINT, LCID, ITypeInfo** ppTypeInfo)
+	{
+		*ppTypeInfo = NULL;
+		return DISP_E_BADINDEX;
+	}
+
+	IFACEMETHODIMP GetIDsOfNames (REFIID, LPOLESTR*, UINT, LCID, DISPID*)
+	{
+		return DISP_E_UNKNOWNNAME;
+	}
+
+	IFACEMETHODIMP Invoke (DISPID dispid, REFIID riid, LCID, WORD wFlags, DISPPARAMS* pParams, VARIANT*, EXCEPINFO*, UINT*)
+	{
+		if(riid != IID_NULL || DISPATCH_METHOD != wFlags || !pParams || 1 != pParams->cArgs || pParams->cNamedArgs)
+			return DISP_E_BADPARAMCOUNT;
+		if(DISPID_ONVISIBLE == dispid && VT_BOOL == pParams->rgvarg[0].vt)
+		{
+			m_cVisible++;
+			m_fVisible = pParams->rgvarg[0].boolVal;
+			if(m_pUnadvise)
+			{
+				m_hrCallback = m_pUnadvise->Unadvise(m_dwCookie);
+				m_pUnadvise = NULL;
+			}
+			return S_OK;
+		}
+		if(DISPID_STATUSTEXTCHANGE == dispid && VT_BSTR == pParams->rgvarg[0].vt)
+		{
+			BSTR bstrText = pParams->rgvarg[0].bstrVal;
+			m_cStatus++;
+			if(m_pClose)
+				m_hrCallback = m_pClose->Close(OLECLOSE_NOSAVE);
+			m_cchStatus = SysStringLen(bstrText);
+			m_wchStatusEnd = m_cchStatus ? bstrText[m_cchStatus - 1] : 0;
+			return S_OK;
+		}
+		return DISP_E_MEMBERNOTFOUND;
+	}
+};
+
+static HRESULT TestBrowser (IOleObject* pObject, HWND hwndChild)
+{
+	HRESULT hr;
+	TStackRef<IOleObject> srObject(pObject);
+	TStackRef<IWebBrowser2> srBrowser;
+	TStackRef<IWebBrowser> srBase;
+	TStackRef<IWebBrowserApp> srApp;
+	TStackRef<IDispatch> srDispatch;
+	TStackRef<IDispatch> srApplication;
+	TStackRef<IDispatch> srDocument;
+	TStackRef<IUnknown> srObjectIdentity;
+	TStackRef<IUnknown> srBrowserIdentity;
+	TStackRef<IConnectionPointContainer> srContainer;
+	TStackRef<IConnectionPointContainer> srReturnedContainer;
+	TStackRef<IConnectionPoint> srPoint;
+	TStackRef<IConnectionPoint> srEnumeratedPoint;
+	TStackRef<IEnumConnectionPoints> srPoints;
+	TStackRef<IEnumConnectionPoints> srPointsClone;
+	TStackRef<IEnumConnections> srConnections;
+	TStackRef<IEnumConnections> srConnectionsClone;
+	TStackRef<CBrowserSink> srFirst;
+	TStackRef<CBrowserSink> srSecond;
+	TStackRef<ITypeInfo> srTypeInfo;
+	TStackRef<ITypeLib> srTypeLib;
+	CONNECTDATA data;
+	IID iid;
+	UINT cTypeInfo;
+	UINT iTypeInfo;
+	TLIBATTR* pLibAttr = NULL;
+	const GUID libidTritonBrowser = {0x278a126a, 0xc617, 0x499d, {0xa5, 0x9e, 0x42, 0x6b, 0x38, 0x8d, 0xbd, 0xc3}};
+	READYSTATE readyState;
+	SHANDLE_PTR hBrowser;
+	VARIANT_BOOL fVisible;
+	VARIANT_BOOL fBusy;
+	DISPID dispid;
+	DISPID namedPut = DISPID_PROPERTYPUT;
+	OLECHAR wzVisible[] = L"visible";
+	OLECHAR wzReadyState[] = L"ReadyState";
+	OLECHAR wzLocationURL[] = L"LocationURL";
+	OLECHAR* pwzName;
+	DISPPARAMS noArgs = {0};
+	VARIANT result;
+	VARIANTARG value;
+	DISPPARAMS putArgs = {&value, &namedPut, 1, 1};
+	BSTR bstrStatus = NULL;
+	BSTR bstrRead = NULL;
+	BSTR bstrClose = NULL;
+	const WCHAR wzStatus[] = {L'a', 0, L'b'};
+	DWORD dwFirst;
+	DWORD dwSecond;
+	DWORD dwRejected = 99;
+	VariantInit(&result);
+	VariantInit(&value);
+
+	VerifyShell(srObject.QueryInterface(&srBrowser) == S_OK);
+	VerifyShell(srObject.QueryInterface(&srObjectIdentity) == S_OK);
+	VerifyShell(srBrowser.QueryInterface(&srBase) == S_OK);
+	VerifyShell(srBase.QueryInterface(&srApp) == S_OK);
+	VerifyShell(srApp.QueryInterface(&srDispatch) == S_OK);
+	VerifyShell(srDispatch.QueryInterface(&srBrowserIdentity) == S_OK);
+	VerifyShell(static_cast<IUnknown*>(srBrowserIdentity) == static_cast<IUnknown*>(srObjectIdentity));
+	VerifyShell(srBrowser->get_Application(&srApplication) == S_OK);
+	VerifyShell(static_cast<IDispatch*>(srApplication) == static_cast<IDispatch*>(srDispatch));
+	VerifyShell(srBrowser->get_Document(&srDocument) == S_OK && !srDocument);
+	VerifyShell(srBrowser->get_Busy(&fBusy) == S_OK && VARIANT_FALSE == fBusy);
+	VerifyShell(srBrowser->get_ReadyState(&readyState) == S_OK && READYSTATE_UNINITIALIZED == readyState);
+	VerifyShell(srBrowser->get_HWND(&hBrowser) == S_OK && reinterpret_cast<HWND>(hBrowser) == hwndChild);
+	VerifyShell(srBrowser->Navigate2(&value, NULL, NULL, NULL, NULL) == DISP_E_TYPEMISMATCH);
+
+	VerifyShell(srDispatch->GetTypeInfoCount(&cTypeInfo) == S_OK && 1 == cTypeInfo);
+	VerifyShell(srDispatch->GetTypeInfo(1, LOCALE_USER_DEFAULT, &srTypeInfo) == DISP_E_BADINDEX && !srTypeInfo);
+	VerifyShell(srDispatch->GetTypeInfo(0, LOCALE_USER_DEFAULT, &srTypeInfo) == S_OK);
+	VerifyShell(srTypeInfo->GetContainingTypeLib(&srTypeLib, &iTypeInfo) == S_OK);
+	VerifyShell(srTypeLib->GetLibAttr(&pLibAttr) == S_OK && pLibAttr->guid == libidTritonBrowser);
+	pwzName = wzReadyState;
+	VerifyShell(srDispatch->GetIDsOfNames(IID_NULL, &pwzName, 1, LOCALE_USER_DEFAULT, &dispid) == S_OK);
+	VerifyShell(srDispatch->Invoke(dispid, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYGET, &noArgs, &result, NULL, NULL) == S_OK);
+	VerifyShell(VT_I4 == result.vt && READYSTATE_UNINITIALIZED == result.lVal);
+	VariantClear(&result);
+	pwzName = wzLocationURL;
+	VerifyShell(srDispatch->GetIDsOfNames(IID_NULL, &pwzName, 1, LOCALE_USER_DEFAULT, &dispid) == S_OK);
+	VerifyShell(srDispatch->Invoke(dispid, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYGET, &noArgs, &result, NULL, NULL) == S_OK);
+	VerifyShell(VT_BSTR == result.vt && result.bstrVal && !SysStringLen(result.bstrVal));
+	VariantClear(&result);
+	pwzName = wzVisible;
+	VerifyShell(srDispatch->GetIDsOfNames(IID_NULL, &pwzName, 1, LOCALE_USER_DEFAULT, &dispid) == S_OK && 402 == dispid);
+	VerifyShell(srDispatch->Invoke(dispid, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYGET, &noArgs, &result, NULL, NULL) == S_OK);
+	VerifyShell(VT_BOOL == result.vt && VARIANT_TRUE == result.boolVal);
+
+	VerifyShell(srObject.QueryInterface(&srContainer) == S_OK);
+	VerifyShell(srContainer->FindConnectionPoint(IID_IPropertyNotifySink, &srPoint) == CONNECT_E_NOCONNECTION && !srPoint);
+	VerifyShell(srContainer->FindConnectionPoint(DIID_DWebBrowserEvents2, &srPoint) == S_OK);
+	VerifyShell(srPoint->GetConnectionInterface(&iid) == S_OK && iid == DIID_DWebBrowserEvents2);
+	VerifyShell(srPoint->GetConnectionPointContainer(&srReturnedContainer) == S_OK);
+	VerifyShell(static_cast<IConnectionPointContainer*>(srReturnedContainer) == static_cast<IConnectionPointContainer*>(srContainer));
+	VerifyShell(srContainer->EnumConnectionPoints(&srPoints) == S_OK);
+	VerifyShell(srPoints->Clone(&srPointsClone) == S_OK);
+	VerifyShell(srPointsClone->Next(1, &srEnumeratedPoint, NULL) == S_OK);
+	VerifyShell(static_cast<IConnectionPoint*>(srEnumeratedPoint) == static_cast<IConnectionPoint*>(srPoint));
+	srEnumeratedPoint.Release();
+	VerifyShell(srPointsClone->Next(1, &srEnumeratedPoint, NULL) == S_FALSE && !srEnumeratedPoint);
+	VerifyShell(srPoint->Advise(static_cast<IEnumConnectionPoints*>(srPoints), &dwRejected) == CONNECT_E_CANNOTCONNECT && !dwRejected);
+
+	srFirst.Attach(__new CBrowserSink);
+	srSecond.Attach(__new CBrowserSink);
+	VerifyShell(srFirst && srSecond);
+	VerifyShell(srPoint->Advise(srFirst.StaticCast<IDispatch>(), &dwFirst) == S_OK);
+	VerifyShell(srPoint->Advise(srSecond.StaticCast<IDispatch>(), &dwSecond) == S_OK && dwFirst && dwSecond && dwFirst != dwSecond);
+	VerifyShell(srPoint->EnumConnections(&srConnections) == S_OK);
+	VerifyShell(srConnections->Clone(&srConnectionsClone) == S_OK);
+	srFirst->m_pUnadvise = srPoint;
+	srFirst->m_dwCookie = dwFirst;
+	value.vt = VT_BOOL;
+	value.boolVal = VARIANT_FALSE;
+	VerifyShell(srDispatch->Invoke(dispid, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYPUT, &putArgs, NULL, NULL, NULL) == S_OK);
+	VerifyShell(1 == srFirst->m_cVisible && VARIANT_FALSE == srFirst->m_fVisible && S_OK == srFirst->m_hrCallback);
+	VerifyShell(1 == srSecond->m_cVisible && VARIANT_FALSE == srSecond->m_fVisible);
+	VerifyShell(srBrowser->get_Visible(&fVisible) == S_OK && VARIANT_FALSE == fVisible);
+	VerifyShell(srPoint->Unadvise(dwFirst) == CONNECT_E_NOCONNECTION);
+	VerifyShell(srConnectionsClone->Next(1, &data, NULL) == S_OK);
+	data.pUnk->Release();
+	VerifyShell(data.dwCookie == dwFirst);
+	VerifyShell(srConnectionsClone->Skip(1) == S_OK);
+	VerifyShell(srConnectionsClone->Next(1, &data, NULL) == S_FALSE);
+	VerifyShell(srBrowser->put_Visible(VARIANT_TRUE) == S_OK);
+	VerifyShell(srBrowser->put_Visible(VARIANT_TRUE) == S_OK);
+	VerifyShell(1 == srFirst->m_cVisible && 2 == srSecond->m_cVisible && VARIANT_TRUE == srSecond->m_fVisible);
+
+	bstrStatus = SysAllocStringLen(wzStatus, ARRAYSIZE(wzStatus));
+	VerifyShell(bstrStatus);
+	VerifyShell(srBrowser->put_StatusText(bstrStatus) == S_OK && srBrowser->put_StatusText(bstrStatus) == S_OK);
+	VerifyShell(0 == srFirst->m_cStatus && 1 == srSecond->m_cStatus && 3 == srSecond->m_cchStatus && L'b' == srSecond->m_wchStatusEnd);
+	VerifyShell(srBrowser->get_StatusText(&bstrRead) == S_OK && 3 == SysStringLen(bstrRead) && 0 == bstrRead[1]);
+
+	VerifyShell(srPoint->Unadvise(dwSecond) == S_OK);
+	VerifyShell(srPoint->Advise(srFirst.StaticCast<IDispatch>(), &dwFirst) == S_OK);
+	VerifyShell(srPoint->Advise(srSecond.StaticCast<IDispatch>(), &dwSecond) == S_OK);
+	srFirst->m_pClose = pObject;
+	bstrClose = SysAllocString(L"close");
+	VerifyShell(bstrClose);
+	VerifyShell(srBrowser->put_StatusText(bstrClose) == S_OK);
+	VerifyShell(1 == srFirst->m_cStatus && S_OK == srFirst->m_hrCallback && L'e' == srFirst->m_wchStatusEnd);
+	VerifyShell(1 == srSecond->m_cStatus && !IsWindow(hwndChild));
+	VerifyShell(srPoint->Unadvise(dwFirst) == CONNECT_E_NOCONNECTION && srPoint->Unadvise(dwSecond) == CONNECT_E_NOCONNECTION);
+	wprintf(L"PASS browser identity, embedded type info, native and late-bound properties, connection snapshots, and reentrant Close\n");
+	hr = S_OK;
+
+Cleanup:
+	if(pLibAttr)
+		srTypeLib->ReleaseTLibAttr(pLibAttr);
+	VariantClear(&result);
+	SysFreeString(bstrStatus);
+	SysFreeString(bstrRead);
+	SysFreeString(bstrClose);
+	return hr;
+}
+
+HRESULT TestDocumentLoading (IOleObject* pControl, PCWSTR pcwzFixture);
+
+static VOID CALLBACK CancelContextMenu (HWND, UINT, UINT_PTR, DWORD)
+{
+	EndMenu();
+}
+
+static HRESULT TestHostContextMenu (IOleObject* control, CTestSite* site)
+{
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IOleWindow> window;
+	HWND browser = NULL;
+	UINT_PTR timer = 0;
+	MSG msg;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&window));
+	Check(window->GetWindow(&browser));
+	Check(loader->LoadHtml(SLP(L"<!doctype html><p>Native context menu</p>"), L"about:blank"));
+	while(PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+	{
+		DispatchMessageW(&msg);
+	}
+	timer = SetTimer(browser, 1, 1000, CancelContextMenu);
+	CheckIfGetLastError(!timer);
+	SendMessageW(browser, WM_CONTEXTMENU, reinterpret_cast<WPARAM>(browser), MAKELPARAM(-1, -1));
+	VerifyShell(1 == site->m_cContextMenus && site->m_fContextValid && IsWindow(browser));
+	site->m_pCloseOnContextMenu = control;
+	SendMessageW(browser, WM_CONTEXTMENU, reinterpret_cast<WPARAM>(browser), MAKELPARAM(-1, -1));
+	VerifyShell(2 == site->m_cContextMenus && site->m_fContextValid && !IsWindow(browser));
+	wprintf(L"PASS OLE host can replace the context menu and close the control from its callback\n");
+	hr = S_OK;
+
+Cleanup:
+	site->m_pCloseOnContextMenu = NULL;
+	if(timer && IsWindow(browser))
+	{
+		KillTimer(browser, timer);
+	}
+	return hr;
+}
+
+static HRESULT TestAcceleratorEditing (IOleObject* object, IOleInPlaceActiveObject* active, CTestSite* site, HWND child)
+{
+	HRESULT hr;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> dispatch;
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLElement> body;
+	TStackRef<IHTMLSelectionObject> selection;
+	TStackRef<IDispatch> rangeDispatch;
+	TStackRef<IHTMLTxtRange> range;
+	CStackBSTR url(L"about:blank");
+	CStackBSTR designMode(L"On");
+	CStackBSTR content(L"ABC");
+	CStackBSTR actual;
+	MSG key = {0};
+	DWORD start;
+	UINT callbacks = site->m_cAccelerators;
+	Check(object->QueryInterface(&browser));
+	Check(browser->Navigate(url, NULL, NULL, NULL, NULL));
+	start = GetTickCount();
+	while(FAILED(browser->get_Document(&dispatch)) || !dispatch)
+	{
+		CheckIf(GetTickCount() - start >= 5000, HRESULT_FROM_WIN32(ERROR_TIMEOUT));
+		MSG message;
+		if(PeekMessageW(&message, NULL, 0, 0, PM_REMOVE))
+		{
+			DispatchMessageW(&message);
+		}
+		else
+		{
+			MsgWaitForMultipleObjects(0, NULL, FALSE, 10, QS_ALLINPUT);
+		}
+	}
+	Check(dispatch.QueryInterface(&document));
+	Check(document->put_designMode(designMode));
+	Check(document->get_body(&body));
+	Check(body->put_innerText(content));
+	Check(document->get_selection(&selection));
+	Check(selection->createRange(&rangeDispatch));
+	Check(rangeDispatch.QueryInterface(&range));
+	Check(range->moveToElementText(body));
+	Check(range->collapse(VARIANT_TRUE));
+	Check(range->select());
+	key.hwnd = child;
+	key.message = WM_KEYDOWN;
+	key.wParam = VK_DELETE;
+	site->m_hrAccelerator = S_OK;
+	VerifyShell(S_OK == active->TranslateAccelerator(&key));
+	Check(body->get_innerText(&actual));
+	VerifyShell(0 == lstrcmpW(actual, L"ABC"));
+	site->m_hrAccelerator = S_FALSE;
+	VerifyShell(S_FALSE == active->TranslateAccelerator(&key));
+	DispatchMessageW(&key);
+	actual.Clear();
+	Check(body->get_innerText(&actual));
+	VerifyShell(0 == lstrcmpW(actual, L"BC") && callbacks + 2 == site->m_cAccelerators);
+	wprintf(L"PASS host consumes Delete or lets the editor remove exactly one character\n");
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT TestFocusedActivation (IOleObject* object, bool triton)
+{
+	HRESULT hr;
+	TStackRef<CTestSite> site;
+	TStackRef<IOleInPlaceObject> inPlace;
+	TStackRef<IOleInPlaceActiveObject> active;
+	HWND window = NULL;
+	HWND child = NULL;
+	HWND retrieved = NULL;
+	RECT border = {7, 9, 194, 160};
+	MSG key = {0};
+	HRESULT handled;
+	HRESULT declined;
+	HRESULT resize;
+	HRESULT inactiveResize;
+	HRESULT closedResize;
+	UINT acceleratorCount;
+	window = CreateWindowExW(0, L"STATIC", NULL, WS_POPUP, 0, 0, 320, 240, NULL, NULL, GetModuleHandleW(NULL), NULL);
+	VerifyShell(window);
+	site.Attach(__new CTestSite(window));
+	CheckAlloc(site);
+	site->m_fSupplyFrame = true;
+	Check(object->SetClientSite(site.StaticCast<IOleClientSite>()));
+	Check(object->QueryInterface(&inPlace));
+	Check(object->QueryInterface(&active));
+	Check(object->DoVerb(OLEIVERB_UIACTIVATE, NULL, site.StaticCast<IOleClientSite>(), 0, window, NULL));
+	Check(active->GetWindow(&child));
+	VerifyShell(child && IsChild(window, child));
+	key.hwnd = child;
+	key.message = WM_KEYDOWN;
+	key.wParam = VK_F8;
+	site->m_hrAccelerator = S_OK;
+	handled = active->TranslateAccelerator(&key);
+	site->m_hrAccelerator = S_FALSE;
+	declined = active->TranslateAccelerator(&key);
+	resize = active->ResizeBorder(&border, site.StaticCast<IOleInPlaceFrame>(), TRUE);
+	if(triton)
+	{
+		VerifyShell(S_OK == handled && S_FALSE == declined && 2 == site->m_cAccelerators);
+		VerifyShell(S_OK == resize && 1 == site->m_cResizeBorder && EqualRect(&site->m_border, &border) && site->m_borderFrame);
+		key.hwnd = window;
+		VerifyShell(S_FALSE == active->TranslateAccelerator(&key) && 2 == site->m_cAccelerators);
+		key.hwnd = child;
+		Check(TestAcceleratorEditing(object, active, site, child));
+	}
+	acceleratorCount = site->m_cAccelerators;
+	Check(inPlace->UIDeactivate());
+	Check(inPlace->UIDeactivate());
+	inactiveResize = active->ResizeBorder(&border, site.StaticCast<IOleInPlaceFrame>(), FALSE);
+	if(triton)
+	{
+		VerifyShell(S_FALSE == active->TranslateAccelerator(&key) && acceleratorCount == site->m_cAccelerators);
+		VerifyShell(S_OK == active->GetWindow(&retrieved) && retrieved == child);
+		VerifyShell(!IsChild(child, GetFocus()) && GetFocus() != child);
+		VerifyShell(S_OK == inactiveResize && 2 == site->m_cResizeBorder && !site->m_borderFrame);
+	}
+	Check(inPlace->InPlaceDeactivate());
+	Check(inPlace->InPlaceDeactivate());
+	Check(object->Close(OLECLOSE_NOSAVE));
+	closedResize = active->ResizeBorder(&border, site.StaticCast<IOleInPlaceFrame>(), TRUE);
+	if(triton)
+	{
+		VerifyShell(!IsWindow(child));
+		VerifyShell(OLE_E_NOT_INPLACEACTIVE == active->GetWindow(&retrieved) && !retrieved);
+		VerifyShell(S_FALSE == active->TranslateAccelerator(&key));
+		VerifyShell(S_OK == closedResize && 2 == site->m_cResizeBorder);
+	}
+	wprintf(L"Activation trace %hs; accelerator handled=%08lx declined=%08lx calls=%u; ResizeBorder=%08lx/%08lx/%08lx calls=%u\n",
+		site->m_activationTrace, handled, declined, site->m_cAccelerators, resize, inactiveResize, closedResize, site->m_cResizeBorder);
+	VerifyShell(0 == lstrcmpA("IUAaui", site->m_activationTrace));
+	wprintf(L"PASS direct activation, frame registration, accelerator routing, border arguments and repeated deactivation\n");
+
+Cleanup:
+	object->Close(OLECLOSE_NOSAVE);
+	if(window)
+	{
+		DestroyWindow(window);
+	}
+	return hr;
+}
+
+static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
+{
+	HRESULT hr;
+	HMODULE hModule = NULL;
+	PFNGETTRITONCONTROLFACTORY pfnFactory;
+	TStackRef<IClassFactory> srFactory;
+	TStackRef<IOleObject> srObject;
+	TStackRef<IOleInPlaceObject> srInPlace;
+	TStackRef<IOleWindow> srWindow;
+	TStackRef<IUnknown> srObjectIdentity;
+	TStackRef<IUnknown> srWindowIdentity;
+	TStackRef<IOleInPlaceActiveObject> srActive;
+	TStackRef<IUnknown> srActiveIdentity;
+	TStackRef<CTestSite> srSite;
+	TStackRef<IOleClientSite> srClientSite;
+	IClassFactory* pRejectedFactory;
+	PVOID pvRejected;
+	HWND hwndParent = NULL;
+	HWND hwndChild = NULL;
+	HWND hwndCheck;
+	HRGN hRegion = NULL;
+	MSG key = {0};
+	RECT rcPosition = {8, 10, 136, 92};
+	RECT rcClip = {20, 22, 120, 80};
+	RECT rcExpected = {12, 12, 112, 70};
+	RECT rcActual;
+
+	hModule = LoadLibraryExW(pcwzDLL, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+	VerifyShell(NULL != hModule);
+	VerifyShell(TGetFunction(hModule, "GetTritonControlFactory", &pfnFactory) == S_OK);
+	VerifyShell(GetProcAddress(hModule, MAKEINTRESOURCEA(18)) == reinterpret_cast<FARPROC>(pfnFactory));
+	VerifyShell(pfnFactory(TRITON_CONTROL_ABI_V3, NULL) == E_POINTER);
+	pRejectedFactory = reinterpret_cast<IClassFactory*>(1);
+	VerifyShell(pfnFactory(1, &pRejectedFactory) == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+	VerifyShell(!pRejectedFactory);
+	pRejectedFactory = reinterpret_cast<IClassFactory*>(1);
+	VerifyShell(pfnFactory(2, &pRejectedFactory) == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+	VerifyShell(!pRejectedFactory);
+	VerifyShell(pfnFactory(TRITON_CONTROL_ABI_V3 + 1, &pRejectedFactory) == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+	VerifyShell(NULL == pRejectedFactory);
+	VerifyShell(pfnFactory(TRITON_CONTROL_ABI_V3, &srFactory) == S_OK);
+	VerifyShell(FreeLibrary(hModule));
+	VerifyShell(hModule == GetModuleHandleW(L"Triton.dll"));
+	hModule = NULL;
+	VerifyShell(srFactory->LockServer(TRUE) == S_OK);
+	VerifyShell(srFactory->LockServer(FALSE) == S_OK);
+
+	pvRejected = reinterpret_cast<PVOID>(1);
+	VerifyShell(srFactory->CreateInstance(static_cast<IClassFactory*>(srFactory), IID_IOleObject, &pvRejected) == CLASS_E_NOAGGREGATION);
+	VerifyShell(NULL == pvRejected);
+	pvRejected = reinterpret_cast<PVOID>(1);
+	VerifyShell(srFactory->CreateInstance(NULL, IID_IClassFactory, &pvRejected) == E_NOINTERFACE);
+	VerifyShell(NULL == pvRejected);
+	VerifyShell(srFactory->CreateInstance(NULL, IID_IOleObject, reinterpret_cast<PVOID*>(&srObject)) == S_OK);
+	VerifyShell(srObject.QueryInterface(&srInPlace) == S_OK);
+	VerifyShell(srInPlace.QueryInterface(&srWindow) == S_OK);
+	VerifyShell(srObject.QueryInterface(&srObjectIdentity) == S_OK);
+	VerifyShell(srWindow.QueryInterface(&srWindowIdentity) == S_OK);
+	VerifyShell(static_cast<IUnknown*>(srObjectIdentity) == static_cast<IUnknown*>(srWindowIdentity));
+	VerifyShell(srObject.QueryInterface(&srActive) == S_OK);
+	VerifyShell(srActive.QueryInterface(&srActiveIdentity) == S_OK);
+	VerifyShell(static_cast<IUnknown*>(srObjectIdentity) == static_cast<IUnknown*>(srActiveIdentity));
+	VerifyShell(srActive->GetWindow(&hwndCheck) == OLE_E_NOT_INPLACEACTIVE && NULL == hwndCheck);
+	VerifyShell(srObject->DoVerb(OLEIVERB_INPLACEACTIVATE, NULL, NULL, 0, NULL, NULL) == OLE_E_NOCONNECTION);
+
+	hwndParent = CreateWindowExW(0, L"STATIC", NULL, WS_POPUP, 0, 0, 320, 240, NULL, NULL, GetModuleHandleW(NULL), NULL);
+	VerifyShell(NULL != hwndParent);
+	srSite.Attach(__new CTestSite(hwndParent));
+	VerifyShell(srSite);
+	VerifyShell(srObject->SetClientSite(srSite.StaticCast<IOleClientSite>()) == S_OK);
+
+	srSite->m_hrCanActivate = S_FALSE;
+	VerifyShell(srObject->DoVerb(OLEIVERB_INPLACEACTIVATE, NULL, NULL, 0, NULL, NULL) == OLE_E_NOT_INPLACEACTIVE);
+	VerifyShell(0 == srSite->m_cInPlaceActivate);
+	srSite->m_hrCanActivate = S_OK;
+	srSite->m_hrContext = E_FAIL;
+	VerifyShell(srObject->DoVerb(OLEIVERB_INPLACEACTIVATE, NULL, NULL, 0, NULL, NULL) == E_FAIL);
+	VerifyShell(1 == srSite->m_cInPlaceActivate && 1 == srSite->m_cInPlaceDeactivate);
+	srSite->m_hrContext = S_OK;
+	srSite->m_hrShow = E_ABORT;
+	VerifyShell(srObject->DoVerb(OLEIVERB_INPLACEACTIVATE, NULL, NULL, 0, NULL, NULL) == E_ABORT);
+	VerifyShell(2 == srSite->m_cInPlaceActivate && 2 == srSite->m_cInPlaceDeactivate);
+	VerifyShell(NULL == GetWindow(hwndParent, GW_CHILD));
+	srSite->m_hrShow = S_OK;
+
+	VerifyShell(srObject->DoVerb(OLEIVERB_INPLACEACTIVATE, NULL, NULL, 0, NULL, NULL) == S_OK);
+	VerifyShell(srWindow->GetWindow(&hwndChild) == S_OK && GetParent(hwndChild) == hwndParent);
+	VerifyShell(srInPlace->SetObjectRects(&rcPosition, &rcClip) == S_OK);
+	VerifyShell(GetClientRect(hwndChild, &rcActual) && rcActual.right == 128 && rcActual.bottom == 82);
+	hRegion = CreateRectRgn(0, 0, 0, 0);
+	VerifyShell(NULL != hRegion);
+	VerifyShell(SIMPLEREGION == GetWindowRgn(hwndChild, hRegion));
+	VerifyShell(SIMPLEREGION == GetRgnBox(hRegion, &rcActual) && EqualRect(&rcExpected, &rcActual));
+	VerifyShell(srInPlace->SetObjectRects(&rcPosition, &rcPosition) == S_OK);
+	VerifyShell(ERROR == GetWindowRgn(hwndChild, hRegion));
+	srSite->m_hrUIActivate = E_ABORT;
+	VerifyShell(srObject->DoVerb(OLEIVERB_UIACTIVATE, NULL, NULL, 0, NULL, NULL) == E_ABORT);
+	VerifyShell(0 == srSite->m_cUIActivate && IsWindow(hwndChild));
+	srSite->m_hrUIActivate = S_OK;
+	SendMessageW(hwndChild, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(32, 24));
+	VerifyShell(1 == srSite->m_cUIActivate && hwndChild == GetFocus());
+	VerifyShell(srActive->GetWindow(&hwndCheck) == S_OK && hwndCheck == hwndChild);
+	key.hwnd = hwndChild;
+	key.message = WM_KEYDOWN;
+	key.wParam = VK_F8;
+	VerifyShell(srActive->TranslateAccelerator(&key) == S_FALSE);
+	VerifyShell(srActive->OnFrameWindowActivate(TRUE) == S_OK);
+	VerifyShell(srActive->OnDocWindowActivate(TRUE) == S_OK);
+	VerifyShell(srActive->EnableModeless(TRUE) == S_OK);
+	wprintf(L"PASS active OLE object identity, window and site notifications\n");
+	VerifyShell(srObject->DoVerb(OLEIVERB_HIDE, NULL, NULL, 0, NULL, NULL) == S_OK);
+	VerifyShell(1 == srSite->m_cUIDeactivate && !(GetWindowLongPtrW(hwndChild, GWL_STYLE) & WS_VISIBLE));
+	VerifyShell(srObject->DoVerb(OLEIVERB_SHOW, NULL, NULL, 0, NULL, NULL) == S_OK);
+	VerifyShell(GetWindowLongPtrW(hwndChild, GWL_STYLE) & WS_VISIBLE);
+	VerifyShell(3 == srSite->m_cInPlaceActivate);
+	VerifyShell(TestBrowser(srObject, hwndChild) == S_OK);
+	VerifyShell(srObject->Close(OLECLOSE_NOSAVE) == S_OK);
+	VerifyShell(!IsWindow(hwndChild) && 3 == srSite->m_cInPlaceDeactivate);
+	VerifyShell(srObject->GetClientSite(&srClientSite) == S_OK && !srClientSite);
+	VerifyShell(srObject->Close(OLECLOSE_NOSAVE) == S_OK);
+
+	VerifyShell(srObject->DoVerb(OLEIVERB_INPLACEACTIVATE, NULL, srSite.StaticCast<IOleClientSite>(), 0, NULL, NULL) == S_OK);
+	VerifyShell(srObject->DoVerb(OLEIVERB_UIACTIVATE, NULL, NULL, 0, NULL, NULL) == S_OK);
+	VerifyShell(DestroyWindow(hwndParent));
+	hwndParent = NULL;
+	VerifyShell(srInPlace->GetWindow(&hwndCheck) == OLE_E_NOT_INPLACEACTIVE && NULL == hwndCheck);
+	VerifyShell(4 == srSite->m_cInPlaceDeactivate && 2 == srSite->m_cUIDeactivate);
+	VerifyShell(srObject->Close(OLECLOSE_NOSAVE) == S_OK);
+	VerifyShell(4 == srSite->m_cInPlaceDeactivate);
+	if(pcwzFixture)
+	{
+		TStackRef<IOleObject> srDocumentControl;
+		TStackRef<CTestSite> srDocumentSite;
+		hwndParent = CreateWindowExW(0, L"STATIC", NULL, WS_POPUP, 0, 0, 320, 240, NULL, NULL, GetModuleHandleW(NULL), NULL);
+		VerifyShell(NULL != hwndParent);
+		srDocumentSite.Attach(__new CTestSite(hwndParent));
+		VerifyShell(srDocumentSite);
+		VerifyShell(srFactory->CreateInstance(NULL, IID_IOleObject, reinterpret_cast<PVOID*>(&srDocumentControl)) == S_OK);
+		VerifyShell(srDocumentControl->SetClientSite(srDocumentSite.StaticCast<IOleClientSite>()) == S_OK);
+		VerifyShell(srDocumentControl->DoVerb(OLEIVERB_INPLACEACTIVATE, NULL, NULL, 0, NULL, NULL) == S_OK);
+		hr = TestDocumentLoading(srDocumentControl, pcwzFixture);
+		srDocumentControl->Close(OLECLOSE_NOSAVE);
+		Check(hr);
+		Check(srDocumentControl->SetClientSite(srDocumentSite.StaticCast<IOleClientSite>()));
+		Check(srDocumentControl->DoVerb(OLEIVERB_INPLACEACTIVATE, NULL, NULL, 0, NULL, NULL));
+		Check(TestHostContextMenu(srDocumentControl, srDocumentSite));
+	}
+	VerifyShell(!GetModuleHandleW(L"mshtml.dll"));
+	VerifyShell(GetModuleHandleW(L"urlmon.dll") && !GetModuleHandleW(L"ieframe.dll"));
+	VerifyShell(!GetModuleHandleW(L"shdocvw.dll") && !GetModuleHandleW(L"ieframe.dll"));
+	wprintf(L"PASS factory negotiation, COM identity, activation rollback, clipping, focus, close, and host destruction\n");
+	srObject.Release();
+	Check(srFactory->CreateInstance(NULL, IID_IOleObject, reinterpret_cast<PVOID*>(&srObject)));
+	Check(TestFocusedActivation(srObject, true));
+	hr = S_OK;
+
+Cleanup:
+	if(hRegion)
+		DeleteObject(hRegion);
+	if(srObject)
+		srObject->Close(OLECLOSE_NOSAVE);
+	if(hwndParent)
+		DestroyWindow(hwndParent);
+	if(hModule)
+		FreeLibrary(hModule);
+	return hr;
+}
+
+int wmain (int argc, WCHAR** ppwzArgs)
+{
+	setvbuf(stdout, NULL, _IONBF, 0);
+	if(2 != argc && 3 != argc)
+		return 2;
+	HRESULT hr = OleInitialize(NULL);
+	if(SUCCEEDED(hr))
+	{
+		if(0 == lstrcmpW(ppwzArgs[1], L"--trident-activation"))
+		{
+			TStackRef<IOleObject> object;
+			hr = CoCreateInstance(CLSID_WebBrowser, NULL, CLSCTX_INPROC_SERVER, IID_IOleObject, reinterpret_cast<PVOID*>(&object));
+			if(SUCCEEDED(hr))
+			{
+				hr = TestFocusedActivation(object, false);
+			}
+		}
+		else
+		{
+			hr = TestShell(ppwzArgs[1], 3 == argc ? ppwzArgs[2] : NULL);
+		}
+		OleUninitialize();
+	}
+	if(FAILED(hr))
+	{
+		wprintf(L"OLE shell HRESULT 0x%08lx\n", hr);
+	}
+	return FAILED(hr) ? 1 : 0;
+}

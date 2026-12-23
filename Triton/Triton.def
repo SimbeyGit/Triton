@@ -1,0 +1,22 @@
+LIBRARY Triton
+
+EXPORTS
+	gumbo_destroy_output				@1
+	gumbo_get_attribute					@2
+	gumbo_normalize_svg_tagname			@3
+	gumbo_normalized_tagname			@4
+	gumbo_parse							@5
+	gumbo_parse_with_options			@6
+	gumbo_string_equals					@7
+	gumbo_string_equals_ignore_case		@8
+	gumbo_tag_enum						@9
+	gumbo_tag_from_original_text		@10
+	gumbo_tag_is_void					@11
+	gumbo_tagn_enum						@12
+	gumbo_vector_index_of				@13
+	kGumboDefaultOptions				@14 DATA
+	kGumboEmptySourcePosition			@15 DATA
+	kGumboEmptyString					@16 DATA
+	kGumboEmptyVector					@17 DATA
+	GetTritonControlFactory				@18
+	TritonGetUserAgent					@19
