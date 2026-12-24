@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Postcard greeting</title>
+<style>
+body { margin: 0; background: #f1f5f8; color: #18344a; font: 16px "Segoe UI", sans-serif; }
+main { display: flex; flex-wrap: wrap; gap: 30px; max-width: 740px; margin: auto; padding: 34px; }
+.controls, .postcard { flex: 1 1 280px; min-width: 270px; }
+h1 { font-size: 29px; margin: 0 0 20px; }
+label { display: block; margin: 0 0 6px; font-size: 15px; font-weight: 600; }
+input[type=text], select, button {
+    box-sizing: border-box; font: 16px "Segoe UI"; color: #18344a;
+    background: white; border: 1px solid #a4b8c6; border-radius: 6px;
+}
+input[type=text], select { width: 100%; height: 42px; padding: 8px 12px; margin-bottom: 16px; }
+.check { font-weight: normal; margin: 2px 0 24px; }
+.actions { display: flex; flex-wrap: wrap; gap: 12px; }
+button { font-weight: 600; padding: 10px 20px; cursor: pointer; }
+button:hover { background: #e0f0f2; }
+#display { background: #086b73; color: white; border-color: #086b73; }
+#display:hover { background: #07545e; }
+.postcard { background: #fffdf6; border: 1px solid #cbd8dc; border-radius: 12px; overflow: hidden; text-align: center; }
+svg { display: block; width: 100%; height: 205px; }
+.caption { font-size: 12px; font-weight: bold; color: #14757b; letter-spacing: 2px; margin: 18px 0 6px; }
+#output { width: 94%; height: 62px; font: bold 25px Georgia, serif; color: #18344a;
+    background: #fffdf6; border: 0; text-align: center; }
+</style>
+</head>
+<body>
+<main>
+    <div class="controls">
+        <h1>Create a greeting</h1>
+        <label for="name">Name</label>
+        <input type="text" id="name" maxlength="28" placeholder="Enter a name">
+        <label for="greeting">Greeting</label>
+        <select id="greeting">
+            <option>Hello</option>
+            <option>Bonjour</option>
+            <option>Hola</option>
+            <option>Welcome</option>
+        </select>
+        <label class="check"><input type="checkbox" id="excited" checked> Add an exclamation mark</label>
+        <div class="actions">
+            <button type="button" id="display">Display Greeting</button>
+            <button type="button" id="reset">Reset</button>
+        </div>
+    </div>
+    <div class="postcard">
+        <svg viewBox="0 0 360 218" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg">
+            <rect width="360" height="218" fill="#a2dce0"/>
+            <circle cx="221" cy="84" r="49" fill="#ffe7a1"/>
+            <path fill="#fff9e4" d="M0 55L43 53Q66 31 85 49Q100 46 110 55H145L0 59Z M256 72L294 69Q307 49 326 65L360 66V72Z"/>
+            <path fill="#60a2a8" d="M0 75L66 94L94 88L167 109L200 119L283 88L303 94L360 74V133H0Z"/>
+            <path fill="#236479" d="M0 91L35 97L71 111L86 109L122 122H0Z M232 124L315 101L360 98V126Z"/>
+            <path fill="#269ba3" d="M0 120H360V218H0Z"/>
+            <path fill="#ffedbb" d="M160 120H267L245 123H183Z M194 126H239L228 129H185Z M200 133H249L206 136Z M210 143H230L196 145Z"/>
+            <path stroke="#97e1d9" stroke-width="2" d="M12 133H80M38 144H104M256 136H334M222 158H299M83 179H158M197 191H238"/>
+            <path fill="#fff9e4" d="M106 151L152 74V151Z M157 94L184 151H157Z"/>
+            <path fill="#f16a47" d="M101 155H190L177 168H115Z M153 70V57L129 62Z"/>
+            <path fill="#133e57" d="M0 149L40 160L51 171L90 180L131 218H0Z M360 140L301 168L269 177L253 192L204 218H360Z"/>
+            <path fill="#0d6063" d="M0 130L13 158L39 173L59 192L105 218H0Z M248 218L288 198L322 190L360 164V218Z"/>
+            <path fill="none" stroke="#153b52" stroke-width="2.5" d="M104 23Q113 21 118 29Q121 21 131 19M145 39Q153 37 156 43Q160 36 167 36"/>
+        </svg>
+        <div class="caption">YOUR POSTCARD</div>
+        <textarea id="output" readonly aria-label="Your postcard" placeholder="Your greeting"></textarea>
+    </div>
+</main>
+</body>
+</html>

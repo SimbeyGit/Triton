@@ -1,9 +1,33 @@
 # Triton
 
-Triton is a Win32 HTML document control. It builds as `Triton.dll` and
-supports OLE hosting, browser automation, editing and printing.
+Triton is a native, embeddable HTML rendering and editing engine for Microsoft Windows, developed in C++ as an alternative to Microsoft MSHTML (Trident).
+
+Built on Direct2D, DirectWrite and Win32 COM/OLE interfaces, Triton provides an integrated HTML document control without requiring a separate browser process or an installed Chromium-based runtime.
+
+## Features
+
+- Native HTML rendering and document editing
+- CSS styling, including Flexbox, Grid and custom properties
+- Windowless HTML form controls, inline frames and modal dialogs
+- Native DOM access and C++ event handlers
+- Optional JavaScript execution using the Windows Chakra runtime
+- Asynchronous HTTP requests (using WinINet) and interactive HTML applications
+- Document printing and print preview integration
+- Clipboard, undo/redo, text selection and spelling support
+- Registration-free COM hosting
+- Visual Studio 2008 and 2010 build configurations
+
+Triton can be used as an embedded HTML viewer, a rich-text document editor, or an HTML-based user interface engine for native Windows applications.
+
+JavaScript is optional. Native applications can manipulate the DOM and register event handlers directly without loading a scripting engine.
 
 ## Screenshots
+
+**Hosting Triton from C++.** The [StandaloneHost sample](samples/StandaloneHost/README.md)
+uses native event handlers to read HTML form controls and update a postcard
+without JavaScript.
+
+![StandaloneHost displaying a greeting generated in C++](screenshots/standalone-host.jpg)
 
 **Rendering HTML in Mail Viewer.** Triton renders the newsletter's text
 and inline SVG illustration.
