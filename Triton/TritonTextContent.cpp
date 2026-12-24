@@ -226,6 +226,13 @@ SIZE_T CTritonTextContent::ProjectionPayload () const
 		{
 			const TritonFormControl& field = m_srForms->Control(i);
 			bytes += sizeof(field) + SysStringByteLen(field.value) + SysStringByteLen(field.defaultValue);
+			for(sysint j = 0; j < field.choices.Length(); ++j)
+			{
+				if(field.choices[j]->fValueOverride)
+				{
+					bytes += SysStringByteLen(field.choices[j]->value);
+				}
+			}
 		}
 	}
 	return bytes;
@@ -425,9 +432,34 @@ HRESULT CTritonTextContent::CopyLiveControl (CTritonTextContent& next, sysint i,
 	TritonFormControl& field = next.m_srForms->Control(after.iField);
 	if(before.iOption >= 0 && after.iOption >= 0)
 	{
-		field.choices[after.iOption]->fSelected = oldField.choices[before.iOption]->fSelected;
+		const TritonFormOption& original = *oldField.choices[before.iOption];
+		TritonFormOption& option = *field.choices[after.iOption];
+		option.fSelected = original.fSelected;
+		if(!forPrint && original.fValueOverride)
+		{
+			BSTR value = SysAllocStringLen(original.value, SysStringLen(original.value));
+			CheckAlloc(value);
+			option.value.Attach(value);
+			option.fValueOverride = true;
+		}
+		goto Cleanup;
 	}
-	else if(!forPrint && next.DomArena() && next.DomArena()->owner && next.DomArena()->owner->guard &&
+
+	// Recompute inherited disabled state in the new tree. Only explicit
+	// property writes should take precedence over newly parsed attributes.
+	if(!forPrint && before.iOption < 0 && after.iOption < 0)
+	{
+		if(oldField.fDisabledOverride)
+		{
+			field.SetDisabled(oldField.fOwnDisabled);
+		}
+		if(oldField.fReadOnlyOverride)
+		{
+			field.fReadOnlyOverride = true;
+			field.fReadOnly = oldField.fReadOnly;
+		}
+	}
+	if(!forPrint && next.DomArena() && next.DomArena()->owner && next.DomArena()->owner->guard &&
 		(oldField.kind == TritonFormControl::Checkbox || oldField.kind == TritonFormControl::Radio) &&
 		(field.kind == TritonFormControl::Checkbox || field.kind == TritonFormControl::Radio))
 	{
@@ -697,10 +729,16 @@ HRESULT CTritonTextContent::CollectFormStates (const CTritonTextContent* live, T
 		if(live && S_OK == previous.Find(key, &before) && live->m_srForms->Control(before).kind == field.kind)
 		{
 			const TritonFormControl& old = live->m_srForms->Control(before);
-			disabled = old.fDisabled;
+			if(old.fDisabledOverride)
+			{
+				disabled = field.fFieldsetDisabled || old.fOwnDisabled;
+			}
 			checked = old.fChecked;
 			indeterminate = old.fIndeterminate;
-			readonly = old.fReadOnly;
+			if(old.fReadOnlyOverride)
+			{
+				readonly = old.fReadOnly;
+			}
 			value = old.value;
 		}
 		UINT state = CssFormControl | (disabled ? CssFormDisabled : 0) | (checked ? CssFormChecked : 0) |

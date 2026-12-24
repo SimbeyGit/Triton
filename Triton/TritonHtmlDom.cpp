@@ -936,6 +936,11 @@ public:
 
 	IFACEMETHODIMP put_innerText (BSTR text)
 	{
+		// Reject cross-thread callers before entering the arena edit scope.
+		if(!m_arena->owner || m_arena->owner->thread != GetCurrentThreadId())
+		{
+			return RPC_E_WRONG_THREAD;
+		}
 		return ReplaceDomMarkup(m_arena, m_node, NULL, text, false);
 	}
 
@@ -1162,7 +1167,13 @@ public:
 	{
 		if(Entry().iOption >= 0)
 		{
-			return AssignString(Option().value, value);
+			TritonFormOption& option = Option();
+			HRESULT hr = AssignString(option.value, value);
+			if(SUCCEEDED(hr))
+			{
+				option.fValueOverride = true;
+			}
+			return hr;
 		}
 		return m_srContent->Forms()->SetValue(Entry().iField, value);
 	}
@@ -1200,7 +1211,7 @@ public:
 
 	IFACEMETHODIMP put_disabled (VARIANT_BOOL value)
 	{
-		Field().fDisabled = VARIANT_FALSE != value;
+		Field().SetDisabled(VARIANT_FALSE != value);
 		m_srContent->Forms()->Changed(Entry().iField);
 		return S_OK;
 	}
@@ -1217,6 +1228,7 @@ public:
 
 	IFACEMETHODIMP put_readOnly (VARIANT_BOOL value)
 	{
+		Field().fReadOnlyOverride = true;
 		Field().fReadOnly = VARIANT_FALSE != value;
 		m_srContent->Forms()->Changed(Entry().iField);
 		return S_OK;

@@ -12,6 +12,9 @@ HRESULT CTritonDocument::BeginLiveEdit ()
 HRESULT CTritonDocument::ProjectNativeText (CTritonDomMoves& moves)
 {
 	HRESULT hr;
+	// Publication can release retired listeners and reenter the host even
+	// when the caller holds only an element reference.
+	TStackRef<CTritonDocument> self(this);
 	const bool first = !m_authoredRoot;
 	CheckIf(!CanWriteNativeText(), E_ACCESSDENIED);
 	Check(PrepareLiveEdit());
@@ -123,6 +126,7 @@ HRESULT CTritonDocument::ProjectLiveEdit (CTritonDomMoves& moves)
 	ULONG nextId = m_nextEditNode;
 	ULONG revision = m_nRevision;
 	ULONG_PTR generation = control->m_nDocumentLoad;
+	const ULONG domGeneration = m_domGeneration;
 	LARGE_INTEGER start;
 	LARGE_INTEGER finish;
 	LARGE_INTEGER frequency;
@@ -175,8 +179,8 @@ HRESULT CTritonDocument::ProjectLiveEdit (CTritonDomMoves& moves)
 	CheckIf(!arena->FitsProjection(overlap), HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA));
 	arena->owner->metrics.projectionPeak = max(arena->owner->metrics.projectionPeak, overlap);
 	arena->owner->metrics.projectionVolume += payload;
-	CheckIf(control != m_pControl || generation != control->m_nDocumentLoad || revision != m_nRevision ||
-		m_srTextContent != static_cast<CTritonTextContent*>(previous) || !arena->Permitted(), E_ABORT);
+	CheckIf(control != m_pControl || generation != control->m_nDocumentLoad || domGeneration != m_domGeneration ||
+		revision != m_nRevision || m_srTextContent != static_cast<CTritonTextContent*>(previous) || !arena->Permitted(), E_ABORT);
 	m_nextEditNode = nextId;
 	PublishEdit(next, mapping, NULL, 0, previous->GetTextLength(), NULL, NULL, true, &change, 1,
 		NULL, -1, -1, NULL, NULL, NULL, NULL, &moves, true);

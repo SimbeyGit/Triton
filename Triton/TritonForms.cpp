@@ -48,12 +48,8 @@ static bool IsElement (const GumboNode* pNode, GumboTag tag)
 		tag == pNode->v.element.tag;
 }
 
-static bool IsDisabled (const GumboNode* pNode)
+static bool DisabledByFieldset (const GumboNode* pNode)
 {
-	if(AttributeText(pNode, "disabled"))
-	{
-		return true;
-	}
 	const GumboNode* child = pNode;
 	for(const GumboNode* parent = pNode->parent; parent; child = parent, parent = parent->parent)
 	{
@@ -185,7 +181,8 @@ TritonFormOptions::TritonFormOptions () : fNoValidate(false)
 }
 
 TritonFormControl::TritonFormControl (sysint iElement, sysint iForm) : kind(Text), element(iElement), form(iForm), tabIndex(0),
-	columns(20), rows(1), maxLength(c_maxFieldLength), minLength(0), fDisabled(false), fReadOnly(false), fRequired(false), fMultiple(false),
+	columns(20), rows(1), maxLength(c_maxFieldLength), minLength(0), fDisabled(false), fReadOnly(false),
+	fFieldsetDisabled(false), fDisabledOverride(false), fOwnDisabled(false), fReadOnlyOverride(false), fRequired(false), fMultiple(false),
 	fDefaultChecked(false), fChecked(false), fIndeterminate(false), fCaptionFromMarkup(false), fHasValue(false), choiceFirstRow(0), choiceCursor(-1), choiceAnchor(-1),
 	selectionStart(0), selectionEnd(0),
 	textRevision(0), selectionBackward(false), textTrailing(false), textScrollX(0.0f), textScrollY(0.0f), textColumn(-1.0f)
@@ -199,6 +196,13 @@ TritonFormControl::~TritonFormControl ()
 	{
 		__delete choices[i];
 	}
+}
+
+VOID TritonFormControl::SetDisabled (bool disabled)
+{
+	fDisabledOverride = true;
+	fOwnDisabled = disabled;
+	fDisabled = fFieldsetDisabled || disabled;
 }
 
 VOID TritonFormControl::ClearChangeBaseline ()
@@ -367,6 +371,7 @@ static HRESULT ReadChoices (const GumboNode* pNode, TritonFormControl& field, bo
 			}
 			Check(ReadAttribute(node, "label", pChoice->label));
 			pChoice->fDisabled = fDisabled || NULL != AttributeText(node, "disabled");
+			pChoice->fValueOverride = false;
 			pChoice->fDefaultSelected = NULL != AttributeText(node, "selected");
 			pChoice->fSelected = pChoice->fDefaultSelected;
 			pChoice->grouped = grouped;
@@ -437,7 +442,9 @@ HRESULT CTritonForms::AddControl (const GumboNode* pNode, sysint element, sysint
 	pNew->tabIndex = IntegerAttribute(pNode, "tabindex", 0, -32767, 32767);
 	pNew->maxLength = IntegerAttribute(pNode, "maxlength", c_maxFieldLength, 0, c_maxFieldLength);
 	pNew->minLength = IntegerAttribute(pNode, "minlength", 0, 0, c_maxFieldLength);
-	pNew->fDisabled = IsDisabled(pNode);
+	pNew->fFieldsetDisabled = DisabledByFieldset(pNode);
+	pNew->fOwnDisabled = NULL != AttributeText(pNode, "disabled");
+	pNew->fDisabled = pNew->fFieldsetDisabled || pNew->fOwnDisabled;
 	pNew->fReadOnly = NULL != AttributeText(pNode, "readonly");
 	pNew->fRequired = NULL != AttributeText(pNode, "required");
 	pNew->fDefaultChecked = pNew->fChecked = NULL != AttributeText(pNode, "checked");

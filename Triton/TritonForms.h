@@ -71,6 +71,7 @@ struct TritonFormOption
 	CStackBSTR group;
 	bool grouped;
 	bool fDisabled;
+	bool fValueOverride;
 	bool fDefaultSelected;
 	bool fSelected;
 };
@@ -97,6 +98,11 @@ struct TritonFormControl
 	UINT minLength;
 	bool fDisabled;
 	bool fReadOnly;
+	// Keep native property overrides separate from markup and inherited state.
+	bool fFieldsetDisabled;
+	bool fDisabledOverride;
+	bool fOwnDisabled;
+	bool fReadOnlyOverride;
 	bool fRequired;
 	bool fMultiple;
 	bool fDefaultChecked;
@@ -133,6 +139,7 @@ struct TritonFormControl
 
 	TritonFormControl (sysint iElement, sysint iForm);
 	~TritonFormControl ();
+	VOID SetDisabled (bool disabled);
 	VOID ClearChangeBaseline ();
 	bool IsText () const;
 	bool IsSimple () const;

@@ -66,6 +66,35 @@ committed URL, input and browser. Consent starts false. Triton requires
 `S_OK`, `VARIANT_TRUE` and a still-current load. The grant covers classic
 scripts for that load only. Resource and data services have separate contracts.
 
+### Native presentation
+
+To update a status message from a timer, menu command or posted completion,
+expose [`ITritonNativePresentationSite`](../Published/TritonAPI.h) through
+`QueryInterface` on the installed `IOleClientSite`. Triton calls
+`AuthorizeNativePresentation(IHTMLDocument2* document, ULONG_PTR load, DWORD* flags)`
+on the UI thread before top-level `DocumentComplete`, including for `LoadHtml`.
+
+For a trusted load, set `*flags = TritonPresentationInnerText` and return
+`S_OK`. The document pointer is borrowed. The grant applies to every native
+holder of the document's interfaces, so share them only with trusted callers.
+A missing interface, `S_FALSE`, failure, zero or unknown flags leave the
+default rule in place. By default, only a non-synthetic native element event
+callback for the current document can update live text.
+
+Once authorized, the host can call `IHTMLElement::put_innerText` starting
+in `DocumentComplete`. Use a simple container such as `<output>`, `<span>`
+or `<div>` with replaceable children. Text is literal. Clearing or replacing
+it preserves the authored HTML, dirty state and undo history. The grant
+does not enable scripts, synthetic callbacks, HTML insertion or style changes.
+
+Use the owning UI thread and a visible, fully loaded top-level document in
+Normal mode, with settled resources, no frames and no pending edits or undo
+history. Navigation, a site or mode change, and closing the control retire
+the grant. A reload can reuse the same document pointer. Post data and the
+load token from workers, discard stale results, then look up the element on
+the UI thread. See `TestPresentationSite` in
+[ShellTests.cpp](../tests/Triton/Milestone1/ShellTests.cpp) for an example.
+
 ## Shared protocol
 
 [InternetProtocol.h](../Published/InternetProtocol.h) declares three COM

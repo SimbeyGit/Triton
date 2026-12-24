@@ -163,6 +163,9 @@ private:
 	HRESULT PrepareLiveEdit ();
 	CNativeElementListener* m_elementListeners;
 	bool m_retiringListeners;
+	ULONG_PTR m_nativeTextLoad;
+	bool IsCurrentPresentation (ULONG_PTR load, ULONG generation) const;
+	VOID AuthorizeNativePresentation (ULONG_PTR load);
 	VOID RemoveElementListener (CNativeElementListener* listener);
 	CNativeElementListener* UnlinkElementListeners (const TArray<sysint>* mapping);
 	static VOID ReleaseElementListeners (CNativeElementListener* listeners);

@@ -51,9 +51,9 @@ Run `StandaloneHost.exe`. Enter a name, choose a greeting, and click
 5. `OnElementEvent` uses the registered button's `currentTarget` ID to choose
    the native handler. C++ reads the input, select, and checkbox and writes
    plain text to the postcard's `<output>` element using `IHTMLElement::put_innerText`.
-   Reset clears the same element. The call must run inside a non-synthetic
-   event callback for that document. It updates the live view without changing
-   the authored HTML, enabling scripts, or entering design mode.
+   Reset clears the same element. This sample uses the default permission
+   for non-synthetic event callbacks. For updates from timers, menu commands
+   or posted completions, see [Native presentation](../../docs/HostInterfaces.md#native-presentation).
 6. `Host::Stop` removes the click listeners, releases the DOM interfaces,
    disconnects browser events, and deactivates and closes the control.
    The window releases the host before the UI thread uninitializes OLE.

@@ -274,6 +274,10 @@ HRESULT CTritonControl::QueueDocument (CTritonDocumentRequest* pRequest)
 	}
 	Check(PostDocumentLoad(nLoad));
 	m_nDocumentLoad = nLoad;
+	if(m_srDocument)
+	{
+		m_srDocument->m_nativeTextLoad = 0;
+	}
 	pRequest->m_cookieEpoch = m_cookieEpoch;
 	m_canvasInputLoad = 0;
 	m_eDocumentState = READYSTATE_LOADING;
@@ -298,6 +302,7 @@ VOID CTritonControl::CancelDocumentLoad ()
 	m_canvasInputLoad = 0;
 	if(m_srDocument)
 	{
+		m_srDocument->m_nativeTextLoad = 0;
 		m_srDocument->RevokeScript();
 	}
 	StopDocumentTimer(0);
@@ -717,6 +722,13 @@ HRESULT CTritonControl::CommitDocument (CTritonDocumentRequest* pRequest, BSTR b
 		{
 			ScrollToFragment(bstrUrl, nLoad);
 		}
+	}
+	// Negotiate independently of script admission. The client site may
+	// synchronously close this control or start another load.
+	if(m_nDocumentLoad == nLoad && m_srDocument)
+	{
+		TStackRef<CTritonDocument> current(m_srDocument);
+		current->AuthorizeNativePresentation(nLoad);
 	}
 	if(m_nDocumentLoad == nLoad)
 	{

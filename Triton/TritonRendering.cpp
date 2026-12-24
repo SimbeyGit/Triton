@@ -892,17 +892,9 @@ HRESULT CTritonDisplayList::ArrangeBox (const CTritonTextContent& content, const
 		Check(MeasureBoxWidth(content, graphics, pFormat, column, index - 1, column.width, &outer));
 		width = max(0.0f, outer - marginLeft - marginRight - extraWidth);
 	}
-	if(CssAuto != style.width.unit)
+	if(style.borderBox && CssAuto != style.width.unit && style.width.unit < CssMinContentSize)
 	{
-		if(style.borderBox && style.width.unit < CssMinContentSize)
-		{
-			width = max(0.0f, width - extraWidth);
-		}
-		if(CssAuto == style.margin[CssLeftSide].unit && column.outerLimit <= 0.0f && !column.pFlexSize)
-		{
-			FLOAT remainder = max(0.0f, column.width - width - extraWidth - marginRight);
-			marginLeft = CssAuto == style.margin[CssRightSide].unit ? remainder / 2.0f : remainder;
-		}
+		width = max(0.0f, width - extraWidth);
 	}
 	width = ConstrainCssSize(width, style.minWidth, style.maxWidth, column.width, style.borderBox ? extraWidth : 0.0f);
 	FLOAT height = CssPercent == style.height.unit && column.height < 0.0f ? -1.0f :
@@ -955,6 +947,13 @@ HRESULT CTritonDisplayList::ArrangeBox (const CTritonTextContent& content, const
 	{
 		height = ConstrainCssSize(height, style.minHeight, style.maxHeight, column.height,
 			style.borderBox ? inset[CssTop] + inset[CssBottom] : 0.0f);
+	}
+	// Resolve auto margins from the final border box. Even width:auto
+	// can leave space when max-width limits the content.
+	if(CssAuto == style.margin[CssLeftSide].unit && column.outerLimit <= 0.0f && !column.pFlexSize)
+	{
+		FLOAT remainder = max(0.0f, column.width - width - extraWidth - marginRight);
+		marginLeft = CssAuto == style.margin[CssRightSide].unit ? remainder / 2.0f : remainder;
 	}
 	FLOAT x = column.x + marginLeft;
 	FLOAT rRight = x + width + extraWidth;

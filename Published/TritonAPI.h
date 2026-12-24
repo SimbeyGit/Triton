@@ -110,6 +110,27 @@ interface __declspec(uuid("70E8CDC5-385B-4919-B665-94041FD0606B")) ITritonElemen
 extern __declspec(selectany) const IID IID_ITritonElementEventSink = __uuidof(ITritonElementEventSink);
 extern __declspec(selectany) const IID IID_ITritonElementEvents = __uuidof(ITritonElementEvents);
 
+// Optional interface on the installed IOleClientSite. Before top-level
+// DocumentComplete (including LoadHtml), Triton passes the borrowed committed
+// document and its load token on the UI STA. Only S_OK and a supported mask
+// grant access. A missing interface, failure, S_FALSE or zero leave the existing
+// native event callback rules in effect.
+enum TritonNativePresentationFlags
+{
+	TritonPresentationInnerText = 0x01
+};
+
+// The grant covers trusted native holders of this document's COM interfaces
+// for this load only. It allows IHTMLElement::put_innerText on eligible live
+// containers outside callbacks. It never authorizes scripts or authored edits.
+interface IHTMLDocument2;
+interface __declspec(uuid("2D16D6C4-4574-4F0C-BF77-02837499AB17")) ITritonNativePresentationSite : IUnknown
+{
+	IFACEMETHOD(AuthorizeNativePresentation)(IHTMLDocument2* document, ULONG_PTR load, DWORD* flags) = 0;
+};
+
+extern __declspec(selectany) const IID IID_ITritonNativePresentationSite = __uuidof(ITritonNativePresentationSite);
+
 // On the owner STA, QueryService for the site, then QueryInterface on that
 // site for optional package and data capabilities. Only S_OK admits the exact
 // input and load. Pointers are borrowed unless ownership is explicitly given.

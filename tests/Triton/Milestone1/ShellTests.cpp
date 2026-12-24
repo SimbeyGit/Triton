@@ -634,10 +634,159 @@ public:
 	}
 };
 
+template <class T>
+static HRESULT FindField (IHTMLDocument3* dom, PCWSTR id, T** field)
+{
+	HRESULT hr;
+	TStackRef<IHTMLElement> element;
+	CStackBSTR key(id);
+	Check(dom->getElementById(key, &element));
+	CheckIf(!element, E_FAIL);
+	hr = element.QueryInterface(field);
+
+Cleanup:
+	return hr;
+}
+
+// Re-query after each projection so the test also sees any replacement fields.
+static HRESULT TestFormOverrides (IHTMLDocument3* dom, bool initialize, bool reset)
+{
+	HRESULT hr;
+	TStackRef<IHTMLInputElement> field;
+	TStackRef<IHTMLInputElement> box;
+	TStackRef<IHTMLTextAreaElement> area;
+	TStackRef<IHTMLButtonElement> inherited;
+	TStackRef<IHTMLSelectElement> list;
+	TStackRef<IHTMLOptionElement> option;
+	TStackRef<IHTMLOptionElement> empty;
+	CStackBSTR edited(L"edited");
+	CStackBSTR value;
+	VARIANT_BOOL state;
+	LONG index;
+	Check(FindField(dom, L"field", &field));
+	Check(FindField(dom, L"box", &box));
+	Check(FindField(dom, L"area", &area));
+	Check(FindField(dom, L"inherited", &inherited));
+	Check(FindField(dom, L"list", &list));
+	Check(FindField(dom, L"option", &option));
+	Check(FindField(dom, L"empty", &empty));
+	if(initialize)
+	{
+		Check(field->put_value(edited));
+		Check(field->put_disabled(VARIANT_TRUE));
+		Check(field->put_readOnly(VARIANT_TRUE));
+		Check(box->put_checked(VARIANT_TRUE));
+		Check(area->put_disabled(VARIANT_FALSE));
+		Check(area->put_readOnly(VARIANT_FALSE));
+		Check(inherited->put_disabled(VARIANT_FALSE));
+		Check(list->put_selectedIndex(1));
+		Check(option->put_value(edited));
+		Check(empty->put_value(NULL));
+	}
+	VerifyShell(S_OK == field->get_disabled(&state) && state);
+	VerifyShell(S_OK == field->get_readOnly(&state) && state);
+	VerifyShell(S_OK == field->get_value(&value) && !lstrcmpW(value, reset ? L"original" : L"edited"));
+	VerifyShell(S_OK == box->get_checked(&state) && state == (reset ? VARIANT_FALSE : VARIANT_TRUE));
+	VerifyShell(S_OK == area->get_disabled(&state) && !state);
+	VerifyShell(S_OK == area->get_readOnly(&state) && !state);
+	VerifyShell(S_OK == inherited->get_disabled(&state) && state);
+	VerifyShell(S_OK == list->get_selectedIndex(&index) && index == (reset ? 0 : 1));
+	value.Clear();
+	VerifyShell(S_OK == option->get_value(&value) && !lstrcmpW(value, edited));
+	value.Clear();
+	VerifyShell(S_OK == empty->get_value(&value) && !SysStringLen(value));
+	value.Clear();
+	VerifyShell(S_OK == list->get_value(&value) && !lstrcmpW(value, reset ? L"first" : L"edited"));
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT CheckBoxBounds (IHTMLDocument3* dom, PCWSTR id, LONG x, LONG width)
+{
+	HRESULT hr;
+	TStackRef<IHTMLElement2> element;
+	TStackRef<IHTMLRect> rect;
+	LONG left;
+	LONG right;
+	Check(FindField(dom, id, &element));
+	Check(element->getBoundingClientRect(&rect));
+	Check(rect->get_left(&left));
+	Check(rect->get_right(&right));
+	if(left != x || right != x + width)
+	{
+		wprintf(L"FAIL %s: expected [%ld, %ld], got [%ld, %ld]\n", id, x, x + width, left, right);
+		hr = E_FAIL;
+	}
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT TestAutoMargins (IOleObject* control, IOleInPlaceObject* view, HWND child)
+{
+	static const WCHAR html[] = L"<!doctype html><style>"
+		L"body{margin:0}main,div{margin:0 auto;height:16px;background:teal}"
+		L"main{display:flex;max-width:200px;padding:0 12px}"
+		L"#min{width:40px;min-width:160px}"
+		L"#max{box-sizing:border-box;width:360px;max-width:50%;padding:0 8px;border:2px solid}"
+		L"#left{max-width:144px;margin-right:16px}"
+		L"#right{width:80px;min-width:120px;margin-left:16px}"
+		L"#overflow{width:40px;min-width:160px;max-width:100px}"
+		L"</style><main id='card'></main><div id='min'></div><div id='max'></div>"
+		L"<div id='left'></div><div id='right'></div>"
+		L"<section style='width:120px'><div id='overflow'></div></section>";
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> document;
+	TStackRef<IHTMLDocument3> dom;
+	RECT bounds = {0, 0, 400, 200};
+	MSG msg;
+	Check(view->SetObjectRects(&bounds, &bounds));
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(html), L"about:blank"));
+	while(PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+	{
+		DispatchMessageW(&msg);
+	}
+	Check(browser->get_Document(&document));
+	VerifyShell(document);
+	Check(document.QueryInterface(&dom));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	Check(CheckBoxBounds(dom, L"card", 88, 224));
+	Check(CheckBoxBounds(dom, L"min", 120, 160));
+	Check(CheckBoxBounds(dom, L"max", 100, 200));
+	Check(CheckBoxBounds(dom, L"left", 240, 144));
+	Check(CheckBoxBounds(dom, L"right", 16, 120));
+	Check(CheckBoxBounds(dom, L"overflow", 0, 160));
+
+	// Cross the max-width threshold in both directions without reloading.
+	bounds.right = 200;
+	Check(view->SetObjectRects(&bounds, &bounds));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	Check(CheckBoxBounds(dom, L"card", 0, 200));
+	bounds.right = 480;
+	Check(view->SetObjectRects(&bounds, &bounds));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	Check(CheckBoxBounds(dom, L"card", 128, 224));
+	Check(CheckBoxBounds(dom, L"max", 120, 240));
+	wprintf(L"PASS automatic margins with min-width, max-width, border-box, overflow and resize\n");
+
+Cleanup:
+	return hr;
+}
+
 static HRESULT TestNativeText (IOleObject* control, HWND child)
 {
 	static const WCHAR html[] = L"<!doctype html><style id='css'>div{color:teal}</style>"
-		L"<button id='show'>Show</button><div id='output'><span id='old'>Before</span></div>";
+		L"<button id='show'>Show</button><div id='output'><span id='old'>Before</span></div>"
+		L"<form id='fields'><input id='field' value='original'><input id='box' type='checkbox'>"
+		L"<textarea id='area' disabled readonly></textarea>"
+		L"<fieldset disabled><button id='inherited'>Disabled</button></fieldset>"
+		L"<select id='list'><option value='first' selected>A</option><option id='option' value='b'>B</option>"
+		L"<option id='empty' value='c'>C</option></select></form>";
 	HRESULT hr;
 	TStackRef<ITritonDocumentLoader> loader;
 	TStackRef<IWebBrowser2> browser;
@@ -650,6 +799,7 @@ static HRESULT TestNativeText (IOleObject* control, HWND child)
 	TStackRef<IHTMLElement2> focus;
 	TStackRef<ITritonElementEvents> events;
 	TStackRef<CTextSink> sink;
+	TStackRef<IHTMLFormElement> fields;
 	TStackRef<IHTMLElement> old;
 	TStackRef<ITritonElementEvents> removed;
 	CStackBSTR oldId(L"old");
@@ -690,6 +840,7 @@ static HRESULT TestNativeText (IOleObject* control, HWND child)
 	Check(dom->getElementById(oldId, &old));
 	VerifyShell(old);
 	Check(old.QueryInterface(&removed));
+	Check(TestFormOverrides(dom, true, false));
 	Check(removed->AddEventListener(TritonEventClick, sink, 0));
 	Check(events->AddEventListener(TritonEventClick, sink, 0));
 	Check(focus->focus());
@@ -698,12 +849,17 @@ static HRESULT TestNativeText (IOleObject* control, HWND child)
 		SendMessageW(child, WM_KEYDOWN, VK_RETURN, 0x001c0001);
 		SendMessageW(child, WM_KEYUP, VK_RETURN, 0xc01c0001);
 		VerifyShell(i == sink->calls && S_OK == sink->result);
+		Check(TestFormOverrides(dom, false, false));
 		VerifyShell(E_ACCESSDENIED == sink->output->put_innerText(buttonId));
 		text.Clear();
 		Check(sink->output->get_innerText(&text));
 		VerifyShell(1 == i ? !lstrcmpW(text, L"<b>Zo\xeb & Co.</b>") : !SysStringLen(text));
 		VerifyShell(S_FALSE == persist->IsDirty());
 	}
+	Check(FindField(dom, L"fields", &fields));
+	Check(fields->reset());
+	Check(TestFormOverrides(dom, false, true));
+	wprintf(L"PASS form overrides, option values, selection, fieldset inheritance and reset after live edits\n");
 	VerifyShell(S_OK == events->RemoveEventListener(TritonEventClick, sink, 0));
 	VerifyShell(S_FALSE == removed->RemoveEventListener(TritonEventClick, sink, 0));
 	text.Clear();
@@ -716,6 +872,249 @@ static HRESULT TestNativeText (IOleObject* control, HWND child)
 	wprintf(L"PASS native innerText, literal text and clearing, callback scope, authored markup and clean state\n");
 
 Cleanup:
+	return hr;
+}
+
+class CPresentationEvents : public CBrowserSink
+{
+public:
+	TStackRef<IHTMLElement> output;
+
+	IFACEMETHODIMP Invoke (DISPID id, REFIID, LCID, WORD, DISPPARAMS*, VARIANT*, EXCEPINFO*, UINT*)
+	{
+		if(DISPID_DOCUMENTCOMPLETE == id && output)
+		{
+			CStackBSTR ready(L"Ready");
+			m_hrCallback = output->put_innerText(ready);
+		}
+		return S_OK;
+	}
+};
+
+class CPresentationSite : public CTestSite, public ITritonNativePresentationSite
+{
+public:
+	TStackRef<CPresentationEvents> events;
+	TStackRef<IHTMLDocument2> document;
+	ITritonDocumentLifecycle* changeMode;
+	ULONG_PTR lastLoad;
+	UINT calls;
+	DWORD permissions;
+	HRESULT decision;
+
+	CPresentationSite (HWND parent) : CTestSite(parent), changeMode(NULL), lastLoad(0), calls(0),
+		permissions(TritonPresentationInnerText), decision(S_OK)
+	{
+	}
+
+	IMP_BASE_UNKNOWN
+	BEGIN_UNK_MAP
+		UNK_INTERFACE(ITritonNativePresentationSite)
+		UNK_CHAIN_TO(CTestSite)
+	END_UNK_MAP
+
+	IFACEMETHODIMP AuthorizeNativePresentation (IHTMLDocument2* current, ULONG_PTR load, DWORD* flags)
+	{
+		HRESULT hr;
+		TStackRef<IHTMLDocument3> dom;
+		VerifyShell(current && load && load != lastLoad && flags && !*flags);
+		++calls;
+		lastLoad = load;
+		document.Set(current);
+		Check(document.QueryInterface(&dom));
+		events->output.Release();
+		Check(FindField(dom, L"status", &events->output));
+		VerifyShell(E_ACCESSDENIED == events->output->put_innerText(NULL));
+		*flags = permissions;
+		if(changeMode)
+		{
+			Check(changeMode->BeginModeChange());
+			changeMode->EndModeChange();
+		}
+		hr = decision;
+
+	Cleanup:
+		return hr;
+	}
+};
+
+static DWORD WINAPI WrongThreadText (void* data)
+{
+	return static_cast<IHTMLElement*>(data)->put_innerText(NULL);
+}
+
+static HRESULT TestApplicationText (HWND parent, IHTMLDocument2* document, IHTMLElement* output)
+{
+	HRESULT hr;
+	TStackRef<IPersistStreamInit> persist;
+	TStackRef<ITritonAuthoredMarkup> authored;
+	TStackRef<ITritonScriptSession> session;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<IHTMLElement> style;
+	TritonScriptStatus status;
+	CStackBSTR before;
+	CStackBSTR source;
+	CStackBSTR after;
+	CStackBSTR saved;
+	CStackBSTR literal(L"<b>Done & ready</b>");
+	CStackBSTR position(L"beforeend");
+	CStackBSTR read;
+	MSG msg;
+	DWORD result;
+	HANDLE worker = NULL;
+	const UINT messages[] = {WM_TIMER, WM_COMMAND, WM_APP};
+	Check(document->QueryInterface(&persist));
+	Check(document->QueryInterface(&authored));
+	Check(document->QueryInterface(&session));
+	Check(document->QueryInterface(&dom));
+	Check(FindField(dom, L"style", &style));
+	Check(authored->CopyAuthoredMarkup(&before, &source));
+	VerifyShell(before && wcsstr(before, L"Pending") && !wcsstr(before, L"Ready"));
+	VerifyShell(S_OK == output->get_innerText(&read) && !lstrcmpW(read, L"Ready"));
+	VerifyShell(E_ACCESSDENIED == output->put_innerHTML(literal));
+	VerifyShell(E_ACCESSDENIED == output->put_outerHTML(literal));
+	VerifyShell(E_ACCESSDENIED == output->insertAdjacentText(position, literal));
+	VerifyShell(E_ACCESSDENIED == output->put_className(literal));
+	VerifyShell(E_ACCESSDENIED == style->put_innerText(literal));
+	worker = CreateThread(NULL, 0, WrongThreadText, output, 0, NULL);
+	CheckIfGetLastError(!worker);
+	VerifyShell(WAIT_OBJECT_0 == WaitForSingleObject(worker, INFINITE));
+	VerifyShell(GetExitCodeThread(worker, &result) && (HRESULT)result == RPC_E_WRONG_THREAD);
+	for(UINT i = 0; i < ARRAYSIZE(messages); ++i)
+	{
+		VerifyShell(PostMessageW(parent, messages[i], 0, 0));
+		VerifyShell(PeekMessageW(&msg, parent, messages[i], messages[i], PM_REMOVE));
+		VerifyShell(S_OK == output->put_innerText(WM_COMMAND == msg.message ? NULL : (BSTR)literal));
+		read.Clear();
+		Check(output->get_innerText(&read));
+		VerifyShell(WM_COMMAND == msg.message ? !SysStringLen(read) : !lstrcmpW(read, literal));
+	}
+	Check(authored->CopyAuthoredMarkup(&after, &saved));
+	VerifyShell(!lstrcmpW(before, after) && !lstrcmpW(source, saved));
+	VerifyShell(S_FALSE == persist->IsDirty());
+	Check(session->ReadScriptStatus(&status));
+	VerifyShell(!status.load && !status.scripts && !GetModuleHandleW(L"chakra.dll"));
+	wprintf(L"PASS opted-in DocumentComplete, timer, command and posted text, STA, markup and script restrictions\n");
+
+Cleanup:
+	if(worker)
+	{
+		CloseHandle(worker);
+	}
+	return hr;
+}
+
+static HRESULT TestPresentationSite (IOleObject* object)
+{
+	static const WCHAR html[] = L"<!doctype html><style id='style'>output{color:teal}</style>"
+		L"<output id='status'>Pending</output><script>document.body.textContent='script'</script>";
+	static const struct
+	{
+		HRESULT decision;
+		DWORD flags;
+		bool retire;
+	} loads[] =
+	{
+		{ S_OK, TritonPresentationInnerText, false },
+		{ S_FALSE, TritonPresentationInnerText, false },
+		{ E_FAIL, TritonPresentationInnerText, false },
+		{ S_OK, 0, false },
+		{ S_OK, TritonPresentationInnerText | 0x80000000, false },
+		{ S_OK, TritonPresentationInnerText, true },
+		{ S_OK, TritonPresentationInnerText, false }
+	};
+	HRESULT hr;
+	TStackRef<CPresentationSite> site;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<ITritonDocumentLifecycle> lifecycle;
+	TStackRef<IConnectionPointContainer> container;
+	TStackRef<IConnectionPoint> point;
+	TStackRef<IHTMLElement> previous;
+	TStackRef<IHTMLDocument2> original;
+	DWORD cookie = 0;
+	MSG msg;
+	HWND parent = CreateWindowExW(0, L"STATIC", NULL, WS_POPUP, 0, 0, 320, 240, NULL, NULL, GetModuleHandleW(NULL), NULL);
+	CheckIfGetLastError(!parent);
+	site.Attach(__new CPresentationSite(parent));
+	CheckAlloc(site);
+	site->events.Attach(__new CPresentationEvents);
+	CheckAlloc(site->events);
+	Check(object->SetClientSite(site.StaticCast<IOleClientSite>()));
+	Check(object->DoVerb(OLEIVERB_UIACTIVATE, NULL, NULL, 0, NULL, NULL));
+	Check(object->QueryInterface(&loader));
+	Check(object->QueryInterface(&lifecycle));
+	Check(object->QueryInterface(&container));
+	Check(container->FindConnectionPoint(DIID_DWebBrowserEvents2, &point));
+	Check(point->Advise(site->events.StaticCast<IDispatch>(), &cookie));
+	for(UINT i = 0; i < ARRAYSIZE(loads); ++i)
+	{
+		site->decision = loads[i].decision;
+		site->permissions = loads[i].flags;
+		site->changeMode = loads[i].retire ? static_cast<ITritonDocumentLifecycle*>(lifecycle) : NULL;
+		site->events->m_hrCallback = E_PENDING;
+		previous.Set(site->events->output);
+		if(1 == i)
+		{
+			// Reload through persistence to reuse the document COM identity.
+			TStackRef<IPersistStreamInit> persist;
+			TStackRef<IStream> stream;
+			LARGE_INTEGER start = {0};
+			original.Set(site->document);
+			Check(original.QueryInterface(&persist));
+			Check(CreateStreamOnHGlobal(NULL, TRUE, &stream));
+			Check(persist->Save(stream, FALSE));
+			Check(stream->Seek(start, STREAM_SEEK_SET, NULL));
+			Check(persist->Load(stream));
+		}
+		else
+		{
+			Check(loader->LoadHtml(SLP(html), L"about:blank"));
+		}
+		if(previous)
+		{
+			VerifyShell(FAILED(previous->put_innerText(NULL)));
+		}
+		while(PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+		{
+			DispatchMessageW(&msg);
+		}
+		VerifyShell(site->calls == i + 1);
+		if(1 == i)
+		{
+			VerifyShell(original == static_cast<IHTMLDocument2*>(site->document));
+		}
+		if(previous)
+		{
+			VerifyShell(FAILED(previous->put_innerText(NULL)));
+		}
+		if(!i || i + 1 == ARRAYSIZE(loads))
+		{
+			VerifyShell(S_OK == site->events->m_hrCallback);
+			if(!i)
+			{
+				Check(TestApplicationText(parent, site->document, site->events->output));
+			}
+		}
+		else
+		{
+			VerifyShell(E_ACCESSDENIED == site->events->m_hrCallback);
+		}
+	}
+	Check(lifecycle->BeginModeChange());
+	lifecycle->EndModeChange();
+	VerifyShell(E_ACCESSDENIED == site->events->output->put_innerText(NULL));
+	wprintf(L"PASS per-load permission, denied and invalid grants, navigation, stale elements and reentrant retirement\n");
+
+Cleanup:
+	if(cookie)
+	{
+		point->Unadvise(cookie);
+	}
+	object->Close(OLECLOSE_NOSAVE);
+	if(parent)
+	{
+		DestroyWindow(parent);
+	}
 	return hr;
 }
 
@@ -1022,12 +1421,14 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	VerifyShell(srObject->DoVerb(OLEIVERB_UIACTIVATE, NULL, NULL, 0, NULL, NULL) == S_OK);
 	Check(srWindow->GetWindow(&hwndChild));
 	Check(TestNativeText(srObject, hwndChild));
+	Check(TestAutoMargins(srObject, srInPlace, hwndChild));
 	VerifyShell(DestroyWindow(hwndParent));
 	hwndParent = NULL;
 	VerifyShell(srInPlace->GetWindow(&hwndCheck) == OLE_E_NOT_INPLACEACTIVE && NULL == hwndCheck);
 	VerifyShell(4 == srSite->m_cInPlaceDeactivate && 2 == srSite->m_cUIDeactivate);
 	VerifyShell(srObject->Close(OLECLOSE_NOSAVE) == S_OK);
 	VerifyShell(4 == srSite->m_cInPlaceDeactivate);
+	Check(TestPresentationSite(srObject));
 	if(pcwzFixture)
 	{
 		TStackRef<IOleObject> srDocumentControl;
