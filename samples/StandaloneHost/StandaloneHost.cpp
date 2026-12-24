@@ -65,7 +65,7 @@ class Host : public IOleClientSite, public IOleInPlaceSite,
 	IHTMLInputElement* name;
 	IHTMLSelectElement* greeting;
 	IHTMLInputElement* excited;
-	IHTMLTextAreaElement* output;
+	IHTMLElement* output;
 	ITritonElementEvents* displayButton;
 	ITritonElementEvents* resetButton;
 
@@ -290,7 +290,7 @@ HRESULT Host::DisplayGreeting()
 	if(FAILED(hr))
 		return hr;
 	BSTR message = SysAllocString(text);
-	hr = message ? output->put_value(message) : E_OUTOFMEMORY;
+	hr = message ? output->put_innerText(message) : E_OUTOFMEMORY;
 	SysFreeString(message);
 	return hr;
 }
@@ -303,7 +303,7 @@ HRESULT Host::Reset()
 	if(SUCCEEDED(hr))
 		hr = excited->put_checked(VARIANT_TRUE);
 	if(SUCCEEDED(hr))
-		hr = output->put_value(NULL);
+		hr = output->put_innerText(NULL);
 	return hr;
 }
 
@@ -377,13 +377,16 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
 
 static int Run(HINSTANCE instance, int show, HMODULE triton)
 {
-	WNDCLASS wc = {0};
+	WNDCLASSEX wc = {sizeof(wc)};
 	wc.hInstance = instance;
 	wc.lpfnWndProc = WindowProc;
 	wc.lpszClassName = L"TritonStandaloneHost";
+	wc.hIcon = LoadIcon(instance, MAKEINTRESOURCE(1));
+	wc.hIconSm = (HICON)LoadImage(instance, MAKEINTRESOURCE(1), IMAGE_ICON,
+		GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
 	wc.hCursor = LoadCursor(NULL, IDC_ARROW);
 	wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
-	if(!RegisterClass(&wc))
+	if(!RegisterClassEx(&wc))
 		return 1;
 
 	DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;

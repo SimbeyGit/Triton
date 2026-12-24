@@ -186,11 +186,7 @@ HRESULT EditTritonNode (TritonLiveBatch& batch, CTritonDomBinding* target, CTrit
 		CheckIf(remove && !LiveBranch(arena, remove, false), E_ACCESSDENIED);
 		if(replaceText && connected && DomChildren(parent))
 		{
-			const GumboVector* children = DomChildren(parent);
-			for(UINT i = 0; i < children->length; ++i)
-			{
-				CheckIf(!LiveBranch(arena, DomChildAt(children, i), false), E_ACCESSDENIED);
-			}
+			CheckIf(!CanReplaceLiveChildren(arena, parent), E_ACCESSDENIED);
 		}
 	}
 	if(replaceText && !DomChildren(parent))

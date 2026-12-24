@@ -90,6 +90,9 @@ struct TritonElementEvent
 	IHTMLElement* submitter;
 };
 
+// During a non-synthetic callback, the sink may use IHTMLElement::put_innerText
+// on ordinary text containers in this active document. This updates the live
+// view only. It grants no script, markup insertion or design-mode permissions.
 interface __declspec(uuid("363D6990-6E47-41E5-840B-67D18393917A")) ITritonElementEventSink : IUnknown
 {
 	IFACEMETHOD(OnElementEvent)(const TritonElementEvent* info, DWORD* actions) = 0;

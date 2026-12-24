@@ -63,6 +63,37 @@ static DWORD ElementEventOrigin (TritonEventOrigin origin)
 	return 0;
 }
 
+// Only the innermost synchronous sink can update its own document. A nested
+// dispatch (including a synthetic one) must not inherit the caller's access.
+struct NativeElementCall
+{
+	CTritonDocument* document;
+	ULONG_PTR load;
+	ULONG generation;
+};
+
+static __declspec(thread) const NativeElementCall* s_nativeCall;
+
+HRESULT CTritonDocument::InvokeElementSink (ITritonElementEventSink* sink, const TritonElementEvent* info, DWORD* actions)
+{
+	const NativeElementCall call = {this, m_pControl ? m_pControl->m_nDocumentLoad : 0, m_domGeneration};
+	const NativeElementCall* previous = s_nativeCall;
+	s_nativeCall = TritonOriginSynthetic == info->origin ? NULL : &call;
+	HRESULT hr = sink->OnElementEvent(info, actions);
+	s_nativeCall = previous;
+	return hr;
+}
+
+bool CTritonDocument::CanWriteNativeText () const
+{
+	return s_nativeCall && s_nativeCall->document == this && s_nativeCall->generation == m_domGeneration &&
+		!m_retiringListeners && !m_fDesignMode && !m_fEditing && !m_srMarkupOwner &&
+		!InScript() && m_srDomOwner && !m_srDomOwner->guard &&
+		m_pControl && m_pControl->m_srDocument == this && s_nativeCall->load == m_pControl->m_nDocumentLoad &&
+		m_pControl->IsBrowserVisible() && !m_pControl->IsFrameContext() && !m_pControl->m_modeChanges &&
+		!m_pControl->m_srPendingDocument && READYSTATE_COMPLETE == m_pControl->m_eDocumentState;
+}
+
 class CNativeElementListener : public CBaseUnknown, public ITritonDomEventListener
 {
 public:
@@ -97,6 +128,7 @@ public:
 	virtual HRESULT HandleEvent (CTritonDomEvent& event)
 	{
 		HRESULT hr;
+		TStackRef<CTritonDocument> owner(document);
 		TStackRef<IHTMLElement> target;
 		TStackRef<IHTMLElement> current;
 		TStackRef<IHTMLElement> submitter;
@@ -125,7 +157,7 @@ public:
 		{
 			document->RemoveElementListener(this);
 		}
-		hr = sink->OnElementEvent(&info, &actions);
+		hr = owner->InvokeElementSink(sink, &info, &actions);
 		CheckIfIgnore(S_OK != hr, hr);
 		CheckIfIgnore(actions & ~(TritonPreventDefault | TritonStopPropagation | TritonStopImmediate), E_INVALIDARG);
 		if(actions & TritonPreventDefault)

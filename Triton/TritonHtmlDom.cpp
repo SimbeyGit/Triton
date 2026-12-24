@@ -1690,14 +1690,24 @@ static GumboNode* DomChildAt (const GumboVector* children, size_t index)
 	return children && index < children->length ? static_cast<GumboNode*>(children->data[index]) : NULL;
 }
 
-static HRESULT CheckMutation (CTritonDomArena* arena, GumboNode* node, CTritonDocument** document)
+static bool NativeTextTarget (CTritonDomArena* arena, const GumboNode* node);
+
+static HRESULT CheckMutation (CTritonDomArena* arena, GumboNode* node, CTritonDocument** document, bool* nativeText = NULL)
 {
 	HRESULT hr = S_OK;
 	CheckIf(!arena->owner || arena->owner->thread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
 	*document = AttachedDocument(arena, node);
 	if(*document)
 	{
-		Check((*document)->CheckDomEdit());
+		if(nativeText && (*document)->CanWriteNativeText())
+		{
+			CheckIf(!NativeTextTarget(arena, node), E_ACCESSDENIED);
+			*nativeText = true;
+		}
+		else
+		{
+			Check((*document)->CheckDomEdit());
+		}
 	}
 	else
 	{
@@ -2357,7 +2367,9 @@ static HRESULT ReplaceDomMarkup (CTritonDomArena* arena, GumboNode* node, PCWSTR
 		}
 	}
 	CheckIf(IsVoidElement(parent->v.element), E_INVALIDARG);
-	Check(CheckMutation(arena, parent, &document));
+	// Only put_innerText replaces all children with literal text.
+	bool nativeText = false;
+	Check(CheckMutation(arena, parent, &document, !html && !placement ? &nativeText : NULL));
 	Check(ParseTritonDomChildren(arena, value, html, parent, children));
 	CheckIfIgnore(!children.Length() && !remove, S_OK);
 	UINT depth = 0;
@@ -2392,7 +2404,7 @@ static HRESULT ReplaceDomMarkup (CTritonDomArena* arena, GumboNode* node, PCWSTR
 	}
 	UINT first = 0;
 	UINT last = 0;
-	if(document)
+	if(document && !nativeText)
 	{
 		const CTritonTextContent& content = *document->GetTextContent();
 		content.TextBounds(content.FindDomElement(node), first, last);
@@ -2400,8 +2412,8 @@ static HRESULT ReplaceDomMarkup (CTritonDomArena* arena, GumboNode* node, PCWSTR
 		{
 			first = last = atEnd ? last : first;
 		}
+		Check(snapshot.Capture(document));
 	}
-	Check(snapshot.Capture(document));
 	for(UINT i = index; i < index + remove; i++)
 	{
 		GumboNode* child = DomChildAt(&previous, i);
@@ -2409,14 +2421,18 @@ static HRESULT ReplaceDomMarkup (CTritonDomArena* arena, GumboNode* node, PCWSTR
 		child->index_within_parent = 0;
 	}
 	BindDomChildren(parent, replacement);
-	if(document)
+	if(document && !nativeText)
 	{
 		hr = document->ProjectDomEdit(first, last, snapshot);
 	}
 	else
 	{
 		hr = snapshot.moves.Split(arena);
-		if(SUCCEEDED(hr))
+		if(SUCCEEDED(hr) && nativeText)
+		{
+			hr = document->ProjectNativeText(snapshot.moves);
+		}
+		else if(SUCCEEDED(hr))
 		{
 			hr = snapshot.moves.Prepare(NULL);
 			if(SUCCEEDED(hr))

@@ -26,6 +26,7 @@
 	<Files>
 		<File RelativePath=".\StandaloneHost.cpp" />
 		<File RelativePath=".\StandaloneHost.rc" />
+		<File RelativePath=".\StandaloneHost.ico" />
 		<File RelativePath=".\Greeting.html" />
 	</Files>
 	<Globals />

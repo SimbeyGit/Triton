@@ -86,6 +86,7 @@
   <ItemGroup>
     <ClCompile Include="..\StandaloneHost.cpp" />
     <ResourceCompile Include="..\StandaloneHost.rc" />
+    <None Include="..\StandaloneHost.ico" />
     <None Include="..\Greeting.html" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

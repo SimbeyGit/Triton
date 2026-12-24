@@ -1,11 +1,37 @@
-// Only the admitted script bridge installs the owner guard. Native editor
-// commands still pass through CheckDomEdit and own all dirty/history changes.
+// Script and native text updates share projection and authored markup, but
+// only the admitted script bridge can start a general live DOM edit.
 HRESULT CTritonDocument::BeginLiveEdit ()
+{
+	if(!InScript() || !m_srDomOwner || !m_srDomOwner->guard || !AllowScriptDefault())
+	{
+		return E_ACCESSDENIED;
+	}
+	return PrepareLiveEdit();
+}
+
+HRESULT CTritonDocument::ProjectNativeText (CTritonDomMoves& moves)
+{
+	HRESULT hr;
+	const bool first = !m_authoredRoot;
+	CheckIf(!CanWriteNativeText(), E_ACCESSDENIED);
+	Check(PrepareLiveEdit());
+	hr = ProjectLiveEdit(moves);
+	if(FAILED(hr) && first)
+	{
+		m_srDomOwner->metrics.allocated -= m_srDomOwner->authoredBytes;
+		m_srDomOwner->authoredBytes = 0;
+		m_authoredRoot.Clear();
+	}
+
+Cleanup:
+	return hr;
+}
+
+HRESULT CTritonDocument::PrepareLiveEdit ()
 {
 	HRESULT hr = S_OK;
 	CTritonTextContent* content = m_srTextContent;
-	CheckIf(!InScript() || !m_srDomOwner || !m_srDomOwner->guard || !AllowScriptDefault() ||
-		m_fDesignMode || m_fEditing || m_fDirty || m_undo.Length() || m_redo.Length() ||
+	CheckIf(m_fDesignMode || m_fEditing || m_fDirty || m_undo.Length() || m_redo.Length() ||
 		!m_pControl || m_pControl->m_srDocument != this || m_pControl->m_fChangingActivation ||
 		m_pControl->m_fUpdatingViewport || m_pControl->m_srViewportResources, E_ACCESSDENIED);
 	CheckIf(!content || content->FrameCount() || (content->Resources() && !content->Resources()->Finished()), E_ACCESSDENIED);
@@ -15,7 +41,7 @@ HRESULT CTritonDocument::BeginLiveEdit ()
 		CheckIf(root < 0, E_UNEXPECTED);
 		const TritonStyledElement& entry = content->GetElement(root);
 		SIZE_T reserve = 16 + sizeof(WCHAR) * (entry.cbMarkupEnd - entry.cbMarkupStart);
-		CheckIf(!m_srDomOwner->guard->permit(m_srDomOwner->guard->context, reserve), E_ABORT);
+		CheckIf(m_srDomOwner->guard && !m_srDomOwner->guard->permit(m_srDomOwner->guard->context, reserve), E_ABORT);
 		Check(content->GetElementMarkup(root, &m_authoredRoot));
 		m_srDomOwner->authoredBytes = 16 + SysStringByteLen(m_authoredRoot);
 		m_srDomOwner->metrics.allocated += m_srDomOwner->authoredBytes;

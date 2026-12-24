@@ -159,6 +159,8 @@ private:
 	CTritonDispatchEvents m_documentEvents;
 	CTritonDomEvents m_domEvents;
 	friend class CNativeElementListener;
+	HRESULT InvokeElementSink (ITritonElementEventSink* sink, const TritonElementEvent* info, DWORD* actions);
+	HRESULT PrepareLiveEdit ();
 	CNativeElementListener* m_elementListeners;
 	bool m_retiringListeners;
 	VOID RemoveElementListener (CNativeElementListener* listener);
@@ -336,6 +338,8 @@ public:
 	IFACEMETHOD(ReadScriptStartup)(TritonScriptStartupTiming* timing);
 	IFACEMETHOD(ReadScriptCollection)(TritonScriptCollectionTiming* timing);
 	bool InScript () const;
+	bool CanWriteNativeText () const;
+	HRESULT ProjectNativeText (CTritonDomMoves& moves);
 	HRESULT BeginLiveEdit ();
 	bool CanDeferFragmentMove (const GumboInternalNode* branch) const;
 	HRESULT ProjectLiveEdit (CTritonDomMoves& moves);

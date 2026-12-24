@@ -9,6 +9,8 @@
 #include <mshtml.h>
 #include <stdio.h>
 #include "Triton/TritonFactory.h"
+#include "Published/TritonAPI.h"
+#include "Published/TritonHost.h"
 #include "shared/library/core/BaseUnknown.h"
 #include "shared/library/util/StackBSTR.h"
 
@@ -585,6 +587,138 @@ static VOID CALLBACK CancelContextMenu (HWND, UINT, UINT_PTR, DWORD)
 	EndMenu();
 }
 
+class CTextSink : public CBaseUnknown, public ITritonElementEventSink
+{
+public:
+	TStackRef<IHTMLElement> output;
+	TStackRef<IHTMLElement> style;
+	UINT calls;
+	HRESULT result;
+
+	CTextSink () : calls(0), result(E_PENDING)
+	{
+	}
+
+	IMP_BASE_UNKNOWN
+	BEGIN_UNK_MAP
+		UNK_INTERFACE(ITritonElementEventSink)
+	END_UNK_MAP
+
+	IFACEMETHODIMP OnElementEvent (const TritonElementEvent* info, DWORD* actions)
+	{
+		HRESULT hr = S_OK;
+		CStackBSTR literal(L"<b>Zo\xeb & Co.</b>");
+		CStackBSTR placement(L"beforeend");
+		CStackBSTR markup;
+		++calls;
+		VerifyShell(TritonEventClick == info->kind);
+		VerifyShell(E_ACCESSDENIED == output->put_innerHTML(literal));
+		VerifyShell(E_ACCESSDENIED == output->put_outerHTML(literal));
+		VerifyShell(E_ACCESSDENIED == output->insertAdjacentText(placement, literal));
+		VerifyShell(E_ACCESSDENIED == style->put_innerText(literal));
+		VerifyShell(S_OK == output->put_innerText(1 == calls ? (BSTR)literal : NULL));
+		VerifyShell(S_OK == output->get_innerHTML(&markup));
+		if(1 == calls)
+		{
+			VerifyShell(markup && wcsstr(markup, L"&lt;b") && wcsstr(markup, L"&amp;") && !wcsstr(markup, L"<b>"));
+		}
+		else
+		{
+			VerifyShell(!SysStringLen(markup));
+		}
+		*actions = TritonPreventDefault;
+
+	Cleanup:
+		result = hr;
+		return hr;
+	}
+};
+
+static HRESULT TestNativeText (IOleObject* control, HWND child)
+{
+	static const WCHAR html[] = L"<!doctype html><style id='css'>div{color:teal}</style>"
+		L"<button id='show'>Show</button><div id='output'><span id='old'>Before</span></div>";
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> document;
+	TStackRef<IHTMLDocument2> mode;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<ITritonAuthoredMarkup> authored;
+	TStackRef<IPersistStreamInit> persist;
+	TStackRef<IHTMLElement> button;
+	TStackRef<IHTMLElement2> focus;
+	TStackRef<ITritonElementEvents> events;
+	TStackRef<CTextSink> sink;
+	TStackRef<IHTMLElement> old;
+	TStackRef<ITritonElementEvents> removed;
+	CStackBSTR oldId(L"old");
+	CStackBSTR buttonId(L"show");
+	CStackBSTR outputId(L"output");
+	CStackBSTR styleId(L"css");
+	CStackBSTR design;
+	CStackBSTR before;
+	CStackBSTR source;
+	CStackBSTR after;
+	CStackBSTR saved;
+	CStackBSTR text;
+	MSG msg;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(html), L"about:blank"));
+	while(PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+	{
+		DispatchMessageW(&msg);
+	}
+	Check(browser->get_Document(&document));
+	VerifyShell(document);
+	Check(document.QueryInterface(&dom));
+	Check(document.QueryInterface(&mode));
+	Check(document.QueryInterface(&authored));
+	Check(document.QueryInterface(&persist));
+	Check(authored->CopyAuthoredMarkup(&before, &source));
+	Check(dom->getElementById(buttonId, &button));
+	VerifyShell(button);
+	Check(button.QueryInterface(&focus));
+	Check(button.QueryInterface(&events));
+	sink.Attach(__new CTextSink);
+	CheckAlloc(sink);
+	Check(dom->getElementById(outputId, &sink->output));
+	Check(dom->getElementById(styleId, &sink->style));
+	VerifyShell(sink->output && sink->style);
+	VerifyShell(E_ACCESSDENIED == sink->output->put_innerText(NULL));
+	Check(dom->getElementById(oldId, &old));
+	VerifyShell(old);
+	Check(old.QueryInterface(&removed));
+	Check(removed->AddEventListener(TritonEventClick, sink, 0));
+	Check(events->AddEventListener(TritonEventClick, sink, 0));
+	Check(focus->focus());
+	for(UINT i = 1; i <= 2; ++i)
+	{
+		SendMessageW(child, WM_KEYDOWN, VK_RETURN, 0x001c0001);
+		SendMessageW(child, WM_KEYUP, VK_RETURN, 0xc01c0001);
+		VerifyShell(i == sink->calls && S_OK == sink->result);
+		VerifyShell(E_ACCESSDENIED == sink->output->put_innerText(buttonId));
+		text.Clear();
+		Check(sink->output->get_innerText(&text));
+		VerifyShell(1 == i ? !lstrcmpW(text, L"<b>Zo\xeb & Co.</b>") : !SysStringLen(text));
+		VerifyShell(S_FALSE == persist->IsDirty());
+	}
+	VerifyShell(S_OK == events->RemoveEventListener(TritonEventClick, sink, 0));
+	VerifyShell(S_FALSE == removed->RemoveEventListener(TritonEventClick, sink, 0));
+	text.Clear();
+	Check(old->get_innerText(&text));
+	VerifyShell(!lstrcmpW(text, L"Before"));
+	Check(authored->CopyAuthoredMarkup(&after, &saved));
+	VerifyShell(!lstrcmpW(before, after) && !lstrcmpW(source, saved));
+	Check(mode->get_designMode(&design));
+	VerifyShell(!lstrcmpiW(design, L"Off") && !GetModuleHandleW(L"chakra.dll"));
+	wprintf(L"PASS native innerText, literal text and clearing, callback scope, authored markup and clean state\n");
+
+Cleanup:
+	return hr;
+}
+
 static HRESULT TestHostContextMenu (IOleObject* control, CTestSite* site)
 {
 	HRESULT hr;
@@ -886,6 +1020,8 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 
 	VerifyShell(srObject->DoVerb(OLEIVERB_INPLACEACTIVATE, NULL, srSite.StaticCast<IOleClientSite>(), 0, NULL, NULL) == S_OK);
 	VerifyShell(srObject->DoVerb(OLEIVERB_UIACTIVATE, NULL, NULL, 0, NULL, NULL) == S_OK);
+	Check(srWindow->GetWindow(&hwndChild));
+	Check(TestNativeText(srObject, hwndChild));
 	VerifyShell(DestroyWindow(hwndParent));
 	hwndParent = NULL;
 	VerifyShell(srInPlace->GetWindow(&hwndCheck) == OLE_E_NOT_INPLACEACTIVE && NULL == hwndCheck);

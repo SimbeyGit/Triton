@@ -333,6 +333,29 @@ static bool LiveBranch (CTritonDomArena* arena, const GumboNode* node, bool impo
 	return true;
 }
 
+static bool CanReplaceLiveChildren (CTritonDomArena* arena, const GumboNode* node)
+{
+	const GumboVector* children = DomChildren(node);
+	for(UINT i = 0; i < children->length; ++i)
+	{
+		if(!LiveBranch(arena, DomChildAt(children, i), false))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool NativeTextTarget (CTritonDomArena* arena, const GumboNode* node)
+{
+	// Allow output as a text destination without extending script import permissions.
+	if(GUMBO_NAMESPACE_HTML == node->v.element.tag_namespace && GUMBO_TAG_OUTPUT == node->v.element.tag)
+	{
+		return LiveContainer(node->parent) && CanReplaceLiveChildren(arena, node);
+	}
+	return LiveTag(node) && LiveContainer(node) && CanReplaceLiveChildren(arena, node);
+}
+
 static VOID IndexChildren (GumboNode* parent, UINT start)
 {
 	GumboVector& children = MutableChildren(parent);

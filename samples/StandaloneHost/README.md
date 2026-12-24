@@ -50,8 +50,10 @@ Run `StandaloneHost.exe`. Enter a name, choose a greeting, and click
    Both register the host as their `ITritonElementEventSink` for `TritonEventClick`.
 5. `OnElementEvent` uses the registered button's `currentTarget` ID to choose
    the native handler. C++ reads the input, select, and checkbox and writes
-   plain text to a read-only `textarea` with `IHTMLTextAreaElement::put_value`.
-   This updates the live form value in normal viewing mode.
+   plain text to the postcard's `<output>` element using `IHTMLElement::put_innerText`.
+   Reset clears the same element. The call must run inside a non-synthetic
+   event callback for that document. It updates the live view without changing
+   the authored HTML, enabling scripts, or entering design mode.
 6. `Host::Stop` removes the click listeners, releases the DOM interfaces,
    disconnects browser events, and deactivates and closes the control.
    The window releases the host before the UI thread uninitializes OLE.
