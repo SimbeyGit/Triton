@@ -13,6 +13,7 @@
 #include "Published/TritonHost.h"
 #include "shared/library/core/BaseUnknown.h"
 #include "shared/library/util/StackBSTR.h"
+#include "../Editing/EditorInput.h"
 
 #define VerifyShell(condition) \
 	if(!(condition)) \
@@ -802,6 +803,11 @@ static HRESULT TestNativeText (IOleObject* control, HWND child)
 	TStackRef<IHTMLFormElement> fields;
 	TStackRef<IHTMLElement> old;
 	TStackRef<ITritonElementEvents> removed;
+	TStackRef<IHTMLElement> edited;
+	CStackBSTR undo(L"Undo");
+	CStackBSTR redo(L"Redo");
+	VARIANT_BOOL enabled;
+	VARIANT empty = {0};
 	CStackBSTR oldId(L"old");
 	CStackBSTR buttonId(L"show");
 	CStackBSTR outputId(L"output");
@@ -836,7 +842,6 @@ static HRESULT TestNativeText (IOleObject* control, HWND child)
 	Check(dom->getElementById(outputId, &sink->output));
 	Check(dom->getElementById(styleId, &sink->style));
 	VerifyShell(sink->output && sink->style);
-	VerifyShell(E_ACCESSDENIED == sink->output->put_innerText(NULL));
 	Check(dom->getElementById(oldId, &old));
 	VerifyShell(old);
 	Check(old.QueryInterface(&removed));
@@ -846,14 +851,19 @@ static HRESULT TestNativeText (IOleObject* control, HWND child)
 	Check(focus->focus());
 	for(UINT i = 1; i <= 2; ++i)
 	{
-		SendMessageW(child, WM_KEYDOWN, VK_RETURN, 0x001c0001);
-		SendMessageW(child, WM_KEYUP, VK_RETURN, 0xc01c0001);
+		EditorKeyTrace trace;
+		Check(PressEditorKey(child, VK_RETURN, false, false, &trace));
+		VerifyShell(0 == trace.beforeDown && 0 == trace.beforeChar);
 		VerifyShell(i == sink->calls && S_OK == sink->result);
 		Check(TestFormOverrides(dom, false, false));
-		VerifyShell(E_ACCESSDENIED == sink->output->put_innerText(buttonId));
 		text.Clear();
 		Check(sink->output->get_innerText(&text));
 		VerifyShell(1 == i ? !lstrcmpW(text, L"<b>Zo\xeb & Co.</b>") : !SysStringLen(text));
+		VerifyShell(S_OK == sink->output->put_innerText(buttonId));
+		text.Clear();
+		Check(sink->output->get_innerText(&text));
+		VerifyShell(!lstrcmpW(text, buttonId));
+		Check(TestFormOverrides(dom, false, false));
 		VerifyShell(S_FALSE == persist->IsDirty());
 	}
 	Check(FindField(dom, L"fields", &fields));
@@ -869,69 +879,69 @@ static HRESULT TestNativeText (IOleObject* control, HWND child)
 	VerifyShell(!lstrcmpW(before, after) && !lstrcmpW(source, saved));
 	Check(mode->get_designMode(&design));
 	VerifyShell(!lstrcmpiW(design, L"Off") && !GetModuleHandleW(L"chakra.dll"));
-	wprintf(L"PASS native innerText, literal text and clearing, callback scope, authored markup and clean state\n");
+	VerifyShell(S_OK == mode->queryCommandEnabled(undo, &enabled) && !enabled);
+	VerifyShell(S_OK == mode->queryCommandEnabled(redo, &enabled) && !enabled);
+	wprintf(L"PASS native innerText inside and outside events, literal text, clearing and clean authored state\n");
+
+	// Entering the editor restores the original source. The same setter now
+	// creates an authored change with a real undo record.
+	Check(mode->put_designMode(CStackBSTR(L"On")));
+	Check(FindField(dom, L"output", &edited));
+	text.Clear();
+	Check(edited->get_innerText(&text));
+	VerifyShell(!lstrcmpW(text, L"Before"));
+	VerifyShell(S_OK == mode->queryCommandEnabled(undo, &enabled) && !enabled);
+	Check(edited->put_innerText(buttonId));
+	VerifyShell(S_OK == persist->IsDirty());
+	VerifyShell(S_OK == mode->queryCommandEnabled(undo, &enabled) && enabled);
+	VerifyShell(S_OK == mode->execCommand(undo, VARIANT_FALSE, empty, &enabled) && enabled);
+	edited.Release();
+	Check(FindField(dom, L"output", &edited));
+	text.Clear();
+	Check(edited->get_innerText(&text));
+	VerifyShell(!lstrcmpW(text, L"Before"));
+	Check(mode->put_designMode(CStackBSTR(L"Off")));
+	wprintf(L"PASS Design mode restores authored text, records edits and supports undo\n");
 
 Cleanup:
 	return hr;
 }
 
-class CPresentationEvents : public CBrowserSink
+class CTextLoadEvents : public CBrowserSink
 {
 public:
+	TStackRef<IHTMLDocument2> document;
 	TStackRef<IHTMLElement> output;
+	HRESULT interactive;
 
-	IFACEMETHODIMP Invoke (DISPID id, REFIID, LCID, WORD, DISPPARAMS*, VARIANT*, EXCEPINFO*, UINT*)
+	CTextLoadEvents () : interactive(E_PENDING)
 	{
-		if(DISPID_DOCUMENTCOMPLETE == id && output)
+	}
+
+	IFACEMETHODIMP Invoke (DISPID id, REFIID, LCID, WORD, DISPPARAMS* args, VARIANT*, EXCEPINFO*, UINT*)
+	{
+		HRESULT hr = S_OK;
+		TStackRef<IWebBrowser2> browser;
+		TStackRef<IDispatch> dispatch;
+		TStackRef<IHTMLDocument3> dom;
+		CStackBSTR ready(L"Ready");
+		if(DISPID_NAVIGATECOMPLETE2 == id)
 		{
-			CStackBSTR ready(L"Ready");
+			VerifyShell(args && args->cArgs == 2 && VT_DISPATCH == args->rgvarg[1].vt);
+			Check(args->rgvarg[1].pdispVal->QueryInterface(&browser));
+			Check(browser->get_Document(&dispatch));
+			VerifyShell(dispatch);
+			document.Release();
+			output.Release();
+			Check(dispatch.QueryInterface(&document));
+			Check(dispatch.QueryInterface(&dom));
+			Check(FindField(dom, L"status", &output));
+			interactive = output->put_innerText(ready);
+		}
+		else if(DISPID_DOCUMENTCOMPLETE == id && output)
+		{
 			m_hrCallback = output->put_innerText(ready);
 		}
-		return S_OK;
-	}
-};
-
-class CPresentationSite : public CTestSite, public ITritonNativePresentationSite
-{
-public:
-	TStackRef<CPresentationEvents> events;
-	TStackRef<IHTMLDocument2> document;
-	ITritonDocumentLifecycle* changeMode;
-	ULONG_PTR lastLoad;
-	UINT calls;
-	DWORD permissions;
-	HRESULT decision;
-
-	CPresentationSite (HWND parent) : CTestSite(parent), changeMode(NULL), lastLoad(0), calls(0),
-		permissions(TritonPresentationInnerText), decision(S_OK)
-	{
-	}
-
-	IMP_BASE_UNKNOWN
-	BEGIN_UNK_MAP
-		UNK_INTERFACE(ITritonNativePresentationSite)
-		UNK_CHAIN_TO(CTestSite)
-	END_UNK_MAP
-
-	IFACEMETHODIMP AuthorizeNativePresentation (IHTMLDocument2* current, ULONG_PTR load, DWORD* flags)
-	{
-		HRESULT hr;
-		TStackRef<IHTMLDocument3> dom;
-		VerifyShell(current && load && load != lastLoad && flags && !*flags);
-		++calls;
-		lastLoad = load;
-		document.Set(current);
-		Check(document.QueryInterface(&dom));
-		events->output.Release();
-		Check(FindField(dom, L"status", &events->output));
-		VerifyShell(E_ACCESSDENIED == events->output->put_innerText(NULL));
-		*flags = permissions;
-		if(changeMode)
-		{
-			Check(changeMode->BeginModeChange());
-			changeMode->EndModeChange();
-		}
-		hr = decision;
 
 	Cleanup:
 		return hr;
@@ -958,6 +968,13 @@ static HRESULT TestApplicationText (HWND parent, IHTMLDocument2* document, IHTML
 	CStackBSTR saved;
 	CStackBSTR literal(L"<b>Done & ready</b>");
 	CStackBSTR position(L"beforeend");
+	CStackBSTR tooLarge;
+	OLECHAR name[] = L"innerText";
+	LPOLESTR names[] = {name};
+	DISPID property;
+	DISPID put = DISPID_PROPERTYPUT;
+	VARIANT argument = {VT_BSTR};
+	DISPPARAMS args = {&argument, &put, 1, 1};
 	CStackBSTR read;
 	MSG msg;
 	DWORD result;
@@ -976,6 +993,16 @@ static HRESULT TestApplicationText (HWND parent, IHTMLDocument2* document, IHTML
 	VerifyShell(E_ACCESSDENIED == output->insertAdjacentText(position, literal));
 	VerifyShell(E_ACCESSDENIED == output->put_className(literal));
 	VerifyShell(E_ACCESSDENIED == style->put_innerText(literal));
+	Check(output->GetIDsOfNames(IID_NULL, names, 1, LOCALE_USER_DEFAULT, &property));
+	argument.bstrVal = literal;
+	VerifyShell(S_OK == output->Invoke(property, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYPUT, &args, NULL, NULL, NULL));
+	tooLarge.Attach(SysAllocStringLen(NULL, 8 * 1024 * 1024 + 1));
+	CheckAlloc(tooLarge);
+	VerifyShell(HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE) == output->put_innerText(tooLarge));
+	tooLarge.Clear();
+	read.Clear();
+	Check(output->get_innerText(&read));
+	VerifyShell(!lstrcmpW(read, literal));
 	worker = CreateThread(NULL, 0, WrongThreadText, output, 0, NULL);
 	CheckIfGetLastError(!worker);
 	VerifyShell(WAIT_OBJECT_0 == WaitForSingleObject(worker, INFINITE));
@@ -994,7 +1021,7 @@ static HRESULT TestApplicationText (HWND parent, IHTMLDocument2* document, IHTML
 	VerifyShell(S_FALSE == persist->IsDirty());
 	Check(session->ReadScriptStatus(&status));
 	VerifyShell(!status.load && !status.scripts && !GetModuleHandleW(L"chakra.dll"));
-	wprintf(L"PASS opted-in DocumentComplete, timer, command and posted text, STA, markup and script restrictions\n");
+	wprintf(L"PASS direct DocumentComplete, Automation, timer, command and posted text, STA, size and script restrictions\n");
 
 Cleanup:
 	if(worker)
@@ -1004,27 +1031,14 @@ Cleanup:
 	return hr;
 }
 
-static HRESULT TestPresentationSite (IOleObject* object)
+static HRESULT TestTextLifetime (IOleObject* object)
 {
 	static const WCHAR html[] = L"<!doctype html><style id='style'>output{color:teal}</style>"
 		L"<output id='status'>Pending</output><script>document.body.textContent='script'</script>";
-	static const struct
-	{
-		HRESULT decision;
-		DWORD flags;
-		bool retire;
-	} loads[] =
-	{
-		{ S_OK, TritonPresentationInnerText, false },
-		{ S_FALSE, TritonPresentationInnerText, false },
-		{ E_FAIL, TritonPresentationInnerText, false },
-		{ S_OK, 0, false },
-		{ S_OK, TritonPresentationInnerText | 0x80000000, false },
-		{ S_OK, TritonPresentationInnerText, true },
-		{ S_OK, TritonPresentationInnerText, false }
-	};
 	HRESULT hr;
-	TStackRef<CPresentationSite> site;
+	HRESULT duringChange;
+	TStackRef<CTestSite> site;
+	TStackRef<CTextLoadEvents> events;
 	TStackRef<ITritonDocumentLoader> loader;
 	TStackRef<ITritonDocumentLifecycle> lifecycle;
 	TStackRef<IConnectionPointContainer> container;
@@ -1035,31 +1049,29 @@ static HRESULT TestPresentationSite (IOleObject* object)
 	MSG msg;
 	HWND parent = CreateWindowExW(0, L"STATIC", NULL, WS_POPUP, 0, 0, 320, 240, NULL, NULL, GetModuleHandleW(NULL), NULL);
 	CheckIfGetLastError(!parent);
-	site.Attach(__new CPresentationSite(parent));
+	site.Attach(__new CTestSite(parent));
 	CheckAlloc(site);
-	site->events.Attach(__new CPresentationEvents);
-	CheckAlloc(site->events);
+	events.Attach(__new CTextLoadEvents);
+	CheckAlloc(events);
 	Check(object->SetClientSite(site.StaticCast<IOleClientSite>()));
 	Check(object->DoVerb(OLEIVERB_UIACTIVATE, NULL, NULL, 0, NULL, NULL));
 	Check(object->QueryInterface(&loader));
 	Check(object->QueryInterface(&lifecycle));
 	Check(object->QueryInterface(&container));
 	Check(container->FindConnectionPoint(DIID_DWebBrowserEvents2, &point));
-	Check(point->Advise(site->events.StaticCast<IDispatch>(), &cookie));
-	for(UINT i = 0; i < ARRAYSIZE(loads); ++i)
+	Check(point->Advise(events.StaticCast<IDispatch>(), &cookie));
+	for(UINT i = 0; i < 3; ++i)
 	{
-		site->decision = loads[i].decision;
-		site->permissions = loads[i].flags;
-		site->changeMode = loads[i].retire ? static_cast<ITritonDocumentLifecycle*>(lifecycle) : NULL;
-		site->events->m_hrCallback = E_PENDING;
-		previous.Set(site->events->output);
+		events->interactive = E_PENDING;
+		events->m_hrCallback = E_PENDING;
+		previous.Set(events->output);
 		if(1 == i)
 		{
 			// Reload through persistence to reuse the document COM identity.
 			TStackRef<IPersistStreamInit> persist;
 			TStackRef<IStream> stream;
 			LARGE_INTEGER start = {0};
-			original.Set(site->document);
+			original.Set(events->document);
 			Check(original.QueryInterface(&persist));
 			Check(CreateStreamOnHGlobal(NULL, TRUE, &stream));
 			Check(persist->Save(stream, FALSE));
@@ -1078,32 +1090,27 @@ static HRESULT TestPresentationSite (IOleObject* object)
 		{
 			DispatchMessageW(&msg);
 		}
-		VerifyShell(site->calls == i + 1);
-		if(1 == i)
+		VerifyShell(E_ACCESSDENIED == events->interactive && S_OK == events->m_hrCallback);
+		if(!i)
 		{
-			VerifyShell(original == static_cast<IHTMLDocument2*>(site->document));
-		}
-		if(previous)
-		{
-			VerifyShell(FAILED(previous->put_innerText(NULL)));
-		}
-		if(!i || i + 1 == ARRAYSIZE(loads))
-		{
-			VerifyShell(S_OK == site->events->m_hrCallback);
-			if(!i)
-			{
-				Check(TestApplicationText(parent, site->document, site->events->output));
-			}
+			Check(TestApplicationText(parent, events->document, events->output));
 		}
 		else
 		{
-			VerifyShell(E_ACCESSDENIED == site->events->m_hrCallback);
+			VerifyShell(FAILED(previous->put_innerText(NULL)));
+			VerifyShell((1 == i) == (original == static_cast<IHTMLDocument2*>(events->document)));
 		}
 	}
 	Check(lifecycle->BeginModeChange());
+	duringChange = events->output->put_innerText(NULL);
 	lifecycle->EndModeChange();
-	VerifyShell(E_ACCESSDENIED == site->events->output->put_innerText(NULL));
-	wprintf(L"PASS per-load permission, denied and invalid grants, navigation, stale elements and reentrant retirement\n");
+	VerifyShell(E_ACCESSDENIED == duringChange);
+	VerifyShell(S_OK == events->output->put_innerText(NULL));
+	Check(point->Unadvise(cookie));
+	cookie = 0;
+	Check(object->Close(OLECLOSE_NOSAVE));
+	VerifyShell(FAILED(events->output->put_innerText(NULL)));
+	wprintf(L"PASS native text follows document readiness, reload, navigation, mode transitions and close\n");
 
 Cleanup:
 	if(cookie)
@@ -1428,7 +1435,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	VerifyShell(4 == srSite->m_cInPlaceDeactivate && 2 == srSite->m_cUIDeactivate);
 	VerifyShell(srObject->Close(OLECLOSE_NOSAVE) == S_OK);
 	VerifyShell(4 == srSite->m_cInPlaceDeactivate);
-	Check(TestPresentationSite(srObject));
+	Check(TestTextLifetime(srObject));
 	if(pcwzFixture)
 	{
 		TStackRef<IOleObject> srDocumentControl;

@@ -154,7 +154,6 @@ CTritonDocument::CTritonDocument () :
 	m_documentEvents(this, __uuidof(HTMLDocumentEvents2)),
 	m_elementListeners(NULL),
 	m_retiringListeners(false),
-	m_nativeTextLoad(0),
 	m_domGeneration(0),
 	m_focusRevision(0),
 	m_nextDialogLayer(TritonDialogFirstModal - 1),

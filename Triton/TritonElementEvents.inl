@@ -63,77 +63,6 @@ static DWORD ElementEventOrigin (TritonEventOrigin origin)
 	return 0;
 }
 
-// Only the innermost synchronous sink can update its own document. A nested
-// dispatch (including a synthetic one) must not inherit the caller's access.
-struct NativeElementCall
-{
-	CTritonDocument* document;
-	ULONG_PTR load;
-	ULONG generation;
-};
-
-static __declspec(thread) const NativeElementCall* s_nativeCall;
-
-HRESULT CTritonDocument::InvokeElementSink (ITritonElementEventSink* sink, const TritonElementEvent* info, DWORD* actions)
-{
-	// Keep synthetic delivery distinct from application code outside a sink.
-	const NativeElementCall call = {TritonOriginSynthetic == info->origin ? NULL : this,
-		m_pControl ? m_pControl->m_nDocumentLoad : 0, m_domGeneration};
-	const NativeElementCall* previous = s_nativeCall;
-	s_nativeCall = &call;
-	HRESULT hr = sink->OnElementEvent(info, actions);
-	s_nativeCall = previous;
-	return hr;
-}
-
-bool CTritonDocument::IsCurrentPresentation (ULONG_PTR load, ULONG generation) const
-{
-	return load && m_dwThread == GetCurrentThreadId() && generation == m_domGeneration &&
-		!m_retiringListeners && !m_fDesignMode && !m_fEditing && !m_srMarkupOwner &&
-		m_pControl && m_pControl->m_srDocument == this && load == m_pControl->m_nDocumentLoad &&
-		!m_pControl->IsFrameContext() && !m_pControl->m_modeChanges && !m_pControl->m_fChangingActivation &&
-		!m_pControl->m_srPendingDocument && READYSTATE_COMPLETE == m_pControl->m_eDocumentState;
-}
-
-VOID CTritonDocument::AuthorizeNativePresentation (ULONG_PTR load)
-{
-	const ULONG generation = m_domGeneration;
-	DWORD flags = 0;
-	if(!IsCurrentPresentation(load, generation) || !m_pControl->m_srClientSite)
-	{
-		return;
-	}
-
-	// AddRef, QueryInterface, the decision and Release may all reenter.
-	// Site changes and same-document reloads retire the DOM generation.
-	{
-		TStackRef<IOleClientSite> client(m_pControl->m_srClientSite);
-		TStackRef<ITritonNativePresentationSite> site;
-		if(!IsCurrentPresentation(load, generation) || S_OK != client.QueryInterface(&site) || !site ||
-			!IsCurrentPresentation(load, generation) ||
-			S_OK != site->AuthorizeNativePresentation(static_cast<IHTMLDocument2*>(this), load, &flags))
-		{
-			return;
-		}
-	}
-	if(TritonPresentationInnerText == flags && IsCurrentPresentation(load, generation))
-	{
-		m_nativeTextLoad = load;
-	}
-}
-
-bool CTritonDocument::CanWriteNativeText () const
-{
-	if(s_nativeCall && s_nativeCall->document != this)
-	{
-		return false;
-	}
-	const ULONG_PTR load = s_nativeCall ? s_nativeCall->load : m_nativeTextLoad;
-	const ULONG generation = s_nativeCall ? s_nativeCall->generation : m_domGeneration;
-	return IsCurrentPresentation(load, generation) && m_pControl->IsBrowserVisible() &&
-		!InScript() && m_srDomOwner && !m_srDomOwner->guard;
-}
-
 class CNativeElementListener : public CBaseUnknown, public ITritonDomEventListener
 {
 public:
@@ -174,7 +103,7 @@ public:
 		TStackRef<IHTMLElement> submitter;
 		TritonElementEvent info = {sizeof(info)};
 		DWORD actions = 0;
-		CheckIfIgnore(!document || (TritonEventSynthetic == event.origin && !(options & TritonIncludeSynthetic)), S_FALSE);
+		CheckIfIgnore(!owner || (TritonEventSynthetic == event.origin && !(options & TritonIncludeSynthetic)), S_FALSE);
 		Check(event.target.object->QueryInterface(IID_IHTMLElement, reinterpret_cast<void**>(&target)));
 		Check(event.current.object->QueryInterface(IID_IHTMLElement, reinterpret_cast<void**>(&current)));
 		if(event.submitterObject)
@@ -195,9 +124,9 @@ public:
 		// Filter first so skipped synthetic events cannot consume a once listener.
 		if(options & TritonOnce)
 		{
-			document->RemoveElementListener(this);
+			owner->RemoveElementListener(this);
 		}
-		hr = owner->InvokeElementSink(sink, &info, &actions);
+		hr = sink->OnElementEvent(&info, &actions);
 		CheckIfIgnore(S_OK != hr, hr);
 		CheckIfIgnore(actions & ~(TritonPreventDefault | TritonStopPropagation | TritonStopImmediate), E_INVALIDARG);
 		if(actions & TritonPreventDefault)
@@ -353,7 +282,6 @@ VOID CTritonDocument::EndInteractiveSession ()
 {
 	const bool retiring = m_retiringListeners;
 	m_retiringListeners = true;
-	m_nativeTextLoad = 0;
 	++m_domGeneration;
 	CNativeElementListener* listeners = UnlinkElementListeners(NULL);
 	m_domEvents.Clear();

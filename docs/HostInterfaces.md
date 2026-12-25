@@ -68,32 +68,29 @@ scripts for that load only. Resource and data services have separate contracts.
 
 ### Native presentation
 
-To update a status message from a timer, menu command or posted completion,
-expose [`ITritonNativePresentationSite`](../Published/TritonAPI.h) through
-`QueryInterface` on the installed `IOleClientSite`. Triton calls
-`AuthorizeNativePresentation(IHTMLDocument2* document, ULONG_PTR load, DWORD* flags)`
-on the UI thread before top-level `DocumentComplete`, including for `LoadHtml`.
+Starting at `DocumentComplete`, a native host can call
+`IHTMLElement::put_innerText` directly from the owning UI thread. Timers,
+menu commands, posted completions and element event handlers all use the
+same setter. It requires no site authorization, script runtime or listener.
+The same behavior applies to the `innerText` property through `IDispatch`.
 
-For a trusted load, set `*flags = TritonPresentationInnerText` and return
-`S_OK`. The document pointer is borrowed. The grant applies to every native
-holder of the document's interfaces, so share them only with trusted callers.
-A missing interface, `S_FALSE`, failure, zero or unknown flags leave the
-default rule in place. By default, only a non-synthetic native element event
-callback for the current document can update live text.
+In Normal mode, choose an eligible text container such as `<output>`, `<span>`
+or `<div>` with replaceable children. Text is literal. A null or empty BSTR
+clears the content. These live changes preserve authored HTML, form state,
+dirty state and undo history. Design mode continues to apply authored edits
+and record undo. Script consent and access to markup or resources are separate.
 
-Once authorized, the host can call `IHTMLElement::put_innerText` starting
-in `DocumentComplete`. Use a simple container such as `<output>`, `<span>`
-or `<div>` with replaceable children. Text is literal. Clearing or replacing
-it preserves the authored HTML, dirty state and undo history. The grant
-does not enable scripts, synthetic callbacks, HTML insertion or style changes.
+Use a visible, fully loaded top-level document with settled resources, no
+frames and no pending edits or undo/redo history. Avoid writes during a mode
+change, navigation or a running script turn. For asynchronous work, post data
+to the UI thread, discard stale results using your application's load identity,
+then look up the element in the current document. A reload can reuse the same
+document pointer.
 
-Use the owning UI thread and a visible, fully loaded top-level document in
-Normal mode, with settled resources, no frames and no pending edits or undo
-history. Navigation, a site or mode change, and closing the control retire
-the grant. A reload can reuse the same document pointer. Post data and the
-load token from workers, discard stale results, then look up the element on
-the UI thread. See `TestPresentationSite` in
-[ShellTests.cpp](../tests/Triton/Milestone1/ShellTests.cpp) for an example.
+Hosts that used the former presentation callback can remove it. Every native
+client holding a valid element interface has the same access. Share DOM
+interfaces only with trusted clients. See `TestApplicationText` and
+`TestTextLifetime` in [ShellTests.cpp](../tests/Triton/Milestone1/ShellTests.cpp).
 
 ## Shared protocol
 

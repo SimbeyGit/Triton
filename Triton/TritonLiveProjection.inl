@@ -9,6 +9,18 @@ HRESULT CTritonDocument::BeginLiveEdit ()
 	return PrepareLiveEdit();
 }
 
+bool CTritonDocument::CanWriteNativeText () const
+{
+	// A native caller may update any eligible document on this STA. Keep
+	// reentrant script calls and in-progress DOM transactions out of this path.
+	return m_dwThread == GetCurrentThreadId() && !m_retiringListeners && !m_fDesignMode &&
+		!m_fEditing && !m_srMarkupOwner && m_pControl && m_pControl->m_srDocument == this &&
+		m_pControl->m_nDocumentLoad && !m_pControl->m_srPendingDocument &&
+		READYSTATE_COMPLETE == m_pControl->m_eDocumentState && m_pControl->IsBrowserVisible() &&
+		!m_pControl->IsFrameContext() && !m_pControl->m_modeChanges && !m_pControl->m_fChangingActivation &&
+		!InScript() && m_srDomOwner && !m_srDomOwner->guard;
+}
+
 HRESULT CTritonDocument::ProjectNativeText (CTritonDomMoves& moves)
 {
 	HRESULT hr;
