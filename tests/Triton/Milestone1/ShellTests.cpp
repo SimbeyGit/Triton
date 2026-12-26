@@ -2335,6 +2335,325 @@ Cleanup:
 	return hr;
 }
 
+class CValiditySink : public CBaseUnknown, public ITritonElementEventSink
+{
+public:
+	UINT invalid;
+	UINT submit;
+	UINT focus;
+
+	CValiditySink () : invalid(0), submit(0), focus(0)
+	{
+	}
+
+	IMP_BASE_UNKNOWN
+	BEGIN_UNK_MAP
+		UNK_INTERFACE(ITritonElementEventSink)
+	END_UNK_MAP
+
+	IFACEMETHODIMP OnElementEvent (const TritonElementEvent* info, DWORD* actions)
+	{
+		switch(info->kind)
+		{
+		case TritonEventInvalid:
+			++invalid;
+			break;
+		case TritonEventSubmit:
+			++submit;
+			*actions = TritonPreventDefault;
+			break;
+		case TritonEventFocus:
+			++focus;
+			break;
+		}
+		return S_OK;
+	}
+};
+
+static HRESULT CheckFieldValidity (IHTMLDocument3* dom, PCWSTR id, bool required, bool eligible, DWORD expected)
+{
+	HRESULT hr;
+	TStackRef<ITritonControlValidity> field;
+	TStackRef<ITritonElementMatcher> matcher;
+	VARIANT_BOOL candidate = VARIANT_FALSE;
+	VARIANT_BOOL hit;
+	DWORD reasons = 0;
+	Check(FindField(dom, id, &field));
+	Check(field.QueryInterface(&matcher));
+	VerifyShell(S_OK == field->GetValidity(&candidate, &reasons));
+	VerifyShell(candidate == (eligible ? VARIANT_TRUE : VARIANT_FALSE) && expected == reasons);
+	VerifyShell(S_OK == matcher->Matches(CStackBSTR(L":required"), &hit) && !!hit == required);
+	VerifyShell(S_OK == matcher->Matches(CStackBSTR(L":valid"), &hit) && !!hit == (eligible && !expected));
+	VerifyShell(S_OK == matcher->Matches(CStackBSTR(L":invalid"), &hit) && !!hit == (eligible && expected));
+
+Cleanup:
+	if(FAILED(hr))
+	{
+		wprintf(L"FAIL validity for %s, eligible %d, reasons 0x%lx\n", id, candidate, reasons);
+	}
+	return hr;
+}
+
+static HRESULT CheckValiditySnapshot (IHTMLDocument2* document, IHTMLDocument3* dom, CValiditySink* sink, bool filled)
+{
+	static const struct
+	{
+		PCWSTR id;
+		bool required;
+		bool eligible;
+		DWORD initial;
+	} fields[] =
+	{
+		{L"text", true, true, TritonValidityValueMissing},
+		{L"box", true, true, TritonValidityValueMissing},
+		{L"radio", true, true, TritonValidityValueMissing},
+		{L"peer", false, true, 0},
+		{L"choice", true, true, TritonValidityValueMissing},
+		{L"mail", false, true, TritonValidityTypeMismatch | TritonValidityTooShort},
+		{L"count", false, true, TritonValidityRangeUnderflow | TritonValidityStepMismatch},
+		{L"day", false, true, TritonValidityRangeOverflow | TritonValidityStepMismatch},
+		{L"notes", false, true, 0},
+		{L"locked", true, false, 0},
+		{L"blocked", true, false, 0},
+		{L"grouped", true, false, 0},
+		{L"hidden", false, false, 0},
+		{L"anchor", false, false, 0},
+		{L"send", false, false, 0}
+	};
+	HRESULT hr;
+	TStackRef<ITritonHtmlFormElement> form;
+	TStackRef<IHTMLElement2> anchor;
+	UINT invalid;
+	UINT submit;
+	UINT focus;
+	UINT failures = filled ? 0 : 1;
+	Check(FindField(dom, L"data", &form));
+	Check(FindField(dom, L"anchor", &anchor));
+	Check(anchor->focus());
+	VerifyShell(HostFocus(document, L"anchor"));
+	invalid = sink->invalid;
+	submit = sink->submit;
+	focus = sink->focus;
+	Check(CheckFieldValidity(dom, L"file", true, !filled, filled ? 0 : TritonValidityValueMissing));
+	for(UINT i = 0; i < ARRAYSIZE(fields); ++i)
+	{
+		const DWORD reasons = filled ? 0 : fields[i].initial;
+		Check(CheckFieldValidity(dom, fields[i].id, fields[i].required, fields[i].eligible, reasons));
+		if(reasons)
+		{
+			++failures;
+		}
+	}
+	VerifyShell(sink->invalid == invalid && sink->submit == submit && sink->focus == focus && HostFocus(document, L"anchor"));
+	// A valid request reaches the canceling submit listener. Invalid requests
+	// dispatch one event per failing control and focus the first one.
+	VerifyShell(S_FALSE == form->RequestSubmit(NULL));
+	VerifyShell(sink->invalid == invalid + failures && sink->submit == submit + (failures ? 0 : 1));
+	VerifyShell(HostFocus(document, filled ? L"anchor" : L"text"));
+
+Cleanup:
+	return hr;
+}
+
+static DWORD WINAPI WrongThreadValidity (void* data)
+{
+	VARIANT_BOOL eligible = VARIANT_TRUE;
+	DWORD reasons = MAXDWORD;
+	return RPC_E_WRONG_THREAD == static_cast<ITritonControlValidity*>(data)->GetValidity(&eligible, &reasons) &&
+		!eligible && !reasons;
+}
+
+static HRESULT TestNativeValidity (IOleObject* control, HWND child)
+{
+	static const WCHAR html[] = L"<!doctype html><style>body{margin:0}div{width:10px;height:8px}"
+		L"#choice:valid + #mark{width:80px}#radio:valid + #group{width:60px}#base:valid + #step{width:40px}</style>"
+		L"<form id='data'><input id='text' required><input id='box' type='checkbox' required>"
+		L"<input type='radio' id='radio' name='g' required><div id='group'></div><input type='radio' id='peer' name='other'>"
+		L"<select id='choice' required><option id='first' value=''>Choose</option>"
+		L"<optgroup disabled><option>Blocked</option></optgroup><option>Good</option></select><div id='mark'></div>"
+		L"<input id='file' type='file' required value='ignored'><input id='mail' type='email' multiple minlength='4' value='x'>"
+		L"<input id='count' type='number' min='2' max='8' step='2' value='1'>"
+		L"<input id='day' type='date' min='2025-01-01' max='2025-01-05' step='2' value='2025-01-06'>"
+		L"<textarea id='notes' maxlength='3'></textarea><input id='locked' required readonly>"
+		L"<input id='blocked' type='date' disabled required><fieldset disabled><input id='grouped' required></fieldset>"
+		L"<input id='hidden' type='hidden' required><button id='anchor' type='button'>Focus</button>"
+		L"<button id='send' type='submit'>Send</button></form>"
+		L"<form id='skip' novalidate><input type='radio' name='g' checked><input id='skipped' required></form>"
+		L"<input id='base' type='number' step='2' value='2'>"
+		L"<div id='step'></div><input id='url' type='url' value='bad'><p id='message'>Before</p>";
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> document;
+	TStackRef<IHTMLDocument2> mode;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<ITritonAuthoredMarkup> authored;
+	TStackRef<IPersistStreamInit> persist;
+	TStackRef<ITritonElementEvents> events;
+	TStackRef<CValiditySink> sink;
+	TStackRef<IHTMLFormElement> form;
+	TStackRef<ITritonHtmlFormElement> skip;
+	TStackRef<ITritonElementEvents> bypass;
+	TStackRef<IHTMLInputElement> text;
+	TStackRef<IHTMLInputElement> box;
+	TStackRef<IHTMLInputElement> peer;
+	TStackRef<IHTMLInputElement> file;
+	TStackRef<IHTMLInputElement> mail;
+	TStackRef<IHTMLInputElement> count;
+	TStackRef<IHTMLInputElement> day;
+	TStackRef<IHTMLInputElement> base;
+	TStackRef<IHTMLInputElement> locked;
+	TStackRef<IHTMLTextAreaElement> notes;
+	TStackRef<IHTMLSelectElement> choice;
+	TStackRef<IHTMLOptionElement> first;
+	TStackRef<IHTMLElement> message;
+	TStackRef<ITritonControlValidity> field;
+	CStackBSTR before;
+	CStackBSTR source;
+	CStackBSTR after;
+	CStackBSTR saved;
+	VARIANT_BOOL eligible = VARIANT_TRUE;
+	DWORD reasons = MAXDWORD;
+	HANDLE worker = NULL;
+	DWORD code;
+	const DWORD options = TritonCapture | TritonIncludeSynthetic;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(html), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&document));
+	Check(document.QueryInterface(&dom));
+	Check(document.QueryInterface(&mode));
+	Check(document.QueryInterface(&authored));
+	Check(document.QueryInterface(&persist));
+	Check(authored->CopyAuthoredMarkup(&before, &source));
+	Check(FindField(dom, L"data", &form));
+	Check(form.QueryInterface(&events));
+	sink.Attach(__new CValiditySink);
+	CheckAlloc(sink);
+	Check(events->AddEventListener(TritonEventInvalid, sink, options));
+	Check(events->AddEventListener(TritonEventSubmit, sink, options));
+	Check(events->AddEventListener(TritonEventFocus, sink, options));
+	Check(FindField(dom, L"text", &text));
+	Check(FindField(dom, L"box", &box));
+	Check(FindField(dom, L"peer", &peer));
+	Check(FindField(dom, L"choice", &choice));
+	Check(FindField(dom, L"first", &first));
+	Check(FindField(dom, L"file", &file));
+	Check(FindField(dom, L"mail", &mail));
+	Check(FindField(dom, L"count", &count));
+	Check(FindField(dom, L"day", &day));
+	Check(FindField(dom, L"notes", &notes));
+	Check(FindField(dom, L"locked", &locked));
+	Check(FindField(dom, L"base", &base));
+	Check(FindField(dom, L"message", &message));
+	VerifyShell(E_NOINTERFACE == first.QueryInterface(&field));
+	VerifyShell(E_NOINTERFACE == form.QueryInterface(&field));
+	Check(box.QueryInterface(&field));
+	VerifyShell(E_POINTER == field->GetValidity(NULL, &reasons) && !reasons);
+	VerifyShell(E_POINTER == field->GetValidity(&eligible, NULL) && !eligible);
+	worker = CreateThread(NULL, 0, WrongThreadValidity, static_cast<ITritonControlValidity*>(field), 0, NULL);
+	VerifyShell(worker && WAIT_OBJECT_0 == WaitForSingleObject(worker, INFINITE));
+	VerifyShell(GetExitCodeThread(worker, &code) && 1 == code);
+
+	// novalidate bypasses submission checks only. Field diagnostics still apply.
+	Check(FindField(dom, L"skip", &skip));
+	Check(skip.QueryInterface(&bypass));
+	Check(bypass->AddEventListener(TritonEventInvalid, sink, options));
+	Check(bypass->AddEventListener(TritonEventSubmit, sink, options));
+	Check(CheckFieldValidity(dom, L"skipped", true, true, TritonValidityValueMissing));
+	VerifyShell(S_FALSE == skip->RequestSubmit(NULL) && 1 == sink->submit && !sink->invalid);
+	Check(CheckValiditySnapshot(mode, dom, sink, false));
+	Check(CheckFieldValidity(dom, L"url", false, true, TritonValidityTypeMismatch));
+	Check(text->put_value(CStackBSTR(L"ready")));
+	Check(box->put_checked(VARIANT_TRUE));
+	Check(peer->put_checked(VARIANT_TRUE));
+	Check(CheckFieldValidity(dom, L"radio", true, true, TritonValidityValueMissing));
+	// The test site is hidden. Drive the normal paint-time style refresh explicitly.
+	SendMessageW(child, WM_PAINT, 0, 0);
+	Check(CheckBoxBounds(dom, L"group", 0, 10));
+	Check(peer->put_name(CStackBSTR(L"g")));
+	Check(CheckFieldValidity(dom, L"radio", true, true, 0));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	Check(CheckBoxBounds(dom, L"group", 0, 60));
+	Check(choice->put_selectedIndex(1));
+	Check(CheckFieldValidity(dom, L"choice", true, true, TritonValidityValueMissing));
+	Check(choice->put_selectedIndex(0));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	Check(CheckBoxBounds(dom, L"mark", 0, 10));
+	Check(first->put_value(CStackBSTR(L"real")));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	Check(CheckBoxBounds(dom, L"mark", 0, 80));
+	Check(file->put_disabled(VARIANT_TRUE));
+	Check(locked->put_readOnly(VARIANT_FALSE));
+	Check(CheckFieldValidity(dom, L"locked", true, true, TritonValidityValueMissing));
+	Check(locked->put_readOnly(VARIANT_TRUE));
+	Check(mail->put_value(CStackBSTR(L"a@example.org,bad")));
+	Check(CheckFieldValidity(dom, L"mail", false, true, TritonValidityTypeMismatch));
+	Check(mail->put_value(CStackBSTR(L"a@example.org,b@example.org")));
+	Check(notes->put_value(CStackBSTR(L"long")));
+	Check(CheckFieldValidity(dom, L"notes", false, true, TritonValidityTooLong));
+	Check(notes->put_value(CStackBSTR(L"ok")));
+	Check(count->put_value(CStackBSTR(L"bad")));
+	Check(CheckFieldValidity(dom, L"count", false, true, TritonValidityBadInput));
+	Check(count->put_value(CStackBSTR(L"10")));
+	Check(CheckFieldValidity(dom, L"count", false, true, TritonValidityRangeOverflow));
+	Check(count->put_value(CStackBSTR(L"6")));
+	Check(day->put_value(CStackBSTR(L"2024-12-30")));
+	Check(CheckFieldValidity(dom, L"day", false, true, TritonValidityRangeUnderflow));
+	Check(day->put_value(CStackBSTR(L"2025-01-03")));
+	Check(base->put_value(CStackBSTR(L"3")));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	Check(CheckBoxBounds(dom, L"step", 0, 10));
+	Check(base->put_defaultValue(CStackBSTR(L"1")));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	Check(CheckBoxBounds(dom, L"step", 0, 40));
+	Check(CheckValiditySnapshot(mode, dom, sink, true));
+
+	Check(message->put_innerText(CStackBSTR(L"After")));
+	Check(CheckBoxBounds(dom, L"mark", 0, 80));
+	Check(CheckBoxBounds(dom, L"group", 0, 60));
+	Check(CheckBoxBounds(dom, L"step", 0, 40));
+	Check(CheckValiditySnapshot(mode, dom, sink, true));
+	VerifyShell(S_OK == field->GetValidity(&eligible, &reasons) && eligible && !reasons);
+	Check(first->put_value(CStackBSTR(L"")));
+	Check(choice->put_selectedIndex(2));
+	Check(message->put_innerText(CStackBSTR(L"Selected")));
+	Check(CheckBoxBounds(dom, L"mark", 0, 80));
+	Check(CheckValiditySnapshot(mode, dom, sink, true));
+	// Retain the selected node as its index shifts. Removing it then
+	// reconciles selection to the placeholder before styles are computed.
+	Check(choice->remove(1));
+	Check(CheckBoxBounds(dom, L"mark", 0, 80));
+	Check(CheckFieldValidity(dom, L"choice", true, true, 0));
+	Check(choice->remove(1));
+	Check(CheckBoxBounds(dom, L"mark", 0, 10));
+	Check(CheckFieldValidity(dom, L"choice", true, true, TritonValidityValueMissing));
+	Check(file->put_disabled(VARIANT_FALSE));
+	Check(form->reset());
+	Check(CheckValiditySnapshot(mode, dom, sink, false));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	Check(CheckBoxBounds(dom, L"mark", 0, 10));
+	VerifyShell(S_OK == field->GetValidity(&eligible, &reasons) && eligible && TritonValidityValueMissing == reasons);
+	Check(authored->CopyAuthoredMarkup(&after, &saved));
+	VerifyShell(!lstrcmpW(before, after) && !lstrcmpW(source, saved));
+	VerifyShell(S_FALSE == persist->IsDirty() && !GetModuleHandleW(L"chakra.dll"));
+	VerifyShell(S_OK == mode->queryCommandEnabled(CStackBSTR(L"Undo"), &eligible) && !eligible);
+	VerifyShell(S_OK == mode->queryCommandEnabled(CStackBSTR(L"Redo"), &eligible) && !eligible);
+	Check(loader->LoadHtml(SLP(L"<!doctype html><input>"), L"about:blank"));
+	PumpHostEvents();
+	eligible = VARIANT_TRUE;
+	VerifyShell(FAILED(field->GetValidity(&eligible, &reasons)) && !eligible && !reasons);
+	wprintf(L"PASS control validity reasons, CSS, silent reads, RequestSubmit, live state, reset and lifetime\n");
+
+Cleanup:
+	if(worker)
+	{
+		CloseHandle(worker);
+	}
+	return hr;
+}
+
 static HRESULT TestNativeDiscovery (IOleObject* control, HWND child)
 {
 	static const WCHAR html[] = L"<!doctype html><style id='css'>span{color:teal}</style>"
@@ -3119,6 +3438,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	VerifyShell(srObject->DoVerb(OLEIVERB_INPLACEACTIVATE, NULL, srSite.StaticCast<IOleClientSite>(), 0, NULL, NULL) == S_OK);
 	VerifyShell(srObject->DoVerb(OLEIVERB_UIACTIVATE, NULL, NULL, 0, NULL, NULL) == S_OK);
 	Check(srWindow->GetWindow(&hwndChild));
+	Check(TestNativeValidity(srObject, hwndChild));
 	Check(TestNativeDiscovery(srObject, hwndChild));
 	Check(TestNativeUI(srObject, hwndChild));
 	Check(TestNativeText(srObject, hwndChild));

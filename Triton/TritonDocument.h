@@ -229,7 +229,8 @@ private:
 	HRESULT ReadMetadata (GumboInternalOutput* pDocument, CTritonResources* pResources, BSTR fallbackBase,
 		CTritonDomArena* arena, bool makeBody, bool indexBoundaries = true,
 		const TritonCssPointerTargets* pointerTargets = NULL, const TritonDisclosureStates* disclosure = NULL,
-		const CTritonTextContent* live = NULL, const TritonDialogView* dialogs = NULL);
+		const CTritonTextContent* live = NULL, const TritonDialogView* dialogs = NULL,
+		ITritonProjectionStage* projection = NULL);
 	VOID QueueDisclosureToggle (ULONG identity, bool oldOpen, bool newOpen);
 	VOID ResetDomInteraction ();
 	HRESULT SetDisclosureView (sysint details, bool open);

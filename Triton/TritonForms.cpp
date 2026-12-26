@@ -7,6 +7,7 @@
 #include <strsafe.h>
 #include "Library\Core\CoreDefs.h"
 #include "Library\Core\StringCore.h"
+#include "../Published/TritonAPI.h"
 #include "TritonForms.h"
 #include "TritonTextContent.h"
 #include "TritonUrlLoad.h"
@@ -1773,59 +1774,83 @@ static bool FormDateDays (BSTR value, DOUBLE& days)
 	return true;
 }
 
+static DWORD RangeFailures (DOUBLE value, const FormNumberLimits& limits)
+{
+	DWORD reasons = 0;
+	if(value < limits.minimum)
+	{
+		reasons |= TritonValidityRangeUnderflow;
+	}
+	if(value > limits.maximum)
+	{
+		reasons |= TritonValidityRangeOverflow;
+	}
+	if(limits.step)
+	{
+		const DOUBLE steps = (value - limits.base) / limits.step;
+		if(!(fabs(steps - floor(steps + 0.5)) < 1e-8))
+		{
+			reasons |= TritonValidityStepMismatch;
+		}
+	}
+	return reasons;
+}
+
 bool TritonFormControl::ValidDate (BSTR candidate) const
+{
+	return !DateFailures(candidate);
+}
+
+DWORD TritonFormControl::DateFailures (BSTR candidate) const
 {
 	if(!SysStringLen(candidate))
 	{
-		return !fRequired;
+		return fRequired ? TritonValidityValueMissing : 0;
 	}
 	DOUBLE days;
-	DOUBLE minDays;
-	DOUBLE maxDays;
-	DOUBLE base = 134774.0; // Days from the FILETIME epoch to 1970-01-01.
 	if(!FormDateDays(candidate, days))
 	{
-		return false;
+		return TritonValidityBadInput;
 	}
-	if(FormDateDays(minimum, minDays))
+	// Step defaults to whole days from 1970-01-01 in FILETIME units of days.
+	FormNumberLimits limits = {-DBL_MAX, DBL_MAX, 134774.0, 1.0};
+	if(FormDateDays(minimum, limits.minimum))
 	{
-		if(days < minDays)
-		{
-			return false;
-		}
-		base = minDays;
+		limits.base = limits.minimum;
 	}
 	else
 	{
-		FormDateDays(defaultValue, base);
+		FormDateDays(defaultValue, limits.base);
 	}
-	if(FormDateDays(maximum, maxDays) && days > maxDays)
-	{
-		return false;
-	}
+	FormDateDays(maximum, limits.maximum);
+	DOUBLE daysPerStep;
 	if(0 == lstrcmpiW(step, L"any"))
 	{
-		return true;
+		limits.step = 0.0;
 	}
-	DOUBLE daysPerStep;
-	if(!ReadFormNumber(step, daysPerStep) || daysPerStep <= 0.0)
+	else if(ReadFormNumber(step, daysPerStep) && daysPerStep > 0.0)
 	{
-		daysPerStep = 1.0;
+		limits.step = daysPerStep;
 	}
-	DOUBLE steps = (days - base) / daysPerStep;
-	return fabs(steps - floor(steps + 0.5)) < 1e-8;
+	return RangeFailures(days, limits);
 }
 
-bool TritonFormControl::ValidText (BSTR text) const
+DWORD TritonFormControl::TextFailures () const
 {
-	UINT length = SysStringLen(text);
+	BSTR text = value;
+	const UINT length = SysStringLen(text);
 	if(!length)
 	{
-		return !fRequired;
+		return fRequired ? TritonValidityValueMissing : 0;
 	}
-	if(length < minLength || length > maxLength)
+	DWORD reasons = 0;
+	if(length < minLength)
 	{
-		return false;
+		reasons |= TritonValidityTooShort;
+	}
+	if(length > maxLength)
+	{
+		reasons |= TritonValidityTooLong;
 	}
 	if(0 == lstrcmpW(type, L"email"))
 	{
@@ -1836,36 +1861,114 @@ bool TritonFormControl::ValidText (BSTR text) const
 			PCWSTR end = fMultiple ? TStrChr(part, L',') : NULL;
 			if(!FormEmailAddress(part, end ? end : limit))
 			{
-				return false;
+				return reasons | TritonValidityTypeMismatch;
 			}
 			if(!end)
 			{
-				return true;
+				return reasons;
 			}
 			part = end + 1;
 		}
-		return false;
+		return reasons | TritonValidityTypeMismatch;
 	}
-	if(0 == lstrcmpW(type, L"url"))
+	if(0 == lstrcmpW(type, L"url") && !UrlIsW(text, URLIS_URL))
 	{
-		return FALSE != UrlIsW(text, URLIS_URL);
+		reasons |= TritonValidityTypeMismatch;
 	}
-	if(0 == lstrcmpW(type, L"number"))
+	if(IsNumber())
 	{
 		DOUBLE number;
-		const FormNumberLimits limits = ReadNumberLimits(*this);
-		if(!ReadFormNumber(text, number) || number < limits.minimum || number > limits.maximum)
-		{
-			return false;
-		}
-		if(!limits.step)
-		{
-			return true;
-		}
-		DOUBLE steps = (number - limits.base) / limits.step;
-		return fabs(steps - floor(steps + 0.5)) < 1e-8;
+		reasons |= ReadFormNumber(text, number) ? RangeFailures(number, ReadNumberLimits(*this)) : TritonValidityBadInput;
 	}
-	return true;
+	return reasons;
+}
+
+bool TritonFormControl::SupportsValidation () const
+{
+	return IsText() || Date == kind || Checkbox == kind || Radio == kind || Select == kind || File == kind;
+}
+
+CTritonFormValidation::CTritonFormValidation (const CTritonForms* forms) : m_forms(forms), m_indexed(false)
+{
+}
+
+HRESULT CTritonFormValidation::IndexCheckedRadios ()
+{
+	HRESULT hr = S_OK;
+	for(sysint i = 0; i < m_forms->ControlCount(); ++i)
+	{
+		const TritonFormControl& field = m_forms->Control(i);
+		if(TritonFormControl::Radio == field.kind && field.fChecked && field.name)
+		{
+			const RadioGroup group = {field.form, field.name};
+			Check(m_checked.UpdateOrAdd(group, true, NULL));
+		}
+	}
+	m_indexed = true;
+
+Cleanup:
+	return hr;
+}
+
+HRESULT CTritonFormValidation::Evaluate (sysint index, TritonControlValidity& result)
+{
+	HRESULT hr = S_OK;
+	const TritonFormControl& field = m_forms->Control(index);
+	result.eligible = field.SupportsValidation() && !field.fDisabled && !field.fReadOnly;
+	result.reasons = 0;
+	CheckIfIgnore(!result.eligible, S_OK);
+	if(field.IsText())
+	{
+		result.reasons = field.TextFailures();
+	}
+	else if(TritonFormControl::Date == field.kind)
+	{
+		result.reasons = field.DateFailures(field.value);
+	}
+	else if(field.fRequired)
+	{
+		bool present = false;
+		switch(field.kind)
+		{
+		case TritonFormControl::Checkbox:
+			present = field.fChecked;
+			break;
+		case TritonFormControl::Radio:
+			present = field.fChecked;
+			if(!present && field.name)
+			{
+				const RadioGroup group = {field.form, field.name};
+				if(!m_indexed)
+				{
+					Check(IndexCheckedRadios());
+				}
+				present = m_checked.HasItem(group) != FALSE;
+			}
+			break;
+		case TritonFormControl::Select:
+			for(sysint i = 0; i < field.choices.Length(); ++i)
+			{
+				const TritonFormOption& option = *field.choices[i];
+				// The first empty option in a single-row dropdown is a placeholder.
+				if(option.fSelected && !option.fDisabled && (SysStringLen(option.value) || field.fMultiple || field.rows > 1 || i > 0))
+				{
+					present = true;
+					break;
+				}
+			}
+			break;
+		case TritonFormControl::File:
+			present = NULL != static_cast<BSTR>(field.filePath);
+			break;
+		}
+		if(!present)
+		{
+			result.reasons = TritonValidityValueMissing;
+		}
+	}
+
+Cleanup:
+	return hr;
 }
 
 HRESULT CTritonForms::CheckValidity (sysint form, bool interactive, VARIANT_BOOL* valid)
@@ -1896,53 +1999,20 @@ HRESULT CTritonForms::Validate (sysint form, TritonEventOrigin origin, bool inte
 	HRESULT hr = S_OK;
 	TArray<sysint> invalid;
 	sysint report = -1;
-	for(sysint i = 0; i < m_fields.Length(); i++)
 	{
-		const TritonFormControl& field = *m_fields[i];
-		if(field.form != form || !field.CanFocus() || field.fReadOnly)
+		CTritonFormValidation validation(this);
+		for(sysint i = 0; i < m_fields.Length(); i++)
 		{
-			continue;
-		}
-		bool fValid = true;
-		if(field.fRequired)
-		{
-			switch(field.kind)
+			if(m_fields[i]->form != form)
 			{
-			case TritonFormControl::Checkbox:
-				fValid = field.fChecked;
-				break;
-			case TritonFormControl::Radio:
-				fValid = field.fChecked;
-				for(sysint j = 0; !fValid && field.name && j < m_fields.Length(); j++)
-				{
-					const TritonFormControl& other = *m_fields[j];
-					fValid = other.form == form && TritonFormControl::Radio == other.kind &&
-						other.name && 0 == lstrcmpW(field.name, other.name) && other.fChecked;
-				}
-				break;
-			case TritonFormControl::Select:
-				fValid = false;
-				for(sysint j = 0; j < field.choices.Length(); j++)
-				{
-					TritonFormOption* pOption = field.choices[j];
-					if(pOption->fSelected && !pOption->fDisabled &&
-						(pOption->value.Length() || field.fMultiple || field.rows > 1 || j > 0))
-					{
-						fValid = true;
-						break;
-					}
-				}
-				break;
-			case TritonFormControl::File:
-				fValid = NULL != static_cast<BSTR>(field.filePath);
-				break;
-			default:
-				break;
+				continue;
 			}
-		}
-		if(!fValid || (field.IsText() && !field.ValidText(field.value)) || (TritonFormControl::Date == field.kind && !field.ValidDate(field.value)))
-		{
-			Check(invalid.Append(i));
+			TritonControlValidity result;
+			Check(validation.Evaluate(i, result));
+			if(result.reasons)
+			{
+				Check(invalid.Append(i));
+			}
 		}
 	}
 

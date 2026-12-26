@@ -137,7 +137,7 @@ CTritonTextContent::~CTritonTextContent ()
 HRESULT CTritonTextContent::Create (const GumboNode* pRoot, CTritonTextContent** ppContent, bool fQuirks, TritonCssMedia media,
 	CTritonResources* pResources, PCWSTR base, FLOAT viewWidth, FLOAT viewHeight, const TritonPrintSelection* selection,
 	const TritonCssPointerTargets* pointerTargets, const TritonDisclosureStates* disclosure, const CTritonTextContent* live,
-	const TritonDialogView* dialogs, bool designMode, CTritonDomArena* guard, bool omitDialogs)
+	const TritonDialogView* dialogs, bool designMode, CTritonDomArena* guard, bool omitDialogs, ITritonProjectionStage* projection)
 {
 	HRESULT hr;
 	TStackRef<CTritonTextContent> srContent;
@@ -178,7 +178,16 @@ HRESULT CTritonTextContent::Create (const GumboNode* pRoot, CTritonTextContent**
 	if(srContent->m_srForms)
 	{
 		srContent->m_srForms->ResolveOwners(*srContent);
-		Check(srContent->CollectFormStates(live, forms));
+	}
+	if(projection)
+	{
+		Check(projection->Prepare(live, srContent));
+		live = NULL;
+	}
+	const CTritonTextContent* formSource = live ? live : static_cast<CTritonTextContent*>(srContent);
+	if(formSource->m_srForms)
+	{
+		Check(formSource->CollectFormStates(forms));
 		sheet.SetFormStates(&forms);
 	}
 	Check(srContent->ReadComputedStyles(sheet, omitDialogs));
@@ -509,7 +518,7 @@ HRESULT CTritonTextContent::CopyLiveControl (CTritonTextContent& next, sysint i,
 			field.fReadOnly = oldField.fReadOnly;
 		}
 	}
-	if(!forPrint && next.DomArena() && next.DomArena()->owner && next.DomArena()->owner->guard &&
+	if(!forPrint && (next.m_buildGuard || (next.DomArena() && next.DomArena()->owner && next.DomArena()->owner->guard)) &&
 		(oldField.kind == TritonFormControl::Checkbox || oldField.kind == TritonFormControl::Radio) &&
 		(field.kind == TritonFormControl::Checkbox || field.kind == TritonFormControl::Radio))
 	{
@@ -770,57 +779,35 @@ Cleanup:
 	return hr;
 }
 
-HRESULT CTritonTextContent::CollectFormStates (const CTritonTextContent* live, TritonCssFormStates& states) const
+HRESULT CTritonTextContent::CollectFormStates (TritonCssFormStates& states) const
 {
 	HRESULT hr = S_OK;
-	TMap<ULONG_PTR, sysint> previous;
-	if(live && live->m_srForms)
-	{
-		for(sysint i = 0; i < live->m_srForms->ControlCount(); ++i)
-		{
-			Check(previous.Add(reinterpret_cast<ULONG_PTR>(live->GetElement(live->m_srForms->Control(i).element).node), i));
-		}
-	}
+	CTritonFormValidation validation(m_srForms);
 	for(sysint i = 0; i < m_srForms->ControlCount(); ++i)
 	{
 		const TritonFormControl& field = m_srForms->Control(i);
 		const ULONG_PTR key = reinterpret_cast<ULONG_PTR>(m_aElements[field.element].node);
-		bool disabled = field.fDisabled;
-		bool checked = field.fChecked;
-		bool indeterminate = field.fIndeterminate;
-		bool readonly = field.fReadOnly;
-		BSTR value = field.value;
-		sysint before;
-		if(live && S_OK == previous.Find(key, &before) && live->m_srForms->Control(before).kind == field.kind)
-		{
-			const TritonFormControl& old = live->m_srForms->Control(before);
-			if(old.fDisabledOverride)
-			{
-				disabled = field.fFieldsetDisabled || old.fOwnDisabled;
-			}
-			checked = old.fChecked;
-			indeterminate = old.fIndeterminate;
-			if(old.fReadOnlyOverride)
-			{
-				readonly = old.fReadOnly;
-			}
-			value = old.value;
-		}
-		UINT state = CssFormControl | (disabled ? CssFormDisabled : 0) | (checked ? CssFormChecked : 0) |
-			(indeterminate ? CssFormIndeterminate : 0) | (field.IsSimple() ? CssFormSimple : 0) | (field.IsPicker() ? CssFormPicker : 0) |
+		TritonControlValidity validity;
+		Check(validation.Evaluate(i, validity));
+		UINT state = CssFormControl | (field.fDisabled ? CssFormDisabled : 0) | (field.fChecked ? CssFormChecked : 0) |
+			(field.fIndeterminate ? CssFormIndeterminate : 0) | (field.IsSimple() ? CssFormSimple : 0) | (field.IsPicker() ? CssFormPicker : 0) |
 			(field.IsChoice() ? CssFormChoice : 0) | (TritonFormControl::Radio == field.kind ? CssFormRadio : 0);
+		if(field.fRequired && field.SupportsValidation())
+		{
+			state |= CssFormRequired;
+		}
+		if(validity.eligible)
+		{
+			state |= validity.reasons ? CssFormInvalid : CssFormValid;
+		}
 		if(field.IsText())
 		{
 			state |= CssFormText;
-			state |= readonly || disabled ? CssFormReadOnly : field.ValidText(value) ? CssFormValid : CssFormInvalid;
-			state |= field.fRequired ? CssFormRequired : 0;
-			state |= !SysStringLen(value) && SysStringLen(field.placeholder) ? CssFormPlaceholder : 0;
+			state |= !SysStringLen(field.value) && SysStringLen(field.placeholder) ? CssFormPlaceholder : 0;
 		}
-		if(TritonFormControl::Date == field.kind)
+		if((field.IsText() || TritonFormControl::Date == field.kind) && (field.fReadOnly || field.fDisabled))
 		{
-			state |= readonly || disabled ? CssFormReadOnly : 0;
-			state |= field.ValidDate(value) ? CssFormValid : CssFormInvalid;
-			state |= field.fRequired ? CssFormRequired : 0;
+			state |= CssFormReadOnly;
 		}
 		Check(states.Add(key, state));
 		if(TritonFormControl::Select == field.kind)
@@ -830,18 +817,8 @@ HRESULT CTritonTextContent::CollectFormStates (const CTritonTextContent* live, T
 				const TritonFormOption& choice = *field.choices[option];
 				if(choice.element >= 0)
 				{
-					bool selected = choice.fSelected;
-					if(live && S_OK == previous.Find(key, &before))
-					{
-						const TritonFormControl& old = live->m_srForms->Control(before);
-						if(option < old.choices.Length() && old.choices[option]->element >= 0 &&
-							live->GetElement(old.choices[option]->element).node == m_aElements[choice.element].node)
-						{
-							selected = old.choices[option]->fSelected;
-						}
-					}
-					const UINT optionState = CssFormControl | ((disabled || choice.fDisabled) ? CssFormDisabled : 0) |
-						(selected ? CssFormChecked : 0);
+					const UINT optionState = CssFormControl | ((field.fDisabled || choice.fDisabled) ? CssFormDisabled : 0) |
+						(choice.fSelected ? CssFormChecked : 0);
 					Check(states.Add(reinterpret_cast<ULONG_PTR>(m_aElements[choice.element].node), optionState));
 				}
 			}

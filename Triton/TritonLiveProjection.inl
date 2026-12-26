@@ -127,37 +127,27 @@ Cleanup:
 	return hr;
 }
 
-HRESULT CTritonDocument::ProjectLiveEdit (CTritonDomMoves& moves)
+class CTritonLiveProjection : public ITritonProjectionStage
+{
+	CTritonDomMoves& moves;
+	CTritonLiveProjection& operator= (const CTritonLiveProjection&);
+
+public:
+	TArray<sysint> mapping;
+	ULONG nextId;
+
+	CTritonLiveProjection (CTritonDomMoves& changes, ULONG id) : moves(changes), nextId(id)
+	{
+	}
+
+	virtual HRESULT Prepare (const CTritonTextContent* previous, CTritonTextContent* staged);
+};
+
+HRESULT CTritonLiveProjection::Prepare (const CTritonTextContent* previous, CTritonTextContent* staged)
 {
 	HRESULT hr;
-	TStackRef<CTritonDocument> next;
-	TStackRef<CTritonTextContent> previous(m_srTextContent);
-	TStackRef<CTritonControl> control(m_pControl);
 	CTritonDomArena* arena = previous->DomArena();
 	TMap<ULONG_PTR, sysint> positions;
-	TArray<sysint> mapping;
-	TritonBoundaryChange change;
-	TritonCssPointerTargets targets = previous->ResolvePointerTargets(m_pointerState);
-	ULONG nextId = m_nextEditNode;
-	ULONG revision = m_nRevision;
-	ULONG_PTR generation = control->m_nDocumentLoad;
-	const ULONG domGeneration = m_domGeneration;
-	LARGE_INTEGER start;
-	LARGE_INTEGER finish;
-	LARGE_INTEGER frequency;
-	QueryPerformanceCounter(&start);
-	m_fEditing = true;
-	CheckIf(!arena->Permitted(), E_ABORT);
-	next.Attach(__new CTritonDocument);
-	CheckAlloc(next);
-	next->m_viewWidth = m_viewWidth;
-	next->m_viewHeight = m_viewHeight;
-	Check(CopyBstr(m_bstrUrl, &next->m_bstrUrl));
-	Check(next->ReadMetadata(previous->DomTree(), previous->Resources(), m_bstrFallbackBase, arena, false, true,
-		&targets, &m_disclosureView, previous, &m_dialogView));
-	CTritonTextContent* staged = next->m_srTextContent;
-	CheckIf(staged->Markup().DataRemaining() > TRITON_MAX_INPUT_BYTES, HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
-	staged->SetPointerState(m_pointerState);
 	Check(mapping.Resize(previous->ElementCount()));
 	for(sysint i = 0; i < staged->ElementCount(); ++i)
 	{
@@ -185,9 +175,6 @@ HRESULT CTritonDocument::ProjectLiveEdit (CTritonDomMoves& moves)
 	CheckIf(!arena->Permitted(), E_ABORT);
 	Check(previous->CopyLiveFormState(*staged, mapping));
 	CheckIf(!arena->Permitted(), E_ABORT);
-	change = BoundaryDifference(previous->Markup(), staged->Markup());
-	Check(PrepareBoundaries(*next, mapping, &change, 1));
-	CheckIf(!arena->Permitted(), E_ABORT);
 	Check(moves.Prepare(staged));
 	if(previous->Forms() && staged->Forms())
 	{
@@ -206,6 +193,43 @@ HRESULT CTritonDocument::ProjectLiveEdit (CTritonDomMoves& moves)
 			}
 		}
 	}
+
+Cleanup:
+	return hr;
+}
+
+HRESULT CTritonDocument::ProjectLiveEdit (CTritonDomMoves& moves)
+{
+	HRESULT hr;
+	TStackRef<CTritonDocument> next;
+	TStackRef<CTritonTextContent> previous(m_srTextContent);
+	TStackRef<CTritonControl> control(m_pControl);
+	CTritonDomArena* arena = previous->DomArena();
+	CTritonLiveProjection projection(moves, m_nextEditNode);
+	TritonBoundaryChange change;
+	TritonCssPointerTargets targets = previous->ResolvePointerTargets(m_pointerState);
+	ULONG revision = m_nRevision;
+	ULONG_PTR generation = control->m_nDocumentLoad;
+	const ULONG domGeneration = m_domGeneration;
+	LARGE_INTEGER start;
+	LARGE_INTEGER finish;
+	LARGE_INTEGER frequency;
+	QueryPerformanceCounter(&start);
+	m_fEditing = true;
+	CheckIf(!arena->Permitted(), E_ABORT);
+	next.Attach(__new CTritonDocument);
+	CheckAlloc(next);
+	next->m_viewWidth = m_viewWidth;
+	next->m_viewHeight = m_viewHeight;
+	Check(CopyBstr(m_bstrUrl, &next->m_bstrUrl));
+	Check(next->ReadMetadata(previous->DomTree(), previous->Resources(), m_bstrFallbackBase, arena, false, true,
+		&targets, &m_disclosureView, previous, &m_dialogView, &projection));
+	CTritonTextContent* staged = next->m_srTextContent;
+	CheckIf(staged->Markup().DataRemaining() > TRITON_MAX_INPUT_BYTES, HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
+	staged->SetPointerState(m_pointerState);
+	change = BoundaryDifference(previous->Markup(), staged->Markup());
+	Check(PrepareBoundaries(*next, projection.mapping, &change, 1));
+	CheckIf(!arena->Permitted(), E_ABORT);
 	SIZE_T payload = staged->ProjectionPayload();
 	SIZE_T overlap = previous->ProjectionPayload() + payload;
 	CheckIf(!arena->FitsProjection(overlap), HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA));
@@ -213,8 +237,8 @@ HRESULT CTritonDocument::ProjectLiveEdit (CTritonDomMoves& moves)
 	arena->owner->metrics.projectionVolume += payload;
 	CheckIf(control != m_pControl || generation != control->m_nDocumentLoad || domGeneration != m_domGeneration ||
 		revision != m_nRevision || m_srTextContent != static_cast<CTritonTextContent*>(previous) || !arena->Permitted(), E_ABORT);
-	m_nextEditNode = nextId;
-	PublishEdit(next, mapping, NULL, 0, previous->GetTextLength(), NULL, NULL, true, &change, 1,
+	m_nextEditNode = projection.nextId;
+	PublishEdit(next, projection.mapping, NULL, 0, previous->GetTextLength(), NULL, NULL, true, &change, 1,
 		NULL, -1, -1, NULL, NULL, NULL, NULL, &moves, true);
 	++arena->owner->metrics.projections;
 	arena->owner->metrics.projectionHeld = payload;

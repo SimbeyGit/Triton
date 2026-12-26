@@ -650,7 +650,7 @@ static HRESULT ReplaceDomMarkup (CTritonDomArena* arena, GumboNode* node, PCWSTR
 
 class CTritonHtmlElement : public CBaseUnknown, public CTritonHtmlElementBase, public CTritonHtmlElement2Base, public CTritonDomBinding,
 	public CTritonHtmlControlElementBase, public CTritonHtmlElement3Base, public IElementSelector,
-	public ITritonElementMatcher, public ITritonTextControl,
+	public ITritonElementMatcher, public ITritonTextControl, public ITritonControlValidity,
 	public CTritonFrameBase, public CTritonFrameBase2, public CTritonIFrameElementBase, public CTritonIFrameElement2Base,
 	public CTritonIFrameElement3Base,
 	public CTritonHTMLFormElementBase, public CTritonHTMLInputElementBase, public CTritonHTMLTextAreaElementBase,
@@ -764,6 +764,21 @@ private:
 		return m_srContent->Forms()->Control(Entry().iField);
 	}
 
+	// Native overrides can change validity without changing the current
+	// control value (radio group, step base or dropdown placeholder).
+	HRESULT SetConstraintProperty (TritonFormString& property, BSTR value, bool affectsValidity)
+	{
+		HRESULT hr;
+		Check(property.SetOverride(value));
+		if(affectsValidity && Entry().iField >= 0)
+		{
+			m_srContent->Forms()->Changed(Entry().iField);
+		}
+
+	Cleanup:
+		return hr;
+	}
+
 	TritonForm& Form () const
 	{
 		return const_cast<TritonForm&>(m_srContent->Forms()->Form(Entry().iForm));
@@ -840,9 +855,13 @@ public:
 		UNK_INTERFACE(ITritonElementEvents)
 		UNK_INTERFACE(IElementSelector)
 		UNK_INTERFACE(ITritonElementMatcher)
-		if(Entry().iField >= 0 && Entry().iOption < 0 && Field().IsText())
+		if(Entry().iField >= 0 && Entry().iOption < 0)
 		{
-			UNK_INTERFACE(ITritonTextControl)
+			UNK_INTERFACE(ITritonControlValidity)
+			if(Field().IsText())
+			{
+				UNK_INTERFACE(ITritonTextControl)
+			}
 		}
 		if(IsTritonDialog(m_node))
 		{
@@ -1196,7 +1215,11 @@ public:
 		{
 			return AssignString(m_srContent->Frame(Entry().iFrame).name, value);
 		}
-		return (Entry().iForm >= 0 ? Form().name : Field().name).SetOverride(value);
+		if(Entry().iForm >= 0)
+		{
+			return Form().name.SetOverride(value);
+		}
+		return SetConstraintProperty(Field().name, value, TritonFormControl::Radio == Field().kind);
 	}
 
 	IFACEMETHODIMP get_src (BSTR* value)
@@ -1355,7 +1378,7 @@ public:
 	{
 		if(Entry().iOption >= 0)
 		{
-			return Option().value.SetOverride(value);
+			return SetConstraintProperty(Option().value, value, 0 == Entry().iOption);
 		}
 		return m_srContent->Forms()->SetValue(Entry().iField, value);
 	}
@@ -1506,7 +1529,7 @@ public:
 
 	IFACEMETHODIMP put_defaultValue (BSTR value)
 	{
-		return Field().defaultValue.SetOverride(value);
+		return SetConstraintProperty(Field().defaultValue, value, Field().IsNumber() || TritonFormControl::Date == Field().kind);
 	}
 
 	IFACEMETHOD(add)(IHTMLElement* element, VARIANT before);
@@ -1781,6 +1804,32 @@ public:
 	IFACEMETHODIMP put_target (BSTR value)
 	{
 		return Form().options.target.SetOverride(value);
+	}
+
+	IFACEMETHODIMP GetValidity (VARIANT_BOOL* willValidate, DWORD* reasons)
+	{
+		HRESULT hr;
+		CTritonDocument* document;
+		TritonControlValidity result;
+		if(willValidate)
+		{
+			*willValidate = VARIANT_FALSE;
+		}
+		if(reasons)
+		{
+			*reasons = 0;
+		}
+		CheckIf(!willValidate || !reasons, E_POINTER);
+		Check(LiveTarget(&document, false));
+		{
+			CTritonFormValidation validation(m_srContent->Forms());
+			Check(validation.Evaluate(Entry().iField, result));
+		}
+		*willValidate = result.eligible ? VARIANT_TRUE : VARIANT_FALSE;
+		*reasons = result.reasons;
+
+	Cleanup:
+		return hr;
 	}
 
 	IFACEMETHODIMP CheckValidity (VARIANT_BOOL* valid)
@@ -3314,7 +3363,7 @@ HRESULT CTritonDocument::QueryElements (CTritonTextContent* content, sysint root
 			}
 			if(content->Forms())
 			{
-				Check(content->CollectFormStates(NULL, states));
+				Check(content->CollectFormStates(states));
 				sheet.SetFormStates(&states);
 			}
 		}

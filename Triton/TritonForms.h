@@ -2,6 +2,7 @@
 
 #include "Library\Core\BaseUnknown.h"
 #include "Library\Core\Array.h"
+#include "Library\Core\Map.h"
 #include "Library\Core\MemoryStream.h"
 #include "Library\Util\StackBSTR.h"
 #include "TritonDomEvents.h"
@@ -174,7 +175,9 @@ struct TritonFormControl
 	sysint RowForOption (sysint option) const;
 	sysint FirstChoiceRow (sysint visible) const;
 	bool ValidDate (BSTR value) const;
-	bool ValidText (BSTR text) const;
+	DWORD DateFailures (BSTR candidate) const;
+	DWORD TextFailures () const;
+	bool SupportsValidation () const;
 	bool IsChoice () const;
 	bool CanFocus () const;
 	bool IsRadioPeer (const TritonFormControl& other) const;
@@ -183,6 +186,43 @@ struct TritonFormControl
 };
 
 bool ReadTritonFormDate (BSTR value, SYSTEMTIME& date);
+
+struct TritonControlValidity
+{
+	bool eligible;
+	DWORD reasons;
+};
+
+// One pass over a stable form model. Borrow group names only until the
+// pass ends, before dispatching any invalid or focus callbacks.
+class CTritonFormValidation
+{
+	struct RadioGroup
+	{
+		sysint form;
+		PCWSTR name;
+
+		bool operator< (const RadioGroup& other) const
+		{
+			return form == other.form ? lstrcmpW(name, other.name) < 0 : form < other.form;
+		}
+
+		bool operator> (const RadioGroup& other) const
+		{
+			return other < *this;
+		}
+	};
+
+	const CTritonForms* m_forms;
+	TMap<RadioGroup, bool> m_checked;
+	bool m_indexed;
+
+	HRESULT IndexCheckedRadios ();
+
+public:
+	explicit CTritonFormValidation (const CTritonForms* forms);
+	HRESULT Evaluate (sysint index, TritonControlValidity& result);
+};
 
 class CTritonForms : public CBaseUnknown
 {

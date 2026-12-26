@@ -227,6 +227,30 @@ interface __declspec(uuid("70E8CDC5-385B-4919-B665-94041FD0606B")) ITritonElemen
 extern __declspec(selectany) const IID IID_ITritonElementEventSink = __uuidof(ITritonElementEventSink);
 extern __declspec(selectany) const IID IID_ITritonElementEvents = __uuidof(ITritonElementEvents);
 
+// Query input, textarea, select or button elements on the owning STA in an
+// active Normal mode document. This snapshot never dispatches events, moves
+// focus or returns field data. Both outputs are required. An excluded control
+// returns VARIANT_FALSE and zero reasons. For eligible controls, zero means
+// valid. Multiple failures can apply, independently of form novalidate.
+enum TritonValidityFlags
+{
+	TritonValidityValueMissing = 0x01,
+	TritonValidityTypeMismatch = 0x02, // Email or URL.
+	TritonValidityTooShort = 0x04,
+	TritonValidityTooLong = 0x08,
+	TritonValidityRangeUnderflow = 0x10,
+	TritonValidityRangeOverflow = 0x20,
+	TritonValidityStepMismatch = 0x40,
+	TritonValidityBadInput = 0x80 // Unparseable number or date.
+};
+
+interface __declspec(uuid("72CD6A85-ABB4-4799-BE7F-3E816A068496")) ITritonControlValidity : IUnknown
+{
+	IFACEMETHOD(GetValidity)(VARIANT_BOOL* willValidate, DWORD* reasons) = 0;
+};
+
+extern __declspec(selectany) const IID IID_ITritonControlValidity = __uuidof(ITritonControlValidity);
+
 // Query a form on an active Normal mode document. Both validity checks
 // dispatch invalid events. Only ReportValidity focuses the first unhandled
 // invalid field. RequestSubmit accepts NULL or a submit button owned by this

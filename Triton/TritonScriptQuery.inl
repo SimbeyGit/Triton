@@ -155,7 +155,7 @@ JsRef CTritonScript::Query (int mode, CTritonDomArena* arena, GumboNode* root, J
 		{
 			sheet.SetDisclosureStates(&document->m_disclosureView);
 			sheet.SetDialogView(&document->m_dialogView);
-			if(content->Forms() && Native(content->CollectFormStates(NULL, states)))
+			if(content->Forms() && Native(content->CollectFormStates(states)))
 			{
 				sheet.SetFormStates(&states);
 			}

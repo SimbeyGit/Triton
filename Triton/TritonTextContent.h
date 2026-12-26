@@ -20,6 +20,14 @@ class CTritonDomArena;
 
 enum { TritonMaxInlineDepth = 8, TritonMaxInlineFrames = 128 };
 
+// A live edit restores surviving and moved controls on the staged tree
+// before selectors run. A restyle of an unchanged tree can use live directly.
+class ITritonProjectionStage
+{
+public:
+	virtual HRESULT Prepare (const CTritonTextContent* previous, CTritonTextContent* staged) = 0;
+};
+
 struct TritonPrintSelection
 {
 	TArray<BYTE> elements;
@@ -253,7 +261,7 @@ private:
 
 	CTritonTextContent (TritonCssMedia media);
 	HRESULT ReadStyles (const GumboInternalNode* pNode, sysint iParent);
-	HRESULT CollectFormStates (const CTritonTextContent* live, TritonCssFormStates& states) const;
+	HRESULT CollectFormStates (TritonCssFormStates& states) const;
 	HRESULT ReadComputedStyles (CTritonCssSheet& sheet, bool omitDialogs);
 	HRESULT ReadFrame (const GumboInternalNode* pNode, sysint element, sysint* pIndex);
 	HRESULT ReadFlow (const GumboInternalNode* pNode, sysint& iNext, sysint iBlock, sysint iStyle, UINT decorations, INT& nMarker,
@@ -294,7 +302,7 @@ public:
 		FLOAT viewWidth = -1.0f, FLOAT viewHeight = -1.0f, const TritonPrintSelection* selection = NULL,
 		const TritonCssPointerTargets* pointerTargets = NULL, const TritonDisclosureStates* disclosure = NULL,
 		const CTritonTextContent* live = NULL, const TritonDialogView* dialogs = NULL, bool designMode = false,
-		CTritonDomArena* guard = NULL, bool omitDialogs = false);
+		CTritonDomArena* guard = NULL, bool omitDialogs = false, ITritonProjectionStage* projection = NULL);
 	bool HasViewportQueries () const;
 	SIZE_T ProjectionPayload () const;
 	bool HasPointerRules () const;

@@ -1868,7 +1868,8 @@ HRESULT DecodeTritonHtml (const BYTE* pb, ULONG cb, PCWSTR pcwzContentType, BSTR
 
 HRESULT CTritonDocument::ReadMetadata (GumboOutput* pDocument, CTritonResources* pResources, BSTR fallbackBase,
 	CTritonDomArena* arena, bool makeBody, bool indexBoundaries, const TritonCssPointerTargets* pointerTargets,
-	const TritonDisclosureStates* disclosure, const CTritonTextContent* live, const TritonDialogView* dialogs)
+	const TritonDisclosureStates* disclosure, const CTritonTextContent* live, const TritonDialogView* dialogs,
+	ITritonProjectionStage* projection)
 {
 	HRESULT hr;
 	CTritonAuthoredDisclosures authored(arena);
@@ -1933,7 +1934,7 @@ HRESULT CTritonDocument::ReadMetadata (GumboOutput* pDocument, CTritonResources*
 	}
 	Check(CTritonTextContent::Create(pDocument->root, &m_srTextContent, m_fQuirksMode, CssScreen, pResources,
 		m_bstrBaseUrl ? static_cast<BSTR>(m_bstrBaseUrl) : documentBase, m_viewWidth, m_viewHeight, NULL, pointerTargets, disclosure, live, dialogs,
-		m_fDesignMode, arena->owner && arena->owner->guard ? arena : NULL));
+		m_fDesignMode, arena->owner && arena->owner->guard ? arena : NULL, false, projection));
 	m_srTextContent->SetDomTree(arena, pDocument);
 	if(makeBody)
 	{
