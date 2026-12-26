@@ -443,6 +443,9 @@
     <ClInclude Include="..\TritonScriptStyle.inl">
       <Filter>Source Files</Filter>
     </ClInclude>
+    <ClInclude Include="..\TritonStyle.inl">
+      <Filter>Source Files</Filter>
+    </ClInclude>
     <ClInclude Include="..\TritonUiaIds.h">
       <Filter>Source Files</Filter>
     </ClInclude>

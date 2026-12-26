@@ -2,9 +2,9 @@
 
 #include "TritonPrintAPI.h"
 
-// Native callers can use IHTMLElement::put_innerText on eligible live text
-// containers in Normal mode on the owning STA, including outside events.
-// This does not enable scripts, insert markup or edit the authored document.
+// On the owning STA, eligible Normal mode MSHTML DOM writes update the
+// live presentation independently of script permission and event delivery.
+// They leave authored content and editor history unchanged.
 interface IHTMLElement;
 
 // Element event kinds are extensible DWORD values. Registration does not
@@ -109,6 +109,25 @@ interface __declspec(uuid("70E8CDC5-385B-4919-B665-94041FD0606B")) ITritonElemen
 
 extern __declspec(selectany) const IID IID_ITritonElementEventSink = __uuidof(ITritonElementEventSink);
 extern __declspec(selectany) const IID IID_ITritonElementEvents = __uuidof(ITritonElementEvents);
+
+// Query an HTML dialog element. ShowModal uses the document's top layer and
+// returns immediately. Synchronous beforetoggle and cancel are synthetic and
+// require TritonIncludeSynthetic. Queued toggle and close have native origin.
+// A null close result retains the previous value. An empty BSTR clears it.
+interface __declspec(uuid("D27273AC-77D8-4A5A-BBD0-EB3E38AF2754")) ITritonHtmlDialogElement : IUnknown
+{
+	IFACEMETHOD(get_open)(VARIANT_BOOL* value) = 0;
+	IFACEMETHOD(put_open)(VARIANT_BOOL value) = 0;
+	IFACEMETHOD(get_modal)(VARIANT_BOOL* value) = 0;
+	IFACEMETHOD(get_returnValue)(BSTR* value) = 0;
+	IFACEMETHOD(put_returnValue)(BSTR value) = 0;
+	IFACEMETHOD(Show)() = 0;
+	IFACEMETHOD(ShowModal)() = 0;
+	IFACEMETHOD(Close)(BSTR result) = 0;
+	IFACEMETHOD(RequestClose)(BSTR result) = 0;
+};
+
+extern __declspec(selectany) const IID IID_ITritonHtmlDialogElement = __uuidof(ITritonHtmlDialogElement);
 
 // On the owner STA, QueryService for the site, then QueryInterface on that
 // site for optional package and data capabilities. Only S_OK admits the exact

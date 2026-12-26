@@ -1,4 +1,4 @@
-param([switch] $DocumentLoading, [string] $ResultsPath)
+param([switch] $DocumentLoading, [string] $ResultsPath, [switch] $ScriptInterop)
 
 $ErrorActionPreference = 'Stop'
 $tritonRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))
@@ -18,7 +18,7 @@ $tritonCommands = @(
 		'" /Fo"' + ($tritonResults.Replace('\','/')) + '/" /Fe"' + $tritonResults + '\ShellTests.exe" "' +
 		$PSScriptRoot + '\ShellTests.cpp" "' + $PSScriptRoot + '\..\Milestone2\DocumentTests.cpp" "' +
 		$tritonCore + '\BaseUnknown.cpp" "' + $tritonCore + '\CoreDefs.cpp" "' + $tritonCore +
-		'\Assert.cpp" ole32.lib oleaut32.lib uuid.lib user32.lib gdi32.lib shlwapi.lib'),
+		'\Assert.cpp" ole32.lib oleaut32.lib oleacc.lib uuid.lib user32.lib gdi32.lib shlwapi.lib'),
 	'exit /b %errorlevel%'
 )
 [IO.File]::WriteAllLines($tritonBuild, $tritonCommands, [Text.Encoding]::ASCII)
@@ -39,5 +39,14 @@ foreach($configuration in 'Debug', 'Release')
 	if($LASTEXITCODE -ne 0)
 	{
 		throw "Triton OLE shell tests failed for $configuration."
+	}
+	if($ScriptInterop)
+	{
+		& (Join-Path $tritonResults 'ShellTests.exe') $dll --script-interop |
+			Tee-Object -FilePath (Join-Path $tritonResults "$configuration-interop.log")
+		if($LASTEXITCODE -ne 0)
+		{
+			throw "Triton native and script interoperability tests failed for $configuration."
+		}
 	}
 }

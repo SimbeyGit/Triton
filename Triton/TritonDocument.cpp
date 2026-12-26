@@ -29,6 +29,7 @@ struct TritonParserHeap
 	SIZE_T cbLive;
 	TritonNodeGuard* guard;
 	TritonNodeMetrics* metrics;
+	CTritonDomArena* nativeArena;
 };
 
 // Include temporary parser storage in the same admission check as the
@@ -47,7 +48,8 @@ static void* AllocateParserMemory (void* pContext, size_t cb)
 	TritonParserHeap* pHeap = static_cast<TritonParserHeap*>(pContext);
 	SIZE_T* pcbBlock = NULL;
 	if(cb <= c_cbParserBudget - PARSER_BLOCK_HEADER && PARSER_BLOCK_HEADER + cb <= c_cbParserBudget - pHeap->cbLive &&
-		(!pHeap->guard || PermitParserCopy(pHeap, PARSER_BLOCK_HEADER + cb)))
+		(!pHeap->guard || PermitParserCopy(pHeap, PARSER_BLOCK_HEADER + cb)) &&
+		(!pHeap->nativeArena || pHeap->nativeArena->FitsProjection(pHeap->cbLive + PARSER_BLOCK_HEADER + cb)))
 	{
 		pcbBlock = static_cast<SIZE_T*>(HeapAlloc(pHeap->hHeap, 0, PARSER_BLOCK_HEADER + cb));
 	}
@@ -135,7 +137,9 @@ CTritonDocument::CTritonDocument () :
 	m_cookieChecking(false),
 	m_scriptStatus(),
 	m_scriptStartup(),
+#ifdef TRITON_TRACE_SCRIPT_COLLECTION
 	m_scriptCollection(),
+#endif
 	m_dwThread(GetCurrentThreadId()),
 	m_nRevision(0),
 	m_fDirty(false),
@@ -150,6 +154,7 @@ CTritonDocument::CTritonDocument () :
 	m_viewWidth(-1.0f),
 	m_viewHeight(-1.0f),
 	m_pointerState(),
+	m_fragment(NULL),
 	m_markupPointers(NULL),
 	m_documentEvents(this, __uuidof(HTMLDocumentEvents2)),
 	m_elementListeners(NULL),
@@ -172,6 +177,7 @@ CTritonDocument::~CTritonDocument ()
 {
 	Assert(!m_script);
 	Assert(!m_elementListeners);
+	SafeDelete(m_fragment);
 	ClearDialogs();
 	CancelSpellingAddition();
 	ClearEditStates(m_undo);
@@ -482,12 +488,14 @@ Cleanup:
 	return hr;
 }
 
-HRESULT ParseTritonDomChildren (CTritonDomArena* arena, BSTR text, bool html, const GumboNode* context, TArray<GumboNode*>& children)
+HRESULT ParseTritonDomChildren (CTritonDomArena* arena, BSTR text, bool html, const GumboNode* context,
+	TArray<GumboNode*>& children, bool native)
 {
 	HRESULT hr = S_OK;
 	CMemoryStream markup;
 	TritonParserHeap heap = {0};
 	TritonNodeGuard copy = {&heap, PermitParserCopy};
+	SIZE_T reserved = 0;
 	GumboOutput* tree;
 	UINT length = SysStringLen(text);
 	CheckIfIgnore(context && !length, S_OK);
@@ -526,7 +534,17 @@ HRESULT ParseTritonDomChildren (CTritonDomArena* arena, BSTR text, bool html, co
 		heap.metrics = &arena->owner->metrics;
 		arena->owner->guard = &copy;
 	}
+	else if(native)
+	{
+		heap.nativeArena = arena->owner->document->GetTextContent()->DomArena();
+	}
 	Check(ParseHtml(&heap, reinterpret_cast<PCSTR>(markup.GetReadPtr()), markup.DataRemaining(), true, &tree, tag, nameSpace));
+	if(heap.nativeArena)
+	{
+		CheckIf(!heap.nativeArena->FitsProjection(heap.cbLive), E_OUTOFMEMORY);
+		reserved = heap.cbLive;
+		arena->owner->detachedBytes += reserved;
+	}
 	const GumboVector& source = context ? tree->root->v.element.children : tree->document->v.document.children;
 	for(UINT i = 0; i < source.length; i++)
 	{
@@ -536,6 +554,10 @@ HRESULT ParseTritonDomChildren (CTritonDomArena* arena, BSTR text, bool html, co
 	}
 
 Cleanup:
+	if(reserved)
+	{
+		arena->owner->detachedBytes -= reserved;
+	}
 	if(heap.guard)
 	{
 		arena->owner->guard = heap.guard;
@@ -1429,21 +1451,43 @@ Cleanup:
 
 IFACEMETHODIMP CTritonDocument::createElement (BSTR name, IHTMLElement** element)
 {
-	return m_dwThread == GetCurrentThreadId() ? CreateTritonDomElement(m_srTextContent->DomArena(), name, element) : RPC_E_WRONG_THREAD;
+	return m_dwThread == GetCurrentThreadId() ? CreateTritonDomElement(m_fragment ? m_fragment->Arena() : m_srTextContent->DomArena(), name, element) : RPC_E_WRONG_THREAD;
 }
 
 IFACEMETHODIMP CTritonDocument::createTextNode (BSTR value, IHTMLDOMNode** text)
 {
-	return m_dwThread == GetCurrentThreadId() ? CreateTritonDomText(m_srTextContent->DomArena(), value, text) : RPC_E_WRONG_THREAD;
+	return m_dwThread == GetCurrentThreadId() ? CreateTritonDomText(m_fragment ? m_fragment->Arena() : m_srTextContent->DomArena(), value, text) : RPC_E_WRONG_THREAD;
 }
 
 IFACEMETHODIMP CTritonDocument::createDocumentFragment (IHTMLDocument2** result)
 {
 	HRESULT hr;
 	TStackRef<IMarkupContainer> fragment;
+	TStackRef<CTritonDocument> container;
+	TStackRef<CTritonDomArena> arena;
+	TritonNodeIdentity key;
 	CheckIf(!result, E_POINTER);
 	*result = NULL;
+	CheckIf(m_dwThread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
+	CTritonDomArena* source = m_fragment ? m_fragment->Arena() : m_srTextContent->DomArena();
+	CheckIf(!source->owner || !source->owner->document, OLE_E_NOCONNECTION);
+	CheckIf(source->owner->guard, E_ACCESSDENIED);
 	Check(CreateMarkupContainer(&fragment));
+	if(m_fDesignMode || (m_srMarkupOwner && !m_fragment))
+	{
+		// The editor expects independent markup containers and their factories.
+		hr = fragment->OwningDoc(result);
+		goto Cleanup;
+	}
+	Check(fragment.QueryInterface(&container));
+	Check(source->NewGroup(&arena));
+	GumboNode* root = static_cast<GumboNode*>(arena->Allocate(sizeof(GumboNode)));
+	CheckAlloc(root);
+	root->type = GUMBO_NODE_DOCUMENT;
+	arena->SetRoot(root);
+	Check(arena->Identify(root, key));
+	container->m_fragment = __new CTritonFragmentNode(static_cast<IHTMLDocument2*>(container), arena, root);
+	CheckAlloc(container->m_fragment);
 	hr = fragment->OwningDoc(result);
 
 Cleanup:

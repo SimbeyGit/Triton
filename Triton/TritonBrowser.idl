@@ -75,6 +75,7 @@ library TritonBrowser
 	interface IHTMLControlRange2;
 	interface IHTMLRect;
 	interface IHTMLRectCollection;
+	interface IHTMLStyle;
 	interface IHTMLCurrentStyle;
 	dispinterface HTMLDocumentEvents;
 	interface IHTMLEventObj;

@@ -161,7 +161,7 @@ HRESULT CTritonDomMoves::Pair (Group* group, CTritonDomArena* first, CTritonDomA
 		binding = CTritonDomBinding::Find(second, source);
 	}
 	CTritonDomBinding* light = NULL;
-	if(identified && first->owner && first->owner->guard && IsElement(source))
+	if(identified && first->owner && IsElement(source))
 	{
 		light = CTritonDomBinding::Find(first, source, true);
 		if(!light && second)
@@ -267,7 +267,7 @@ HRESULT CTritonDomMoves::Stage (CTritonDomArena* first, CTritonDomArena* second,
 		{
 			root = root->parent;
 		}
-		if(root == skip || (!first->Basic() && GUMBO_NODE_DOCUMENT == root->type))
+		if(root == skip || (!first->Detached() && GUMBO_NODE_DOCUMENT == root->type))
 		{
 			continue;
 		}
@@ -298,10 +298,14 @@ HRESULT CTritonDomMoves::Stage (CTritonDomArena* first, CTritonDomArena* second,
 		}
 		if(projection && (IsElement(copy) || GUMBO_NODE_DOCUMENT == copy->type))
 		{
+			// Detached live projections share the DOM allowance regardless of
+			// which adapter requested the move. Editor snapshots stay separate.
+			bool live = first->owner->guard ||
+				(first->owner->document && first->owner->document->CanWriteNativeDom());
 			Check(CTritonTextContent::Create(copy, &candidate->projection, false, CssScreen, NULL, NULL, -1, -1,
-				NULL, NULL, NULL, NULL, NULL, false, first->owner->guard ? first : NULL));
+				NULL, NULL, NULL, NULL, NULL, false, live ? first : NULL));
 			candidate->projection->SetDomTree(candidate->arena, NULL);
-			if(first->owner->guard)
+			if(live)
 			{
 				SIZE_T bytes = candidate->projection->ProjectionPayload();
 				CheckIf(!candidate->arena->CanAllocate(bytes), E_OUTOFMEMORY);

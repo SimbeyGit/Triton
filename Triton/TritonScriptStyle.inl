@@ -1,25 +1,5 @@
 // Use the native declaration parser for both individual and whole-list edits.
 // No script-visible object ever owns a pointer into a projection.
-static HRESULT StyleInput (BSTR value, CMemoryStream& buffer)
-{
-	HRESULT hr;
-	UINT units = SysStringLen(value);
-	CheckIf(units > 32768, HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
-	int bytes = units ? WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value, units, NULL, 0, NULL, NULL) : 0;
-	CheckIf((!bytes && units) || bytes > 32768, E_INVALIDARG);
-	PBYTE target;
-	Check(buffer.WriteAdvance(&target, bytes + 1));
-	if(bytes)
-	{
-		CheckIf(bytes != WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value, units, reinterpret_cast<PSTR>(target),
-			bytes, NULL, NULL) || memchr(target, 0, bytes), E_INVALIDARG);
-	}
-	target[bytes] = 0;
-
-Cleanup:
-	return hr;
-}
-
 // The values correspond to the private geometry table in the bootstrap.
 enum ScriptGeometry
 {
@@ -63,7 +43,7 @@ JsRef CTritonScript::Style (CTritonDomBinding* pin, JsRef* args, UINT count)
 			if(name.Length() > 2 && L'-' == name[0] && L'-' == name[1])
 			{
 				CMemoryStream property;
-				if(!Native(StyleInput(name, property)))
+				if(!Native(TritonStyleInput(name, property)))
 					return m.undefined;
 				for(const TritonCssVariable* item = computed.variables; item; item = item->previous)
 				{
@@ -123,7 +103,7 @@ JsRef CTritonScript::Style (CTritonDomBinding* pin, JsRef* args, UINT count)
 	const GumboAttribute* attribute = gumbo_get_attribute(&pin->Node()->v.element.attributes, "style");
 	PCSTR source = attribute ? attribute->value : "";
 	UINT index = flag;
-	if(!Native(StyleInput(name, property)) || !Native(StyleInput(input, data)))
+	if(!Native(TritonStyleInput(name, property)) || !Native(TritonStyleInput(input, data)))
 	{
 		return m.undefined;
 	}

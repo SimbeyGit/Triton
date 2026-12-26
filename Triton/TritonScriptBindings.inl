@@ -645,29 +645,15 @@ JsRef CTritonScript::Element (Wrapper& slot, int op, sysint index, JsRef* args, 
 		UINT outer = 0;
 		if(BindReturnValue == op || BindPutReturnValue == op)
 		{
-			sysint i = 0;
-			while(i < document->m_dialogStates.Length() && document->m_dialogStates[i].identity != identity)
-			{
-				++i;
-			}
 			if(BindReturnValue == op)
 			{
-				return String(i < document->m_dialogStates.Length() ? document->m_dialogStates[i].result : NULL);
+				return Native(document->ReadDialogResult(identity, &text)) ? String(text) : m.undefined;
 			}
 			if(CopyString(args[3], text) && BeginWrite(slot, text.Length(), outer))
 			{
-				if(i == document->m_dialogStates.Length())
-				{
-					CTritonDocument::DialogState state = {identity, 0, NULL, 0, 0};
-					if(!Native(document->m_dialogStates.Append(state)))
-					{
-						EndWrite(slot, outer, E_ABORT);
-						return m.undefined;
-					}
-				}
-				SysFreeString(document->m_dialogStates[i].result);
-				document->m_dialogStates[i].result = text.Detach();
-				EndWrite(slot, outer, S_OK);
+				HRESULT hr = document->WriteDialogResult(identity, text);
+				EndWrite(slot, outer, hr);
+				Native(hr);
 			}
 		}
 		else if(BindClosedBy == op)

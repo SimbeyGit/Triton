@@ -18,6 +18,12 @@
 #include "TritonResources.h"
 #include "TritonPagination.h"
 
+// An instrumented Release build must opt in for the entire Triton project.
+// This switch changes the private document layout.
+#if defined(_DEBUG) && !defined(TRITON_TRACE_SCRIPT_COLLECTION)
+#define TRITON_TRACE_SCRIPT_COLLECTION
+#endif
+
 struct GumboInternalOutput;
 class CTritonControl;
 class CTritonMarkupPointer;
@@ -78,7 +84,10 @@ class __declspec(uuid("D8F99FA1-EAF2-48CF-9C63-53392961401A")) CTritonDocument :
 	public CBaseUnknown, public CTritonHtmlDocument, public CTritonHtmlDocument3Base, public CTritonHtmlDocument5Base, public ITritonDocument, public ITritonScriptSession,
 	public IPersistMoniker, public IPersistStreamInit, public IOleCommandTarget, public IConnectionPointContainer,
 	public IMarkupServices, public IMarkupContainer, public ITritonPrintSourceInternal, public ITritonPrint,
-	public ITritonAuthoredMarkup, public ITritonScriptStartupDiagnostics, public ITritonScriptCollectionDiagnostics
+	public ITritonAuthoredMarkup, public ITritonScriptStartupDiagnostics
+#ifdef TRITON_TRACE_SCRIPT_COLLECTION
+	, public ITritonScriptCollectionDiagnostics
+#endif
 {
 private:
 	struct EditState
@@ -121,7 +130,9 @@ private:
 	HRESULT AccessCookies (CookieOperation operation, BSTR assignment, BSTR* result);
 	TritonScriptDiagnostics m_scriptStatus;
 	TritonScriptStartupTiming m_scriptStartup;
+#ifdef TRITON_TRACE_SCRIPT_COLLECTION
 	TritonScriptCollectionTiming m_scriptCollection;
+#endif
 	DWORD m_dwThread;
 	ULONG m_nRevision;
 	bool m_fDirty;
@@ -153,6 +164,7 @@ private:
 	TStackRef<CTritonDomOwner> m_srDomOwner;
 	TStackRef<CTritonSelection> m_srSelection;
 	TStackRef<CTritonDocument> m_srMarkupOwner;
+	CTritonFragmentNode* m_fragment;
 	CTritonMarkupPointer* m_markupPointers;
 	TStackRef<CTritonHtmlWindow> m_srWindow;
 	TStackRef<CMemoryStream> m_srWriteBuffer;
@@ -303,7 +315,9 @@ public:
 		UNK_INTERFACE(ITritonDocument)
 		UNK_INTERFACE(ITritonScriptSession)
 		UNK_INTERFACE(ITritonScriptStartupDiagnostics)
+#ifdef TRITON_TRACE_SCRIPT_COLLECTION
 		UNK_INTERFACE(ITritonScriptCollectionDiagnostics)
+#endif
 		UNK_INTERFACE(ITritonPrintSourceInternal)
 		UNK_INTERFACE(ITritonPrint)
 		UNK_INTERFACE(ITritonAuthoredMarkup)
@@ -315,6 +329,28 @@ public:
 		UNK_INTERFACE(IMarkupServices)
 		UNK_INTERFACE(IMarkupContainer)
 		UNK_INTERFACE(CTritonDocument)
+		if(m_fragment)
+		{
+			if(riid == __uuidof(IHTMLDOMNode))
+			{
+				*ppvObj = static_cast<IHTMLDOMNode*>(m_fragment);
+			}
+			else if(riid == __uuidof(IHTMLDOMNode2))
+			{
+				*ppvObj = static_cast<IHTMLDOMNode2*>(m_fragment);
+			}
+			else if(riid == __uuidof(ITritonDomBinding))
+			{
+				*ppvObj = static_cast<ITritonDomBinding*>(m_fragment);
+			}
+			else
+			{
+				*ppvObj = NULL;
+				return E_NOINTERFACE;
+			}
+			AddRef();
+			goto exit;
+		}
 		*ppvObj = NULL;
 	END_UNK_MAP
 
@@ -335,10 +371,13 @@ public:
 	IFACEMETHOD(put_cookie)(BSTR value);
 	IFACEMETHOD(ReadScriptStatus)(TritonScriptStatus* status);
 	IFACEMETHOD(ReadScriptStartup)(TritonScriptStartupTiming* timing);
+#ifdef TRITON_TRACE_SCRIPT_COLLECTION
 	IFACEMETHOD(ReadScriptCollection)(TritonScriptCollectionTiming* timing);
+#endif
 	bool InScript () const;
-	bool CanWriteNativeText () const;
-	HRESULT ProjectNativeText (CTritonDomMoves& moves);
+	bool IsNativeDomActive () const;
+	bool CanWriteNativeDom () const;
+	HRESULT ProjectNativeEdit (CTritonDomMoves& moves);
 	HRESULT BeginLiveEdit ();
 	bool CanDeferFragmentMove (const GumboInternalNode* branch) const;
 	HRESULT ProjectLiveEdit (CTritonDomMoves& moves);
@@ -383,6 +422,7 @@ public:
 	HRESULT OperateDialog (ULONG identity, DialogOperation operation, BSTR result = NULL, ULONG source = 0,
 		TritonEventOrigin origin = TritonEventNative, bool cancelable = true);
 	HRESULT ReadDialogResult (ULONG identity, BSTR* result) const;
+	HRESULT WriteDialogResult (ULONG identity, CStackBSTR& result);
 	sysint ModalDialog () const;
 	bool ModalSelectionBounds (TritonBoundaryRange& range) const;
 	bool DialogAllowsElement (sysint element) const;

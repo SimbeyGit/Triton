@@ -104,6 +104,11 @@ activation sequence. See [TritonAPI.h](Published/TritonAPI.h) for optional
 services and [host interface ownership](docs/HostInterfaces.md) for the
 contracts shared with existing hosts.
 
+Two Win32 samples host the control with scripting disabled.
+
+- [StandaloneHost](samples/StandaloneHost/README.md) reads a form and writes a greeting from a native click handler.
+- [LiveClock](samples/LiveClock/README.md) updates the time from `WM_TIMER` using `put_innerText` and opens an HTML dialog with `ITritonHtmlDialogElement`.
+
 ## Tests
 
 The test scripts use the Visual Studio 2008 tools and output paths. Build
@@ -118,6 +123,11 @@ Python 3 and builds a WOFF fixture from the local Consolas font.
 .\tests\Triton\Milestone1\Build.ps1 -DocumentLoading
 python .\tests\Triton\Milestone2\RunNetwork.py
 ```
+
+The shell tests include the [native DOM and dialog cases](tests/Triton/NativeEvents/NativeDom.inl).
+To also check native and JavaScript event handling on a system with Chakra,
+run `.\tests\Triton\Milestone1\Build.ps1 -ScriptInterop`. The script cases
+run in a separate process with permission limited to the in-memory fixture.
 
 The tests exercise both configurations. The network fixture binds to
 `127.0.0.1` on an ephemeral port and tests navigation, forms, frames,

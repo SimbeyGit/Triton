@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="Windows-1252"?>
+<VisualStudioProject ProjectType="Visual C++" Version="9.00" Name="LiveClock" ProjectGUID="{CBCA47F4-30D8-4E82-9E3D-963342B4A7AD}" RootNamespace="LiveClock" Keyword="Win32Proj" TargetFrameworkVersion="0">
+	<Platforms>
+		<Platform Name="Win32" />
+	</Platforms>
+	<ToolFiles />
+	<Configurations>
+		<Configuration Name="Debug|Win32" OutputDirectory="..\..\target\$(ConfigurationName)" IntermediateDirectory="$(OutDir)\obj\LiveClock" ConfigurationType="1" CharacterSet="1">
+			<Tool Name="VCPreBuildEventTool" />
+			<Tool Name="VCCLCompilerTool" Optimization="0" PreprocessorDefinitions="WIN32;_WINDOWS;_DEBUG" ExceptionHandling="0" RuntimeLibrary="3" UsePrecompiledHeader="0" WarningLevel="4" DebugInformationFormat="3" BasicRuntimeChecks="3" />
+			<Tool Name="VCResourceCompilerTool" />
+			<Tool Name="VCLinkerTool" AdditionalDependencies="ole32.lib oleaut32.lib uuid.lib shlwapi.lib" OutputFile="$(OutDir)\LiveClock.exe" LinkIncremental="1" GenerateDebugInformation="true" ProgramDatabaseFile="$(OutDir)\LiveClock.pdb" SubSystem="2" TargetMachine="1" />
+			<Tool Name="VCManifestTool" />
+			<Tool Name="VCPostBuildEventTool" />
+		</Configuration>
+		<Configuration Name="Release|Win32" OutputDirectory="..\..\target\$(ConfigurationName)" IntermediateDirectory="$(OutDir)\obj\LiveClock" ConfigurationType="1" CharacterSet="1">
+			<Tool Name="VCPreBuildEventTool" />
+			<Tool Name="VCCLCompilerTool" Optimization="2" PreprocessorDefinitions="WIN32;_WINDOWS;NDEBUG" ExceptionHandling="0" RuntimeLibrary="2" UsePrecompiledHeader="0" WarningLevel="4" DebugInformationFormat="3" />
+			<Tool Name="VCResourceCompilerTool" />
+			<Tool Name="VCLinkerTool" AdditionalDependencies="ole32.lib oleaut32.lib uuid.lib shlwapi.lib" OutputFile="$(OutDir)\LiveClock.exe" LinkIncremental="1" GenerateDebugInformation="true" ProgramDatabaseFile="$(OutDir)\LiveClock.pdb" SubSystem="2" TargetMachine="1" />
+			<Tool Name="VCManifestTool" />
+			<Tool Name="VCPostBuildEventTool" />
+		</Configuration>
+	</Configurations>
+	<References />
+	<Files>
+		<File RelativePath=".\LiveClock.cpp" />
+		<File RelativePath=".\LiveClock.rc" />
+		<File RelativePath=".\..\StandaloneHost\StandaloneHost.ico" />
+		<File RelativePath=".\Clock.html" />
+	</Files>
+	<Globals />
+</VisualStudioProject>

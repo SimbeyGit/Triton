@@ -327,7 +327,11 @@ static bool ClassicScript (const TritonStyledElement& entry)
 bool CTritonScript::Collect (Queue& queue)
 {
 	CScriptStartupTimer timer(document->m_scriptStartup.collect);
+#ifdef TRITON_TRACE_SCRIPT_COLLECTION
 	CScriptCollectionTimer trace(document->m_scriptCollection, m.frequency);
+#else
+	CScriptCollectionTimer trace;
+#endif
 	TStackRef<CTritonTextContent> content(document->GetTextContent());
 	for(sysint i = 0; i < content->ElementCount() && Authorized(); ++i)
 	{

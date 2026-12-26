@@ -7,6 +7,7 @@
 #include <mshtmhst.h>
 #include <mshtmcid.h>
 #include <mshtml.h>
+#include <oleacc.h>
 #include <stdio.h>
 #include "Triton/TritonFactory.h"
 #include "Published/TritonAPI.h"
@@ -613,8 +614,10 @@ public:
 		CStackBSTR markup;
 		++calls;
 		VerifyShell(TritonEventClick == info->kind);
-		VerifyShell(E_ACCESSDENIED == output->put_innerHTML(literal));
-		VerifyShell(E_ACCESSDENIED == output->put_outerHTML(literal));
+		VerifyShell(S_OK == output->put_innerHTML(literal));
+		VerifyShell(S_OK == output->get_innerHTML(&markup) && wcsstr(markup, L"<b>"));
+		markup.Clear();
+		VerifyShell(E_ACCESSDENIED == output->put_outerHTML(CStackBSTR(L"<script>blocked()</script>")));
 		VerifyShell(E_ACCESSDENIED == output->insertAdjacentText(placement, literal));
 		VerifyShell(E_ACCESSDENIED == style->put_innerText(literal));
 		VerifyShell(S_OK == output->put_innerText(1 == calls ? (BSTR)literal : NULL));
@@ -991,7 +994,10 @@ static HRESULT TestApplicationText (HWND parent, IHTMLDocument2* document, IHTML
 	VerifyShell(E_ACCESSDENIED == output->put_innerHTML(literal));
 	VerifyShell(E_ACCESSDENIED == output->put_outerHTML(literal));
 	VerifyShell(E_ACCESSDENIED == output->insertAdjacentText(position, literal));
-	VerifyShell(E_ACCESSDENIED == output->put_className(literal));
+	VerifyShell(S_OK == output->put_className(literal));
+	VARIANT_BOOL removed;
+	VerifyShell(S_OK == output->removeAttribute(CStackBSTR(L"class"), 0, &removed) && removed);
+	VerifyShell(E_ACCESSDENIED == output->removeAttribute(CStackBSTR(L"onclick"), 0, &removed));
 	VerifyShell(E_ACCESSDENIED == style->put_innerText(literal));
 	Check(output->GetIDsOfNames(IID_NULL, names, 1, LOCALE_USER_DEFAULT, &property));
 	argument.bstrVal = literal;
@@ -1303,6 +1309,8 @@ Cleanup:
 	return hr;
 }
 
+#include "../NativeEvents/NativeHost.inl"
+
 static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 {
 	HRESULT hr;
@@ -1347,6 +1355,11 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	VerifyShell(FreeLibrary(hModule));
 	VerifyShell(hModule == GetModuleHandleW(L"Triton.dll"));
 	hModule = NULL;
+	if(pcwzFixture && !lstrcmpW(pcwzFixture, L"--script-interop"))
+	{
+		NativeEvents::Run(srFactory, true);
+		return S_OK;
+	}
 	VerifyShell(srFactory->LockServer(TRUE) == S_OK);
 	VerifyShell(srFactory->LockServer(FALSE) == S_OK);
 
@@ -1436,6 +1449,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	VerifyShell(srObject->Close(OLECLOSE_NOSAVE) == S_OK);
 	VerifyShell(4 == srSite->m_cInPlaceDeactivate);
 	Check(TestTextLifetime(srObject));
+	NativeEvents::Run(srFactory, false);
 	if(pcwzFixture)
 	{
 		TStackRef<IOleObject> srDocumentControl;

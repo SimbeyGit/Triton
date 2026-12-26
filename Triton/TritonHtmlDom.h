@@ -277,6 +277,42 @@ public:
 	IFACEMETHOD(get_ownerDocument)(IDispatch** document);
 };
 
+HRESULT TritonStyleInput (BSTR value, CMemoryStream& buffer);
+// A fragment document controls this node view. The children belong to the
+// originating DOM owner, independently of the markup service's document shell.
+class CTritonFragmentNode : public CTritonDomBinding
+{
+private:
+	IUnknown* m_document;
+
+public:
+	CTritonFragmentNode (IUnknown* document, CTritonDomArena* arena, GumboInternalNode* root) :
+		CTritonDomBinding(arena, root), m_document(document)
+	{
+	}
+
+	IFACEMETHODIMP QueryInterface (REFIID iid, void** result)
+	{
+		return m_document->QueryInterface(iid, result);
+	}
+
+	IFACEMETHODIMP_(ULONG) AddRef ()
+	{
+		return m_document->AddRef();
+	}
+
+	IFACEMETHODIMP_(ULONG) Release ()
+	{
+		return m_document->Release();
+	}
+
+	IFACEMETHOD(GetTypeInfoCount)(UINT* count);
+	IFACEMETHOD(GetTypeInfo)(UINT index, LCID locale, ITypeInfo** result);
+	IFACEMETHOD(GetIDsOfNames)(REFIID iid, LPOLESTR* names, UINT count, LCID locale, DISPID* ids);
+	IFACEMETHOD(Invoke)(DISPID id, REFIID iid, LCID locale, WORD flags, DISPPARAMS* args, VARIANT* result,
+		EXCEPINFO* exception, UINT* error);
+};
+
 UINT TritonBasicAdapterBytes ();
 HRESULT CreateTritonBasicNode (CTritonDomArena* arena, GumboInternalNode* source, BSTR value, LONG kind,
 	bool deep, IHTMLDOMNode** result);
@@ -301,7 +337,7 @@ HRESULT ParseTritonInert (CTritonDomArena* arena, const GumboInternalNode* conte
 HRESULT ReadTritonMarkup (CTritonDomBinding* target, bool outer, BSTR* result, UINT limit);
 
 HRESULT EditTritonNode (TritonLiveBatch& batch, CTritonDomBinding* target, CTritonDomBinding* add,
-	CTritonDomBinding* remove, CTritonDomBinding* before, bool replaceText, BSTR value);
+	CTritonDomBinding* remove, CTritonDomBinding* before, bool replaceText, BSTR value, bool native = false);
 
 class CTritonDomMoves
 {
@@ -366,7 +402,7 @@ HRESULT CloneTritonDomTree (const GumboInternalOutput* source, CTritonDomArena**
 HRESULT CloneTritonDomShell (CTritonDomArena* arena, const GumboInternalNode* source, GumboInternalNode** node);
 HRESULT CreateTritonEditText (CTritonDomArena* arena, BSTR value, GumboInternalNode** node);
 HRESULT ParseTritonDomChildren (CTritonDomArena* arena, BSTR text, bool html, const GumboInternalNode* context,
-	TArray<GumboInternalNode*>& children);
+	TArray<GumboInternalNode*>& children, bool native = false);
 HRESULT CreateTritonFormCollection (CTritonTextContent* pContent, sysint form, sysint select, IHTMLElementCollection** ppCollection);
 HRESULT CreateTritonDocumentCollection (CTritonTextContent* content, PCWSTR tag, BSTR name, IHTMLElementCollection** result);
 HRESULT CreateTritonCurrentStyle (const TritonComputedStyle& style, IHTMLCurrentStyle** ppStyle);

@@ -126,6 +126,7 @@ public:
 	}
 };
 
+#ifdef TRITON_TRACE_SCRIPT_COLLECTION
 // Share each boundary between adjacent operations. Compare raw ticks so
 // sub-microsecond calls still have an unambiguous maximum. No allocations,
 // logging, host calls or changes to the deadline checks on this path.
@@ -188,6 +189,21 @@ public:
 		m_available = available;
 	}
 };
+#else
+// Keep one collection path for policy checks, host callbacks and decoding.
+// The empty trace has no state and takes no clock or thread samples.
+class CScriptCollectionTimer
+{
+public:
+	VOID Visit (sysint)
+	{
+	}
+
+	VOID Next (TritonScriptCollectionStep)
+	{
+	}
+};
+#endif
 
 // Keep a single system loader reference for all runtimes in this process.
 static BOOL CALLBACK LoadChakra (PINIT_ONCE, PVOID, PVOID* context)
@@ -1552,6 +1568,7 @@ Cleanup:
 	return hr;
 }
 
+#ifdef TRITON_TRACE_SCRIPT_COLLECTION
 IFACEMETHODIMP CTritonDocument::ReadScriptCollection (TritonScriptCollectionTiming* timing)
 {
 	HRESULT hr;
@@ -1563,6 +1580,7 @@ IFACEMETHODIMP CTritonDocument::ReadScriptCollection (TritonScriptCollectionTimi
 Cleanup:
 	return hr;
 }
+#endif
 
 VOID CTritonDocument::RunScriptTimer ()
 {

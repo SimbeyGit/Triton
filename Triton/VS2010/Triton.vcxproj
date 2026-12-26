@@ -257,6 +257,7 @@
     <ClInclude Include="..\TritonScriptQuery.inl" />
     <ClInclude Include="..\TritonScriptSources.inl" />
     <ClInclude Include="..\TritonScriptStyle.inl" />
+    <ClInclude Include="..\TritonStyle.inl" />
     <ClInclude Include="..\TritonUiaIds.h" />
     <ClInclude Include="..\TritonAutomation.h" />
     <ClInclude Include="..\TritonRuntime.h" />

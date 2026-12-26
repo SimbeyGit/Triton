@@ -92,6 +92,28 @@ client holding a valid element interface has the same access. Share DOM
 interfaces only with trusted clients. See `TestApplicationText` and
 `TestTextLifetime` in [ShellTests.cpp](../tests/Triton/Milestone1/ShellTests.cpp).
 
+The live DOM also supports changes to text nodes, classes, selected
+attributes and inline styles (`IHTMLStyle`). Use the MSHTML node interfaces
+to create and move nodes within one document. The HTML setters and
+`insertAdjacentHTML` accept a restricted, inert subset of markup. Check the
+HRESULT for each change. For examples of accepted and rejected operations,
+see [NativeDom.inl](../tests/Triton/NativeEvents/NativeDom.inl).
+
+### HTML dialogs in Normal mode
+
+Call `QueryInterface` on a `<dialog>` element to obtain
+[`ITritonHtmlDialogElement`](../Published/TritonAPI.h). `Show` opens a
+modeless dialog. `ShowModal` makes it modal within the document and returns
+immediately, so the host can keep handling window messages. Read `get_open`
+and `get_modal` to check its state. [LiveClock](../samples/LiveClock/README.md)
+uses this pattern.
+
+`RequestClose` lets a listener cancel the request. `Close` closes directly.
+Pass a null BSTR to retain the previous return value or an empty BSTR to clear
+it. Use `get_returnValue` to retrieve the result. Register `beforetoggle` and
+`cancel` listeners with `TritonIncludeSynthetic` for programmatic requests.
+Triton queues `toggle` and `close` events with native origin.
+
 ## Shared protocol
 
 [InternetProtocol.h](../Published/InternetProtocol.h) declares three COM

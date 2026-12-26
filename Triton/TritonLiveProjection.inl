@@ -1,5 +1,4 @@
-// Script and native text updates share projection and authored markup, but
-// only the admitted script bridge can start a general live DOM edit.
+// Only the admitted script bridge may start a deferred live batch.
 HRESULT CTritonDocument::BeginLiveEdit ()
 {
 	if(!InScript() || !m_srDomOwner || !m_srDomOwner->guard || !AllowScriptDefault())
@@ -9,26 +8,30 @@ HRESULT CTritonDocument::BeginLiveEdit ()
 	return PrepareLiveEdit();
 }
 
-bool CTritonDocument::CanWriteNativeText () const
+bool CTritonDocument::IsNativeDomActive () const
 {
-	// A native caller may update any eligible document on this STA. Keep
-	// reentrant script calls and in-progress DOM transactions out of this path.
 	return m_dwThread == GetCurrentThreadId() && !m_retiringListeners && !m_fDesignMode &&
 		!m_fEditing && !m_srMarkupOwner && m_pControl && m_pControl->m_srDocument == this &&
 		m_pControl->m_nDocumentLoad && !m_pControl->m_srPendingDocument &&
 		READYSTATE_COMPLETE == m_pControl->m_eDocumentState && m_pControl->IsBrowserVisible() &&
-		!m_pControl->IsFrameContext() && !m_pControl->m_modeChanges && !m_pControl->m_fChangingActivation &&
-		!InScript() && m_srDomOwner && !m_srDomOwner->guard;
+		!m_pControl->IsFrameContext() && !m_pControl->m_modeChanges && !m_pControl->m_fChangingActivation;
 }
 
-HRESULT CTritonDocument::ProjectNativeText (CTritonDomMoves& moves)
+bool CTritonDocument::CanWriteNativeDom () const
+{
+	// Reentry from this document's script cannot use the native write path.
+	// An idle runtime and activity in unrelated documents are immaterial.
+	return IsNativeDomActive() && !InScript() && m_srDomOwner && !m_srDomOwner->guard;
+}
+
+HRESULT CTritonDocument::ProjectNativeEdit (CTritonDomMoves& moves)
 {
 	HRESULT hr;
 	// Publication can release retired listeners and reenter the host even
 	// when the caller holds only an element reference.
 	TStackRef<CTritonDocument> self(this);
 	const bool first = !m_authoredRoot;
-	CheckIf(!CanWriteNativeText(), E_ACCESSDENIED);
+	CheckIf(!CanWriteNativeDom(), E_ACCESSDENIED);
 	Check(PrepareLiveEdit());
 	hr = ProjectLiveEdit(moves);
 	if(FAILED(hr) && first)

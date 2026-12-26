@@ -130,7 +130,7 @@ Cleanup:
 // One splice for moves, removals, fragment expansion and literal text replacement.
 // No parser, resource fetch, event or JS entry between changing links and commit.
 HRESULT EditTritonNode (TritonLiveBatch& batch, CTritonDomBinding* target, CTritonDomBinding* added,
-	CTritonDomBinding* removed, CTritonDomBinding* reference, bool replaceText, BSTR value)
+	CTritonDomBinding* removed, CTritonDomBinding* reference, bool replaceText, BSTR value, bool native)
 {
 	HRESULT hr = S_OK;
 	TStackRef<CTritonDomArena> destination;
@@ -173,10 +173,26 @@ HRESULT EditTritonNode (TritonLiveBatch& batch, CTritonDomBinding* target, CTrit
 	UINT depth = 0;
 	bool connected = !arena->Detached();
 	bool joining = connected && from != arena;
+	CheckIf(!arena->owner || from->owner != static_cast<CTritonDomOwner*>(arena->owner),
+		native ? E_INVALIDARG : E_ACCESSDENIED);
 	CTritonDocument* live = connected || !from->Detached() ? arena->owner->document : NULL;
-	CheckIf(!arena->owner->guard || (arena->Detached() && !arena->Basic()) ||
-		(from->Detached() && !from->Basic()) ||
-		from->owner != static_cast<CTritonDomOwner*>(arena->owner), E_ACCESSDENIED);
+	if(native)
+	{
+		CheckIf(!arena->owner->document, OLE_E_NOCONNECTION);
+		CheckIf(arena->owner->guard || arena->Basic() || from->Basic(), E_ACCESSDENIED);
+		CheckIf(live && !live->CanWriteNativeDom(), E_ACCESSDENIED);
+		CheckIf(connected && AttachedDocument(arena, parent) != live, OLE_E_NOCONNECTION);
+		CheckIf(!from->Detached() && add && AttachedDocument(from, add) != live, OLE_E_NOCONNECTION);
+		if(joining)
+		{
+			Check(CheckInertBranch(from, add, false, 1));
+		}
+	}
+	else
+	{
+		CheckIf(!arena->owner->guard || (arena->Detached() && !arena->Basic()) ||
+			(from->Detached() && !from->Basic()), E_ACCESSDENIED);
+	}
 	CheckIf((before && before->parent != parent) || (remove && remove->parent != parent), E_INVALIDARG);
 	if(live)
 	{
@@ -195,16 +211,7 @@ HRESULT EditTritonNode (TritonLiveBatch& batch, CTritonDomBinding* target, CTrit
 		{
 			Check(live->BeginLiveEdit());
 			Check(batch.Flush(true));
-			CTritonDomEditScope storage(arena);
-			PCSTR replacement;
-			Check(arena->CopyUtf8(value, &replacement));
-			PCSTR previous = parent->v.text.text;
-			parent->v.text.text = replacement;
-			hr = live->ProjectLiveEdit(moves);
-			if(FAILED(hr))
-			{
-				parent->v.text.text = previous;
-			}
+			hr = ReplaceLiveCharacters(live, arena, parent, value, false);
 			goto Cleanup;
 		}
 		VARIANT text = {0};
@@ -225,17 +232,17 @@ HRESULT EditTritonNode (TritonLiveBatch& batch, CTritonDomBinding* target, CTrit
 		++depth;
 	}
 	CheckIf(add && depth + TritonDomDepth(add) - (fragment ? 1 : 0) > 256, HRESULT_FROM_WIN32(ERROR_STACK_OVERFLOW));
-	if(live)
+	if(live && !native)
 	{
 		Check(live->BeginLiveEdit());
 	}
 	// Link one live element into a private empty fragment immediately, but
 	// retain its live storage until a read needs projection or it rejoins.
-	bool staging = !connected && !from->Detached() && !remove && !before && IsElement(add) &&
+	bool staging = !native && !connected && !from->Detached() && !remove && !before && IsElement(add) &&
 		GUMBO_NODE_DOCUMENT == parent->type && !DomChildren(parent)->length &&
 		target->scriptPin && !target->Projection() && !target->ExternallyHeld() && live->CanDeferFragmentMove(add);
-	if(staging || (add && !fragment && !remove && (connected || !target->Projection()) &&
-		(arena == from || (from->Detached() && !donor && !added->Projection() && !added->ExternallyHeld()))))
+	if(!native && (staging || (add && !fragment && !remove && (connected || !target->Projection()) &&
+		(arena == from || (from->Detached() && !donor && !added->Projection() && !added->ExternallyHeld())))))
 	{
 		hr = RelinkNode(batch, arena, from, parent, add, before, staging ? target : NULL);
 		goto Cleanup;
@@ -366,7 +373,7 @@ HRESULT EditTritonNode (TritonLiveBatch& batch, CTritonDomBinding* target, CTrit
 	hr = moves.Split(arena, from, joining && !fragment ? original : NULL);
 	if(SUCCEEDED(hr) && live)
 	{
-		hr = live->ProjectLiveEdit(moves);
+		hr = native ? live->ProjectNativeEdit(moves) : live->ProjectLiveEdit(moves);
 	}
 	else if(SUCCEEDED(hr))
 	{

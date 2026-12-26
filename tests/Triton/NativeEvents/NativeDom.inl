@@ -1,0 +1,486 @@
+static void VerifyTextNode (View& view)
+{
+	Element line(view.dom, L"line");
+	Element css(view.dom, L"css");
+	TStackRef<IHTMLDOMNode> parent;
+	TStackRef<IHTMLDOMNode> first;
+	TStackRef<IHTMLDOMNode> middle;
+	TStackRef<IHTMLDOMNode> again;
+	TStackRef<IHTMLDOMNode> last;
+	TStackRef<IHTMLDOMTextNode> text;
+	CStackBSTR literal(L"<b>&\x03a9");
+	CStackBSTR read;
+	VARIANT empty = {0};
+	REQUIRE(S_OK == line.html.QueryInterface(&parent));
+	REQUIRE(S_OK == parent->get_firstChild(&first) && first);
+	REQUIRE(S_OK == first->get_nextSibling(&middle) && middle);
+	REQUIRE(S_OK == middle.QueryInterface(&text));
+	REQUIRE(S_OK == text->put_data(literal));
+	REQUIRE(S_OK == line.html->get_innerHTML(&read) && wcsstr(read, L"&lt;b") && wcsstr(read, L"&amp;"));
+	read.Clear();
+	REQUIRE(S_OK == text->get_data(&read) && !lstrcmpW(literal, read));
+	REQUIRE(S_OK == middle->put_nodeValue(empty));
+	REQUIRE(S_OK == first->get_nextSibling(&again) && again == static_cast<IHTMLDOMNode*>(middle));
+	REQUIRE(S_OK == again->get_nextSibling(&last) && last);
+	read.Clear();
+	REQUIRE(S_OK == text->get_data(&read) && !SysStringLen(read));
+	REQUIRE(S_OK == text->put_data(literal));
+	parent.Release();
+	first.Release();
+	REQUIRE(S_OK == css.html.QueryInterface(&parent));
+	REQUIRE(S_OK == parent->get_firstChild(&first) && first);
+	VARIANT value = {VT_BSTR};
+	value.bstrVal = literal;
+	REQUIRE(E_ACCESSDENIED == first->put_nodeValue(value));
+	wprintf(L"PASS DOM connected text, literal escaping, preserved siblings and protected raw text\n");
+}
+
+static void VerifyAttributes (View& view)
+{
+	Element line(view.dom, L"line");
+	Element form(view.dom, L"form");
+	CStackBSTR wide(L"wide");
+	CStackBSTR renamed(L"renamed");
+	CStackBSTR read;
+	TStackRef<IHTMLElement> found;
+	LONG width;
+	VARIANT value = {VT_BSTR};
+	VARIANT received = {0};
+	VARIANT_BOOL removed;
+	value.bstrVal = wide;
+	REQUIRE(S_OK == line.html->put_className(wide));
+	REQUIRE(S_OK == line.html->get_offsetWidth(&width) && width == 123);
+	REQUIRE(S_OK == line.html->get_className(&read) && !lstrcmpW(read, wide));
+	REQUIRE(S_OK == line.html->setAttribute(CStackBSTR(L"className"), value, 0));
+	REQUIRE(S_OK == line.html->removeAttribute(CStackBSTR(L"class"), 0, &removed) && removed);
+	REQUIRE(S_OK == line.html->removeAttribute(CStackBSTR(L"class"), 0, &removed) && !removed);
+	REQUIRE(S_OK == line.html->put_id(renamed));
+	REQUIRE(SUCCEEDED(view.dom->getElementById(CStackBSTR(L"line"), &found)) && !found);
+	REQUIRE(S_OK == view.dom->getElementById(renamed, &found) && found == static_cast<IHTMLElement*>(line.html));
+	REQUIRE(S_OK == line.html->put_id(CStackBSTR(L"line")));
+	REQUIRE(S_OK == line.html->setAttribute(CStackBSTR(L"DATA-a"), value, 0));
+	REQUIRE(S_OK == line.html->getAttribute(CStackBSTR(L"data-a"), 0, &received));
+	REQUIRE(VT_BSTR == received.vt && !lstrcmpW(received.bstrVal, wide));
+	VariantClear(&received);
+	REQUIRE(E_ACCESSDENIED == form.html->put_id(renamed));
+	REQUIRE(E_ACCESSDENIED == line.html->setAttribute(CStackBSTR(L"onClick"), value, 0));
+	REQUIRE(E_ACCESSDENIED == line.html->setAttribute(CStackBSTR(L"SRC"), value, 1));
+	REQUIRE(E_ACCESSDENIED == line.html->setAttribute(CStackBSTR(L"open"), value, 0));
+	view.CheckValue(L"initial");
+	wprintf(L"PASS DOM class layout, ID identity, attribute reflection and policy\n");
+}
+
+static void VerifyStyle (View& view)
+{
+	Element line(view.dom, L"line");
+	TStackRef<IHTMLStyle> style;
+	TStackRef<IHTMLStyle> retained;
+	CStackBSTR css(L"color: red !important; width: 101px");
+	CStackBSTR blocked(L"background: url(https://example.invalid/blocked)");
+	CStackBSTR width(L"126px");
+	CStackBSTR read;
+	VARIANT value = {VT_BSTR};
+	VARIANT result = {0};
+	VARIANT_BOOL removed;
+	LONG pixels;
+	REQUIRE(S_OK == line.html->get_style(&style) && style);
+	REQUIRE(S_OK == style->put_cssText(css));
+	REQUIRE(S_OK == line.html->get_offsetWidth(&pixels) && pixels == 101);
+	REQUIRE(S_OK == line.html->get_style(&retained) && retained == static_cast<IHTMLStyle*>(style));
+	value.bstrVal = width;
+	REQUIRE(S_OK == style->put_width(value));
+	REQUIRE(S_OK == line.html->get_offsetWidth(&pixels) && pixels == 126);
+	REQUIRE(S_OK == style->get_width(&result) && result.vt == VT_BSTR && !lstrcmpW(result.bstrVal, width));
+	VariantClear(&result);
+	REQUIRE(S_OK == style->put_display(CStackBSTR(L"block")));
+	REQUIRE(E_ACCESSDENIED == style->put_cssText(blocked));
+	value.bstrVal = blocked;
+	REQUIRE(E_ACCESSDENIED == line.html->setAttribute(CStackBSTR(L"style"), value, 0));
+	REQUIRE(S_OK == retained->get_cssText(&read) && wcsstr(read, L"!important") && wcsstr(read, L"126px"));
+	REQUIRE(S_OK == style->removeAttribute(CStackBSTR(L"width"), 0, &removed) && removed);
+	REQUIRE(S_OK == style->removeAttribute(CStackBSTR(L"width"), 0, &removed) && !removed);
+	WCHAR member[] = L"cssText";
+	LPOLESTR names[] = {member};
+	DISPID id;
+	DISPPARAMS empty = {0};
+	REQUIRE(S_OK == style->GetIDsOfNames(IID_NULL, names, 1, LOCALE_USER_DEFAULT, &id));
+	REQUIRE(S_OK == style->Invoke(id, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYGET, &empty, &result, NULL, NULL));
+	REQUIRE(result.vt == VT_BSTR && wcsstr(result.bstrVal, L"!important") && !wcsstr(result.bstrVal, L"width"));
+	VariantClear(&result);
+	REQUIRE(S_OK == style->put_cssText(NULL));
+	read.Clear();
+	REQUIRE(S_OK == retained->get_cssText(&read) && !read.Length());
+	wprintf(L"PASS DOM retained IHTMLStyle, Automation, inline CSS policy and layout\n");
+}
+
+static void VerifyStructure (View& view, bool mixed)
+{
+	Element destination(view.dom, L"other");
+	Element line(view.dom, L"line");
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLDOMNode> parent;
+	TStackRef<IHTMLDOMNode> child;
+	TStackRef<IHTMLDOMNode> result;
+	TStackRef<IHTMLDOMNode> old;
+	TStackRef<IHTMLDOMNode> current;
+	TStackRef<IHTMLElement> created;
+	TStackRef<IHTMLStyle> style;
+	TStackRef<IHTMLDOMNode> label;
+	TStackRef<IHTMLDOMNode> input;
+	Element form(view.dom, L"form");
+	TStackRef<IHTMLDOMNode> fields;
+	REQUIRE(S_OK == view.dom.QueryInterface(&document));
+	REQUIRE(S_OK == destination.html.QueryInterface(&parent));
+	REQUIRE(S_OK == line.html.QueryInterface(&child));
+	REQUIRE(S_OK == line.html->get_style(&style));
+	REQUIRE(S_OK == parent->appendChild(child, &result) && result == static_cast<IHTMLDOMNode*>(child));
+	result.Release();
+	REQUIRE(E_INVALIDARG == child->appendChild(parent, &result) && !result);
+	REQUIRE(S_OK == child->get_parentNode(&current) && current == static_cast<IHTMLDOMNode*>(parent));
+	REQUIRE(S_OK == document->createElement(CStackBSTR(L"span"), &created));
+	REQUIRE(S_OK == created.QueryInterface(&old));
+	REQUIRE(S_OK == view.dom->createTextNode(CStackBSTR(L"new"), &label));
+	REQUIRE(S_OK == old->appendChild(label, &result));
+	result.Release();
+	VARIANT before = {VT_DISPATCH};
+	before.pdispVal = child;
+	REQUIRE(S_OK == parent->insertBefore(old, before, &result) && result == static_cast<IHTMLDOMNode*>(old));
+	result.Release();
+	REQUIRE(S_OK == parent->replaceChild(child, old, &result) && result == static_cast<IHTMLDOMNode*>(old));
+	result.Release();
+	REQUIRE(S_OK == parent->removeChild(child, &result) && result == static_cast<IHTMLDOMNode*>(child));
+	result.Release();
+	current.Release();
+	REQUIRE(S_OK == child->get_parentNode(&current) && !current);
+	REQUIRE(S_OK == parent->appendChild(child, &result));
+	result.Release();
+	REQUIRE(S_OK == style->put_visibility(CStackBSTR(L"visible")));
+	Element found(view.dom, L"line");
+	REQUIRE(found.html == static_cast<IHTMLElement*>(line.html));
+	if(mixed)
+	{
+		Command(view, L"verify");
+		view.CheckValue(L"same");
+	}
+	REQUIRE(S_OK == form.html.QueryInterface(&fields));
+	REQUIRE(S_OK == view.text.QueryInterface(&input));
+	REQUIRE(S_OK == view.text->put_value(CStackBSTR(L"held")));
+	REQUIRE(S_OK == fields->removeChild(input, &result));
+	result.Release();
+	REQUIRE(S_OK == fields->appendChild(input, &result));
+	view.CheckValue(L"held");
+	wprintf(L"PASS DOM moves, cycle rejection, replace, removal, surviving identity, retained form value\n");
+}
+
+static void VerifyFragment (View& view)
+{
+	TStackRef<IHTMLDocument2> fragment;
+	TStackRef<IHTMLDOMNode> nodes;
+	TStackRef<IUnknown> identity;
+	TStackRef<IUnknown> other;
+	TStackRef<IHTMLDOMNode> first;
+	TStackRef<IHTMLDOMNode> second;
+	TStackRef<IHTMLDOMNode> result;
+	TStackRef<IHTMLDOMNode> parent;
+	TStackRef<IHTMLDOMNode> blocked;
+	TStackRef<IHTMLElement> unsafe;
+	Element line(view.dom, L"line");
+	LONG type;
+	VARIANT_BOOL has;
+	REQUIRE(S_OK == line.html.QueryInterface(&parent));
+	REQUIRE(S_OK == view.dom->createDocumentFragment(&fragment));
+	REQUIRE(S_OK == fragment.QueryInterface(&nodes));
+	REQUIRE(S_OK == nodes->get_nodeType(&type) && type == 11);
+	REQUIRE(S_OK == fragment.QueryInterface(&identity));
+	REQUIRE(S_OK == nodes.QueryInterface(&other) && other == static_cast<IUnknown*>(identity));
+	REQUIRE(S_OK == view.dom->createTextNode(CStackBSTR(L"one"), &first));
+	REQUIRE(S_OK == view.dom->createTextNode(CStackBSTR(L"two"), &second));
+	REQUIRE(S_OK == nodes->appendChild(first, &result));
+	result.Release();
+	REQUIRE(S_OK == nodes->appendChild(second, &result));
+	result.Release();
+	REQUIRE(S_OK == fragment->createElement(CStackBSTR(L"span"), &unsafe));
+	VARIANT code = {VT_BSTR};
+	CStackBSTR text(L"blocked()");
+	code.bstrVal = text;
+	REQUIRE(S_OK == unsafe->setAttribute(CStackBSTR(L"onclick"), code, 0));
+	REQUIRE(S_OK == unsafe.QueryInterface(&blocked));
+	REQUIRE(S_OK == nodes->appendChild(blocked, &result));
+	result.Release();
+	REQUIRE(E_ACCESSDENIED == parent->appendChild(nodes, &result) && !result);
+	REQUIRE(S_OK == first->get_parentNode(&result) && result == static_cast<IHTMLDOMNode*>(nodes));
+	result.Release();
+	REQUIRE(S_OK == nodes->removeChild(blocked, &result));
+	result.Release();
+	REQUIRE(S_OK == parent->appendChild(nodes, &result) && result == static_cast<IHTMLDOMNode*>(nodes));
+	result.Release();
+	REQUIRE(S_OK == nodes->hasChildNodes(&has) && !has);
+	REQUIRE(S_OK == first->get_nextSibling(&result) && result == static_cast<IHTMLDOMNode*>(second));
+	result.Release();
+	REQUIRE(S_OK == parent->appendChild(nodes, &result));
+	result.Release();
+	REQUIRE(S_OK == nodes->appendChild(first, &result));
+	result.Release();
+	REQUIRE(S_OK == parent->appendChild(nodes, &result));
+	wprintf(L"PASS DOM reusable fragment, common identity, atomic mixed rejection and ordered splice\n");
+}
+
+static void VerifyMarkup (View& view)
+{
+	Element host(view.dom, L"markup");
+	Element table(view.dom, L"rows");
+	CStackBSTR read;
+	CStackBSTR after;
+	REQUIRE(S_OK == table.html->put_innerHTML(CStackBSTR(L"<tr><td>cell</td></tr>")));
+	REQUIRE(S_OK == table.html->get_innerHTML(&read) && wcsstr(read, L"<td>cell</td>"));
+	REQUIRE(S_OK == host.html->put_innerHTML(CStackBSTR(L"<span id='slot'>C</span>")));
+	Element slot(view.dom, L"slot");
+	REQUIRE(S_OK == slot.html->insertAdjacentHTML(CStackBSTR(L"beforebegin"), CStackBSTR(L"A")));
+	REQUIRE(S_OK == slot.html->insertAdjacentHTML(CStackBSTR(L"afterbegin"), CStackBSTR(L"B")));
+	REQUIRE(S_OK == slot.html->insertAdjacentHTML(CStackBSTR(L"beforeend"), CStackBSTR(L"D")));
+	REQUIRE(S_OK == slot.html->insertAdjacentHTML(CStackBSTR(L"afterend"), CStackBSTR(L"E")));
+	read.Clear();
+	REQUIRE(S_OK == host.html->get_innerText(&read) && !lstrcmpW(read, L"ABCDE"));
+	read.Clear();
+	REQUIRE(S_OK == host.html->get_innerHTML(&read));
+	static const PCWSTR invalid[] =
+	{
+		L"<b>half</b><script>bad()</script>", L"<img src='blocked.png'>", L"<iframe></iframe>",
+		L"<b onclick='bad()'>bad</b>", L"<input type=password>", L"<div style='background:url(bad)'></div>"
+	};
+	for(UINT i = 0; i < ARRAYSIZE(invalid); ++i)
+	{
+		REQUIRE(E_ACCESSDENIED == slot.html->put_outerHTML(CStackBSTR(invalid[i])));
+		REQUIRE(E_ACCESSDENIED == host.html->put_innerHTML(CStackBSTR(invalid[i])));
+	}
+	REQUIRE(S_OK == host.html->get_innerHTML(&after) && !lstrcmpW(read, after));
+	REQUIRE(E_INVALIDARG == slot.html->insertAdjacentHTML(CStackBSTR(L"replace"), NULL));
+	REQUIRE(S_OK == slot.html->put_outerHTML(CStackBSTR(L"<b id='slot'>X</b><i>Y</i>")));
+	Element replacement(view.dom, L"slot");
+	REQUIRE(replacement.html != static_cast<IHTMLElement*>(slot.html));
+	read.Clear();
+	REQUIRE(S_OK == slot.html->get_innerText(&read) && !lstrcmpW(read, L"BCD"));
+	read.Clear();
+	REQUIRE(S_OK == host.html->get_innerText(&read) && !lstrcmpW(read, L"AXYE"));
+	REQUIRE(S_OK == host.html->put_innerHTML(NULL));
+	read.Clear();
+	REQUIRE(S_OK == host.html->get_innerHTML(&read) && !read.Length());
+	wprintf(L"PASS DOM table context, inner, outer, adjacent HTML and atomic inert policy\n");
+}
+
+// No script block and no permission request. Both event adapters use the
+// same DOM dispatcher. Only the native adapter exists in this process.
+static void ProgrammaticDialog (IClassFactory* factory)
+{
+	View view(factory);
+	view.Load(SLP(FORM "<dialog id='prompt'><button type='button'>OK</button></dialog>"));
+	Element prompt(view.dom, L"prompt");
+	Element button(view.dom, L"reset");
+	TStackRef<ITritonHtmlDialogElement> dialog;
+	TStackRef<IUnknown> first;
+	TStackRef<IUnknown> second;
+	TStackRef<CSink> before;
+	TStackRef<CSink> filtered;
+	TStackRef<CSink> cancel;
+	TStackRef<CSink> toggle;
+	TStackRef<CSink> closed;
+	TStackRef<CSink> entered;
+	TStackRef<CSink> restored;
+	VARIANT_BOOL state;
+	CStackBSTR read;
+	CStackBSTR original(L"original");
+	CStackBSTR chosen(L"chosen");
+	CStackBSTR empty(L"");
+	REQUIRE(E_NOINTERFACE == button.html.QueryInterface(&dialog) && !dialog);
+	REQUIRE(S_OK == prompt.html->QueryInterface(IID_ITritonHtmlDialogElement, reinterpret_cast<void**>(&dialog)));
+	REQUIRE(S_OK == prompt.html.QueryInterface(&first));
+	REQUIRE(S_OK == dialog.QueryInterface(&second) && first == static_cast<IUnknown*>(second));
+	before.Attach(__new CSink(TritonPreventDefault));
+	filtered.Attach(__new CSink);
+	cancel.Attach(__new CSink(TritonPreventDefault));
+	toggle.Attach(__new CSink);
+	closed.Attach(__new CSink);
+	entered.Attach(__new CSink);
+	restored.Attach(__new CSink);
+	prompt.Add(TritonEventFocusIn, entered, TritonIncludeSynthetic);
+	button.Add(TritonEventFocus, restored, TritonIncludeSynthetic);
+	prompt.Add(TritonEventBeforeToggle, filtered);
+	prompt.Add(TritonEventBeforeToggle, before, TritonIncludeSynthetic);
+	prompt.Add(TritonEventCancel, cancel, TritonIncludeSynthetic);
+	prompt.Add(TritonEventToggle, toggle);
+	prompt.Add(TritonEventClose, closed);
+	REQUIRE(S_OK == dialog->put_returnValue(original));
+	REQUIRE(S_FALSE == dialog->ShowModal());
+	REQUIRE(before->count == 1 && !filtered->count && before->origin == TritonOriginSynthetic);
+	REQUIRE((before->state & TritonCancelable) && !(before->state & TritonTrusted));
+	REQUIRE(S_OK == dialog->get_open(&state) && !state);
+	before->actions = 0;
+	button.Focus();
+	UINT priorFocus = restored->count;
+	REQUIRE(S_OK == dialog->ShowModal());
+	REQUIRE(entered->count);
+	REQUIRE(S_OK == dialog->get_open(&state) && state);
+	REQUIRE(S_OK == dialog->get_modal(&state) && state);
+	REQUIRE(S_FALSE == dialog->ShowModal() && E_UNEXPECTED == dialog->Show());
+	REQUIRE(!toggle->count);
+	Pump();
+	REQUIRE(toggle->count == 1 && toggle->origin == TritonOriginNative);
+	REQUIRE(S_FALSE == dialog->RequestClose(chosen));
+	REQUIRE(cancel->count == 1 && cancel->origin == TritonOriginSynthetic && !closed->count);
+	REQUIRE(S_OK == dialog->get_returnValue(&read) && !lstrcmpW(read, original));
+	REQUIRE(S_OK == dialog->Close(NULL));
+	REQUIRE(!closed->count && cancel->count == 1);
+	REQUIRE(restored->count == priorFocus + 1);
+	Pump();
+	REQUIRE(closed->count == 1 && closed->origin == TritonOriginNative && !filtered->count);
+	read.Clear();
+	REQUIRE(S_OK == dialog->get_returnValue(&read) && !lstrcmpW(read, original));
+	REQUIRE(S_OK == dialog->Show());
+	REQUIRE(S_OK == dialog->get_modal(&state) && !state);
+	cancel->actions = 0;
+	REQUIRE(S_OK == dialog->RequestClose(chosen));
+	read.Clear();
+	REQUIRE(S_OK == dialog->get_returnValue(&read) && !lstrcmpW(read, chosen));
+	Pump();
+	REQUIRE(closed->count == 2);
+	UINT calls = before->count;
+	REQUIRE(S_OK == dialog->put_open(VARIANT_TRUE));
+	REQUIRE(S_OK == dialog->put_open(VARIANT_FALSE));
+	Pump();
+	REQUIRE(before->count == calls && closed->count == 2);
+	REQUIRE(S_OK == dialog->Show());
+	REQUIRE(empty && S_OK == dialog->Close(empty));
+	read.Clear();
+	REQUIRE(S_OK == dialog->get_returnValue(&read) && !read.Length());
+	Pump();
+	view.CheckDenied(0);
+	Change change = {&view, &button, filtered, closed};
+	before->context = &change;
+	before->during = Reload;
+	REQUIRE(E_ABORT == dialog->ShowModal());
+	REQUIRE(FAILED(dialog->Show()));
+	view.CheckDenied(0);
+	wprintf(L"PASS DOM dialog without script, modal focus restoration, modeless, synthetic opt-in, cancellation, queued events, results, reload\n");
+}
+
+static void VerifyNativeBoundaries (IClassFactory* factory)
+{
+	View owner(factory);
+	View foreign(factory);
+	owner.Load(SLP(FORM "<div id='output'>authored</div>"));
+	foreign.Load(SLP(FORM));
+	Element output(owner.dom, L"output");
+	TStackRef<IHTMLDOMNode> parent;
+	TStackRef<IHTMLDOMNode> child;
+	TStackRef<IHTMLDOMNode> outsider;
+	TStackRef<IHTMLDOMNode> result;
+	TStackRef<IHTMLDOMTextNode> text;
+	TStackRef<IHTMLStyle> style;
+	TStackRef<IPersistStreamInit> persist;
+	TStackRef<IHTMLDocument2> edit;
+	CStackBSTR original;
+	CStackBSTR after;
+	CStackBSTR value(L"changed");
+	REQUIRE(S_OK == owner.dom.QueryInterface(&persist));
+	REQUIRE(S_OK == owner.dom.QueryInterface(&edit));
+	REQUIRE(S_OK == owner.Source(&original));
+	REQUIRE(S_OK == output.html.QueryInterface(&parent));
+	REQUIRE(S_OK == output.html->get_style(&style));
+	REQUIRE(S_OK == foreign.dom->createTextNode(value, &outsider));
+	REQUIRE(E_INVALIDARG == parent->appendChild(outsider, &result) && !result);
+	REQUIRE(S_OK == parent->get_firstChild(&child) && child);
+	REQUIRE(S_OK == child.QueryInterface(&text));
+
+	// The text fits before escaping. Serialized live markup exceeds 8 MiB.
+	const UINT count = 2 * 1024 * 1024;
+	CStackBSTR large;
+	large.Attach(SysAllocStringLen(NULL, count));
+	REQUIRE(large);
+	for(UINT i = 0; i < count; ++i)
+	{
+		static_cast<BSTR>(large)[i] = L'<';
+	}
+	REQUIRE(HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE) == text->put_data(large));
+	REQUIRE(S_OK == text->get_data(&after) && !lstrcmpW(after, L"authored"));
+	after.Clear();
+	REQUIRE(S_OK == text->put_data(value));
+	REQUIRE(S_OK == owner.Source(&after) && !lstrcmpW(original, after));
+	REQUIRE(S_FALSE == persist->IsDirty());
+	REQUIRE(S_OK == edit->put_designMode(CStackBSTR(L"On")));
+	REQUIRE(FAILED(style->put_display(CStackBSTR(L"none"))));
+	REQUIRE(FAILED(text->put_data(NULL)));
+	Element restored(owner.dom, L"output");
+	after.Clear();
+	REQUIRE(S_OK == restored.html->get_innerText(&after) && !lstrcmpW(after, L"authored"));
+	REQUIRE(S_OK == restored.html->put_className(value));
+	REQUIRE(S_OK == persist->IsDirty());
+	VARIANT_BOOL done;
+	REQUIRE(S_OK == edit->execCommand(CStackBSTR(L"Undo"), VARIANT_FALSE, VARIANT(), &done) && done);
+	after.Clear();
+	Element undone(owner.dom, L"output");
+	REQUIRE(S_OK == undone.html->get_className(&after) && !after.Length());
+	owner.CheckDenied(0);
+	foreign.CheckDenied(0);
+	wprintf(L"PASS DOM foreign owner, projection rollback, stale references, authored restoration and Design Undo\n");
+}
+
+static void NativeDom (IClassFactory* factory, bool mixed)
+{
+	static const char markup[] = FORM
+		"<div id='markup'></div><table><tbody id='rows'></tbody></table>"
+		"<style id='css'>.wide{width:123px}</style><div id='line'><b>A</b>old<i>B</i></div>"
+		"<dialog id='shared'></dialog><script>var line=document.getElementById('line');"
+		"function tritonCommand(x){"
+		"if(x==='result'){var dialog=document.getElementById('shared');"
+		"document.getElementById('text').value=dialog.returnValue;dialog.returnValue='script';return;}"
+		"document.getElementById('text').value="
+		"line===document.getElementById('line')?'same':'different';}</script>";
+	View view(factory);
+	view.Load(SLP(markup), mixed);
+	if(!mixed)
+	{
+		view.CheckDenied(1);
+	}
+	TStackRef<ITritonAuthoredMarkup> authored;
+	TStackRef<IPersistStreamInit> persist;
+	CStackBSTR root;
+	CStackBSTR source;
+	CStackBSTR after;
+	CStackBSTR saved;
+	REQUIRE(S_OK == view.dom.QueryInterface(&authored));
+	REQUIRE(S_OK == view.dom.QueryInterface(&persist));
+	REQUIRE(S_OK == authored->CopyAuthoredMarkup(&root, &source));
+	VerifyTextNode(view);
+	VerifyAttributes(view);
+	VerifyStyle(view);
+	VerifyStructure(view, mixed);
+	VerifyFragment(view);
+	VerifyMarkup(view);
+	if(mixed)
+	{
+		Element shared(view.dom, L"shared");
+		Element line(view.dom, L"line");
+		TStackRef<ITritonHtmlDialogElement> dialog;
+		CStackBSTR result;
+		REQUIRE(S_OK == shared.html.QueryInterface(&dialog));
+		REQUIRE(S_OK == dialog->put_returnValue(CStackBSTR(L"host")));
+		Command(view, L"result");
+		view.CheckValue(L"host");
+		REQUIRE(S_OK == dialog->get_returnValue(&result) && !lstrcmpW(result, L"script"));
+		REQUIRE(S_OK == view.session->RevokeScript());
+		REQUIRE(S_OK == dialog->ShowModal());
+		REQUIRE(S_OK == dialog->Close(NULL));
+		REQUIRE(S_OK == line.html->put_className(CStackBSTR(L"wide")));
+		REQUIRE(S_OK == line.html->put_innerHTML(CStackBSTR(L"<b>still live</b>")));
+		wprintf(L"PASS DOM shared script and native dialog result, presentation and edits after script retirement\n");
+	}
+	REQUIRE(S_OK == authored->CopyAuthoredMarkup(&after, &saved));
+	REQUIRE(!lstrcmpW(root, after) && !lstrcmpW(source, saved));
+	REQUIRE(S_FALSE == persist->IsDirty());
+	if(!mixed)
+	{
+		view.CheckDenied(1);
+		VerifyNativeBoundaries(factory);
+	}
+	wprintf(L"PASS DOM authored root, source and clean state\n");
+}

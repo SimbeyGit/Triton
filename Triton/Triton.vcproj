@@ -709,6 +709,10 @@
 				>
 			</File>
 			<File
+				RelativePath=".\TritonStyle.inl"
+				>
+			</File>
+			<File
 				RelativePath=".\TritonSelection.cpp"
 				>
 			</File>

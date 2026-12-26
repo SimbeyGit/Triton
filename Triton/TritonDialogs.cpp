@@ -158,6 +158,28 @@ HRESULT CTritonDocument::ReadDialogResult (ULONG identity, BSTR* result) const
 	return *result ? S_OK : E_OUTOFMEMORY;
 }
 
+HRESULT CTritonDocument::WriteDialogResult (ULONG identity, CStackBSTR& result)
+{
+	HRESULT hr = S_OK;
+	sysint element = FindDomIdentity(identity);
+	CheckIf(element < 0 || !IsTritonDialog(m_srTextContent->GetElement(element).node), E_INVALIDARG);
+	sysint i = 0;
+	while(i < m_dialogStates.Length() && m_dialogStates[i].identity != identity)
+	{
+		++i;
+	}
+	if(i == m_dialogStates.Length())
+	{
+		DialogState state = {identity, 0, NULL, 0, 0};
+		Check(m_dialogStates.Append(state));
+	}
+	SysFreeString(m_dialogStates[i].result);
+	m_dialogStates[i].result = result.Detach();
+
+Cleanup:
+	return hr;
+}
+
 sysint CTritonDocument::FocusDialog (sysint element, TritonEventOrigin origin)
 {
 	sysint candidate = element;

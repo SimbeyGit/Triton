@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Live clock</title>
+<style>
+body { margin: 0; background: #102635; color: #f4faf7; font: 17px "Segoe UI", sans-serif; text-align: center; }
+main { max-width: 660px; margin: auto; }
+svg { display: block; width: 100%; height: 116px; }
+h1, h2 { margin: 14px 0 0; font-size: 14px; letter-spacing: 3px; color: #89dfce; }
+output { display: block; font: bold 74px Consolas, monospace; }
+#date { margin: 0 10px 24px; color: #c5dce4; }
+button {
+    background: #95ead6; border: 1px solid #95ead6; border-radius: 22px; color: #102635;
+    font: bold 16px "Segoe UI"; padding: 9px 26px; cursor: pointer;
+}
+button:hover { background: #c5faed; }
+dialog {
+    box-sizing: border-box; width: 355px; max-width: 94%; padding: 24px 12px;
+    background: #f4faf7; color: #102635; border: 0; border-radius: 16px; text-align: center;
+}
+dialog::backdrop { background: rgba(2, 15, 25, 0.7); }
+h2 { color: #136960; margin: 0; }
+#utc { font-size: 54px; margin: 4px 0 0; }
+dialog p { margin: 0 0 22px; font-size: 16px; }
+</style>
+</head>
+<body>
+<main>
+    <svg viewBox="0 0 520 116" preserveAspectRatio="xMidYMid slice" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+        <rect width="520" height="116" fill="#214159"/>
+        <path fill="#40788a" d="M0 45L48 57L115 18L207 65L251 42L312 64L397 27L475 53L520 31V116H0Z"/>
+        <circle cx="260" cy="61" r="38" fill="#ffcb85"/>
+        <path fill="#246073" d="M0 39L54 64L120 43L173 64L209 57L251 76L342 48L392 69L464 43L520 64V116H0Z"/>
+        <path fill="#45949d" d="M0 72H520V116H0Z"/>
+        <path fill="#ffe0a4" d="M219 72H301L285 76H234Z M231 80H282L270 84H247Z M249 88H274L263 91H253Z"/>
+        <path stroke="#89dfce" stroke-width="2" d="M182 79H212M302 83H350M204 89H233M288 92H315"/>
+        <path fill="#102635" d="M0 49L40 63L85 66L135 86L186 96L222 104H282L372 84L421 81L460 60L520 48V116H0Z"/>
+    </svg>
+    <h1>LOCAL TIME</h1>
+    <output id="local">--:--:--</output>
+    <div id="date"></div>
+    <button type="button" id="open">View UTC</button>
+</main>
+<dialog id="world" aria-labelledby="heading">
+    <h2 id="heading">UTC</h2>
+    <output id="utc">--:--:--</output>
+    <p>Coordinated Universal Time</p>
+    <button type="button" id="close">Close</button>
+</dialog>
+</body>
+</html>

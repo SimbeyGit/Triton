@@ -120,7 +120,15 @@ static HRESULT CheckInertBranch (CTritonDomArena* arena, const GumboNode* node, 
 {
 	HRESULT hr = S_OK;
 	CheckIf(depth > 256 || !arena->Permitted(), E_ACCESSDENIED);
-	if(IsElement(node))
+	if(GUMBO_NODE_DOCUMENT == node->type)
+	{
+		const GumboVector& children = node->v.document.children;
+		for(UINT i = 0; i < children.length; ++i)
+		{
+			Check(CheckInertBranch(arena, DomChildAt(&children, i), document, depth));
+		}
+	}
+	else if(IsElement(node))
 	{
 		const GumboElement& e = node->v.element;
 		CheckIf(e.tag_namespace != GUMBO_NAMESPACE_HTML, E_ACCESSDENIED);
@@ -153,14 +161,23 @@ Cleanup:
 	return hr;
 }
 
-HRESULT ParseTritonInert (CTritonDomArena* arena, const GumboNode* context, BSTR text, IHTMLDOMNode** result)
+static HRESULT ParseInertFragment (CTritonDomArena* arena, const GumboNode* context, BSTR text, IHTMLDOMNode** result, bool native)
 {
 	HRESULT hr;
 	TStackRef<CTritonDomArena> storage;
 	TArray<GumboNode*> children;
 	GumboVector list = {0};
 	*result = NULL;
-	CheckIf(!arena->owner || !arena->owner->guard, E_ACCESSDENIED);
+	CheckIf(!arena->owner, OLE_E_NOCONNECTION);
+	if(native)
+	{
+		CTritonDocument* document = context ? AttachedDocument(arena, context) : NULL;
+		CheckIf(!document || !document->CanWriteNativeDom(), E_ACCESSDENIED);
+	}
+	else
+	{
+		CheckIf(!arena->owner->guard, E_ACCESSDENIED);
+	}
 	if(context)
 	{
 		CheckIf(!IsElement(context) || context->v.element.tag_namespace != GUMBO_NAMESPACE_HTML ||
@@ -171,7 +188,7 @@ HRESULT ParseTritonInert (CTritonDomArena* arena, const GumboNode* context, BSTR
 	CheckAlloc(root);
 	root->type = GUMBO_NODE_DOCUMENT;
 	storage->SetRoot(root);
-	Check(ParseTritonDomChildren(storage, text, true, context, children));
+	Check(ParseTritonDomChildren(storage, text, true, context, children, native));
 	if(children.Length())
 	{
 		list.capacity = children.Length();
@@ -185,6 +202,39 @@ HRESULT ParseTritonInert (CTritonDomArena* arena, const GumboNode* context, BSTR
 		BindDomChildren(root, list);
 	}
 	Check(CreateBoundNode(storage, root, result));
+
+Cleanup:
+	return hr;
+}
+
+HRESULT ParseTritonInert (CTritonDomArena* arena, const GumboNode* context, BSTR text, IHTMLDOMNode** result)
+{
+	return ParseInertFragment(arena, context, text, result, false);
+}
+
+static HRESULT InsertNativeMarkup (CTritonDomArena* arena, GumboNode* parent, GumboNode* before,
+	bool inner, bool replace, BSTR text)
+{
+	HRESULT hr;
+	TritonLiveBatch batch = {0};
+	TStackRef<IHTMLDOMNode> fragment;
+	TStackRef<IHTMLDOMNode> container;
+	TStackRef<IHTMLDOMNode> reference;
+	TStackRef<ITritonDomBinding> added;
+	TStackRef<ITritonDomBinding> target;
+	TStackRef<ITritonDomBinding> anchor;
+	Check(ParseInertFragment(arena, parent, text, &fragment, true));
+	Check(fragment.QueryInterface(&added));
+	Check(CreateBoundNode(arena, parent, &container));
+	Check(container.QueryInterface(&target));
+	if(before)
+	{
+		Check(CreateBoundNode(arena, before, &reference));
+		Check(reference.QueryInterface(&anchor));
+	}
+	CTritonDomBinding* position = anchor ? anchor->GetBinding() : NULL;
+	hr = EditTritonNode(batch, target->GetBinding(), added->GetBinding(), replace ? position : NULL,
+		position, inner, NULL, true);
 
 Cleanup:
 	return hr;

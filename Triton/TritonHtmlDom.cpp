@@ -644,7 +644,7 @@ Cleanup:
 static CTritonDocument* AttachedDocument (CTritonDomArena* arena, const GumboNode* node);
 static HRESULT CreateBoundNode (CTritonDomArena* arena, GumboNode* node, IHTMLDOMNode** result);
 static HRESULT ReadDomAttribute (const GumboNode* node, BSTR name, LONG flags, VARIANT* value, const CTritonDocument* live);
-static HRESULT WriteDomAttribute (CTritonDomArena* arena, GumboNode* node, BSTR name, BSTR value, LONG flags, VARIANT_BOOL* removed, TritonLiveBatch* batch = NULL);
+static HRESULT WriteDomAttribute (CTritonDomArena* arena, GumboNode* node, BSTR name, BSTR value, LONG flags, VARIANT_BOOL* removed, TritonLiveBatch* batch = NULL, bool inlineEdit = false);
 static HRESULT ReplaceDomMarkup (CTritonDomArena* arena, GumboNode* node, PCWSTR placement, BSTR value, bool html);
 
 class CTritonHtmlElement : public CBaseUnknown, public CTritonHtmlElementBase, public CTritonHtmlElement2Base, public CTritonDomBinding,
@@ -653,13 +653,55 @@ class CTritonHtmlElement : public CBaseUnknown, public CTritonHtmlElementBase, p
 	public CTritonIFrameElement3Base,
 	public CTritonHTMLFormElementBase, public CTritonHTMLInputElementBase, public CTritonHTMLTextAreaElementBase,
 	public CTritonHTMLSelectElementBase, public CTritonHTMLButtonElementBase, public CTritonHTMLOptionElementBase,
-	public ITritonElementEvents
+	public ITritonElementEvents, public ITritonHtmlDialogElement
 {
 private:
 	friend class CTritonFormCollection;
 	friend class CTritonDomMoves;
+	friend class CTritonStyle;
+	IHTMLStyle* m_inlineStyle;
 	TStackRef<CTritonTextContent> m_srContent;
 	sysint m_iElement;
+
+	HRESULT DialogTarget (CTritonDocument** document, bool write)
+	{
+		HRESULT hr = S_OK;
+		CheckIf(!m_arena->owner || m_arena->owner->thread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
+		*document = AttachedDocument(m_arena, m_node);
+		CheckIf(!*document || (*document)->GetTextContent() != static_cast<CTritonTextContent*>(m_srContent) ||
+			(*document)->FindDomIdentity(Entry().editId) != m_iElement, OLE_E_NOCONNECTION);
+		CheckIf(!(*document)->IsNativeDomActive(), OLE_E_NOT_INPLACEACTIVE);
+		CheckIf(write && !(*document)->CanWriteNativeDom(), E_ACCESSDENIED);
+
+	Cleanup:
+		return hr;
+	}
+
+	HRESULT DialogCommand (CTritonDocument::DialogOperation operation, BSTR result = NULL)
+	{
+		HRESULT hr;
+		TStackRef<CTritonHtmlElement> self(this);
+		CTritonDocument* document;
+		Check(DialogTarget(&document, true));
+		CheckIf(SysStringByteLen(result) > TRITON_MAX_INPUT_BYTES, HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
+		hr = document->OperateDialog(Entry().editId, operation, result, 0, TritonEventSynthetic);
+
+	Cleanup:
+		return hr;
+	}
+
+	HRESULT DialogMode (VARIANT_BOOL* value, UINT minimum)
+	{
+		HRESULT hr;
+		CTritonDocument* document;
+		CheckIf(!value, E_POINTER);
+		*value = VARIANT_FALSE;
+		Check(DialogTarget(&document, false));
+		*value = Entry().dialogMode >= minimum ? VARIANT_TRUE : VARIANT_FALSE;
+
+	Cleanup:
+		return hr;
+	}
 
 	HRESULT ElementRects (bool layout, TArray<RECT>& rects);
 	sysint OffsetParent ();
@@ -708,7 +750,7 @@ public:
 	IFACEMETHOD(getBoundingClientRect)(IHTMLRect** result);
 
 	CTritonHtmlElement (CTritonTextContent* pContent, sysint iElement) :
-		CTritonDomBinding(pContent->DomArena(), pContent->GetElement(iElement).node), m_srContent(pContent), m_iElement(iElement)
+		CTritonDomBinding(pContent->DomArena(), pContent->GetElement(iElement).node), m_inlineStyle(NULL), m_srContent(pContent), m_iElement(iElement)
 	{
 		if(m_arena->Detached())
 		{
@@ -751,6 +793,10 @@ public:
 		UNK_INTERFACE_PATH(IHTMLElement, CTritonHtmlElementBase)
 		UNK_INTERFACE_PATH(IHTMLElement2, CTritonHtmlElement2Base)
 		UNK_INTERFACE(ITritonElementEvents)
+		if(IsTritonDialog(m_node))
+		{
+			UNK_INTERFACE(ITritonHtmlDialogElement)
+		}
 		UNK_INTERFACE(IHTMLDOMNode)
 		UNK_INTERFACE(IHTMLDOMNode2)
 		UNK_INTERFACE(ITritonDomBinding)
@@ -793,6 +839,69 @@ public:
 		}
 		*ppvObj = NULL;
 	END_UNK_MAP
+
+	IFACEMETHODIMP get_open (VARIANT_BOOL* value)
+	{
+		return DialogMode(value, TritonDialogNonmodal);
+	}
+
+	IFACEMETHODIMP put_open (VARIANT_BOOL value)
+	{
+		return DialogCommand(value ? CTritonDocument::ReflectDialogOpen : CTritonDocument::ReflectDialogClosed);
+	}
+
+	IFACEMETHODIMP get_modal (VARIANT_BOOL* value)
+	{
+		return DialogMode(value, TritonDialogFirstModal);
+	}
+
+	IFACEMETHODIMP get_returnValue (BSTR* value)
+	{
+		HRESULT hr;
+		CTritonDocument* document;
+		CheckIf(!value, E_POINTER);
+		*value = NULL;
+		Check(DialogTarget(&document, false));
+		hr = document->ReadDialogResult(Entry().editId, value);
+
+	Cleanup:
+		return hr;
+	}
+
+	IFACEMETHODIMP put_returnValue (BSTR value)
+	{
+		HRESULT hr;
+		CTritonDocument* document;
+		CStackBSTR copy;
+		Check(DialogTarget(&document, true));
+		CheckIf(SysStringByteLen(value) > TRITON_MAX_INPUT_BYTES, HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
+		copy.Attach(SysAllocStringLen(value, SysStringLen(value)));
+		CheckAlloc(copy);
+		hr = document->WriteDialogResult(Entry().editId, copy);
+
+	Cleanup:
+		return hr;
+	}
+
+	IFACEMETHODIMP Show ()
+	{
+		return DialogCommand(CTritonDocument::ShowDialog);
+	}
+
+	IFACEMETHODIMP ShowModal ()
+	{
+		return DialogCommand(CTritonDocument::ShowModalDialog);
+	}
+
+	IFACEMETHODIMP Close (BSTR result)
+	{
+		return DialogCommand(CTritonDocument::CloseDialog, result);
+	}
+
+	IFACEMETHODIMP RequestClose (BSTR result)
+	{
+		return DialogCommand(CTritonDocument::RequestDialogClose, result);
+	}
 
 	IFACEMETHODIMP getAttribute (BSTR name, LONG flags, VARIANT* value)
 	{
@@ -987,6 +1096,8 @@ public:
 		}
 		return ReplaceDomMarkup(m_arena, m_node, placement, text, false);
 	}
+
+	IFACEMETHOD(get_style)(IHTMLStyle** result);
 
 	IFACEMETHODIMP get_currentStyle (IHTMLCurrentStyle** ppStyle)
 	{
@@ -1703,18 +1814,39 @@ static GumboNode* DomChildAt (const GumboVector* children, size_t index)
 }
 
 static bool NativeTextTarget (CTritonDomArena* arena, const GumboNode* node);
+static bool LiveContainer (const GumboNode* node);
 
-static HRESULT CheckMutation (CTritonDomArena* arena, GumboNode* node, CTritonDocument** document, bool* nativeText = NULL)
+static HRESULT ReplaceLiveCharacters (CTritonDocument* document, CTritonDomArena* arena, GumboNode* node,
+	BSTR value, bool native)
+{
+	HRESULT hr;
+	CTritonDomEditScope storage(arena);
+	CTritonDomMoves moves;
+	PCSTR replacement;
+	PCSTR previous = node->v.text.text;
+	Check(arena->CopyUtf8(value, &replacement));
+	CheckIf(!arena->Permitted(), E_ABORT);
+	node->v.text.text = replacement;
+	hr = native ? document->ProjectNativeEdit(moves) : document->ProjectLiveEdit(moves);
+	if(FAILED(hr))
+	{
+		node->v.text.text = previous;
+	}
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT CheckMutation (CTritonDomArena* arena, GumboNode* node, CTritonDocument** document, bool* live = NULL)
 {
 	HRESULT hr = S_OK;
 	CheckIf(!arena->owner || arena->owner->thread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
 	*document = AttachedDocument(arena, node);
 	if(*document)
 	{
-		if(nativeText && (*document)->CanWriteNativeText())
+		if(live && (*document)->CanWriteNativeDom())
 		{
-			CheckIf(!NativeTextTarget(arena, node), E_ACCESSDENIED);
-			*nativeText = true;
+			*live = true;
 		}
 		else
 		{
@@ -1971,6 +2103,7 @@ HRESULT CTritonDomBinding::ChangeChildren (IHTMLDOMNode* add, IHTMLDOMNode* remo
 	TStackRef<ITritonDomBinding> reference;
 	TStackRef<CTritonDomArena> arena(m_arena);
 	GumboNode* parent = m_node;
+	CheckIf(!arena->owner || arena->owner->thread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
 	if(add)
 	{
 		Check(add->QueryInterface(&added));
@@ -1984,9 +2117,21 @@ HRESULT CTritonDomBinding::ChangeChildren (IHTMLDOMNode* add, IHTMLDOMNode* remo
 		Check(before->QueryInterface(&reference));
 	}
 	CheckIfIgnore(m_arena != static_cast<CTritonDomArena*>(arena) || parent != m_node, E_ABORT);
-	hr = MutateDomChildren(arena, parent, added ? added->GetBinding()->Node() : NULL,
-		removed ? removed->GetBinding()->Node() : NULL, reference ? reference->GetBinding()->Node() : NULL,
-		added ? added->GetBinding()->Arena() : static_cast<CTritonDomArena*>(arena));
+	CTritonDomBinding* child = added ? added->GetBinding() : NULL;
+	CTritonDomBinding* oldChild = removed ? removed->GetBinding() : NULL;
+	CTritonDomBinding* anchor = reference ? reference->GetBinding() : NULL;
+	CheckIf((child && child->Arena()->owner != static_cast<CTritonDomOwner*>(arena->owner)) ||
+		(oldChild && oldChild->Arena() != arena) || (anchor && anchor->Arena() != arena), E_INVALIDARG);
+	CTritonDocument* document = AttachedDocument(arena, parent);
+	if((document && document->CanWriteNativeDom()) || m_identity.kind == 11 ||
+		(child && child->Identity().kind == 11))
+	{
+		TritonLiveBatch batch = {0};
+		hr = EditTritonNode(batch, this, child, oldChild, anchor, false, NULL, true);
+		goto Cleanup;
+	}
+	hr = MutateDomChildren(arena, parent, child ? child->Node() : NULL, oldChild ? oldChild->Node() : NULL,
+		anchor ? anchor->Node() : NULL, child ? child->Arena() : static_cast<CTritonDomArena*>(arena));
 
 Cleanup:
 	return hr;
@@ -2117,7 +2262,7 @@ static HRESULT CloneDomNode (CTritonDomArena* arena, const GumboNode* source, bo
 	}
 	if(GUMBO_NODE_DOCUMENT == source->type)
 	{
-		CheckIf(!arena->Basic(), E_INVALIDARG);
+		CheckIf(!arena->Detached(), E_INVALIDARG);
 		ZeroMemory(&node->v.document, sizeof(node->v.document));
 	}
 	else if(IsElement(source))
@@ -2335,9 +2480,16 @@ Cleanup:
 	return hr;
 }
 
+static HRESULT InsertNativeMarkup (CTritonDomArena* arena, GumboNode* parent, GumboNode* before,
+	bool inner, bool replace, BSTR text);
+
 static HRESULT ReplaceDomMarkup (CTritonDomArena* arena, GumboNode* node, PCWSTR placement, BSTR value, bool html)
 {
 	HRESULT hr;
+	if(!arena->owner || arena->owner->thread != GetCurrentThreadId())
+	{
+		return RPC_E_WRONG_THREAD;
+	}
 	CTritonDomEditScope storage(arena);
 	CTritonDocument::DomEditSnapshot snapshot;
 	TArray<GumboNode*> children;
@@ -2380,8 +2532,15 @@ static HRESULT ReplaceDomMarkup (CTritonDomArena* arena, GumboNode* node, PCWSTR
 	}
 	CheckIf(IsVoidElement(parent->v.element), E_INVALIDARG);
 	// Only put_innerText replaces all children with literal text.
-	bool nativeText = false;
-	Check(CheckMutation(arena, parent, &document, !html && !placement ? &nativeText : NULL));
+	bool nativeLive = false;
+	Check(CheckMutation(arena, parent, &document, html || !placement ? &nativeLive : NULL));
+	if(nativeLive && html)
+	{
+		GumboNode* before = placement ? DomChildAt(DomChildren(parent), index) : NULL;
+		hr = InsertNativeMarkup(arena, parent, before, !placement, placement && remove != 0, value);
+		goto Cleanup;
+	}
+	CheckIf(nativeLive && !NativeTextTarget(arena, parent), E_ACCESSDENIED);
 	Check(ParseTritonDomChildren(arena, value, html, parent, children));
 	CheckIfIgnore(!children.Length() && !remove, S_OK);
 	UINT depth = 0;
@@ -2416,7 +2575,7 @@ static HRESULT ReplaceDomMarkup (CTritonDomArena* arena, GumboNode* node, PCWSTR
 	}
 	UINT first = 0;
 	UINT last = 0;
-	if(document && !nativeText)
+	if(document && !nativeLive)
 	{
 		const CTritonTextContent& content = *document->GetTextContent();
 		content.TextBounds(content.FindDomElement(node), first, last);
@@ -2433,16 +2592,16 @@ static HRESULT ReplaceDomMarkup (CTritonDomArena* arena, GumboNode* node, PCWSTR
 		child->index_within_parent = 0;
 	}
 	BindDomChildren(parent, replacement);
-	if(document && !nativeText)
+	if(document && !nativeLive)
 	{
 		hr = document->ProjectDomEdit(first, last, snapshot);
 	}
 	else
 	{
 		hr = snapshot.moves.Split(arena);
-		if(SUCCEEDED(hr) && nativeText)
+		if(SUCCEEDED(hr) && nativeLive)
 		{
-			hr = document->ProjectNativeText(snapshot.moves);
+			hr = document->ProjectNativeEdit(snapshot.moves);
 		}
 		else if(SUCCEEDED(hr))
 		{
@@ -2526,7 +2685,7 @@ IFACEMETHODIMP CTritonDomBinding::get_nodeName (BSTR* name)
 	TStackRef<IHTMLElement> element;
 	CheckIf(!name, E_POINTER);
 	*name = NULL;
-	if(m_arena->Basic() || lightweight)
+	if(m_arena->Basic() || lightweight || m_identity.kind == 11)
 	{
 		hr = ReadTritonNodeName(m_node, name);
 		goto Cleanup;
@@ -2566,6 +2725,10 @@ Cleanup:
 IFACEMETHODIMP CTritonDomBinding::put_nodeValue (VARIANT value)
 {
 	HRESULT hr;
+	if(!m_arena->owner || m_arena->owner->thread != GetCurrentThreadId())
+	{
+		return RPC_E_WRONG_THREAD;
+	}
 	CTritonDomEditScope storage(m_arena);
 	CTritonDocument::DomEditSnapshot snapshot;
 	CTritonDocument* document = NULL;
@@ -2573,10 +2736,21 @@ IFACEMETHODIMP CTritonDomBinding::put_nodeValue (VARIANT value)
 	PCSTR text;
 	CheckIfIgnore(DomChildren(m_node), S_OK);
 	CheckIf(m_arena->Basic() && !m_arena->owner->guard, E_ACCESSDENIED);
-	Check(CheckMutation(m_arena, m_node, &document));
+	bool native = false;
+	Check(CheckMutation(m_arena, m_node, &document, &native));
+	if(native)
+	{
+		CheckIf((m_node->type != GUMBO_NODE_TEXT && m_node->type != GUMBO_NODE_WHITESPACE) ||
+			!LiveContainer(m_node->parent), E_ACCESSDENIED);
+	}
 	if(VT_NULL != value.vt && VT_EMPTY != value.vt)
 	{
 		Check(VariantChangeType(&converted, &value, VARIANT_NOVALUEPROP, VT_BSTR));
+	}
+	if(native)
+	{
+		hr = ReplaceLiveCharacters(document, m_arena, m_node, converted.bstrVal, true);
+		goto Cleanup;
 	}
 	Check(snapshot.Capture(document));
 	Check(m_arena->CopyUtf8(converted.bstrVal, &text));
@@ -2606,7 +2780,7 @@ Cleanup:
 
 IFACEMETHODIMP CTritonDomBinding::get_parentNode (IHTMLDOMNode** result)
 {
-	return CreateBoundNode(m_arena, m_node->parent && (IsElement(m_node->parent) || m_arena->Basic()) ? m_node->parent : NULL, result);
+	return CreateBoundNode(m_arena, m_node->parent && (IsElement(m_node->parent) || m_arena->Detached()) ? m_node->parent : NULL, result);
 }
 
 IFACEMETHODIMP CTritonDomBinding::hasChildNodes (VARIANT_BOOL* children)
@@ -2758,6 +2932,27 @@ IFACEMETHODIMP CTritonDomBinding::get_childNodes (IDispatch** children)
 	}
 	*children = __new CTritonDomChildren(this);
 	return *children ? S_OK : E_OUTOFMEMORY;
+}
+
+IFACEMETHODIMP CTritonFragmentNode::GetTypeInfoCount (UINT* count)
+{
+	return TritonTypeInfoCount(count);
+}
+
+IFACEMETHODIMP CTritonFragmentNode::GetTypeInfo (UINT index, LCID, ITypeInfo** result)
+{
+	return TritonTypeInfo(__uuidof(IHTMLDOMNode), index, result);
+}
+
+IFACEMETHODIMP CTritonFragmentNode::GetIDsOfNames (REFIID iid, LPOLESTR* names, UINT count, LCID, DISPID* ids)
+{
+	return TritonDispatchNames(__uuidof(IHTMLDOMNode), iid, names, count, ids);
+}
+
+IFACEMETHODIMP CTritonFragmentNode::Invoke (DISPID id, REFIID iid, LCID, WORD flags, DISPPARAMS* args, VARIANT* result,
+	EXCEPINFO* exception, UINT* error)
+{
+	return TritonDispatchInvoke(static_cast<IHTMLDOMNode*>(this), id, iid, flags, args, result, exception, error);
 }
 
 class CTritonBasicNode : public CBaseUnknown, public CTritonDomBinding, public IHTMLDOMTextNode
@@ -3031,6 +3226,7 @@ Cleanup:
 }
 
 #include "TritonLiveTree.inl"
+static HRESULT CheckInertBranch (CTritonDomArena* arena, const GumboNode* node, bool document, UINT depth);
 #include "TritonDetached.inl"
 #include "TritonInertMarkup.inl"
 
@@ -3213,12 +3409,57 @@ Cleanup:
 	return hr;
 }
 
-static HRESULT WriteDomAttribute (CTritonDomArena* arena, GumboNode* node, BSTR name, BSTR value, LONG flags,
-	VARIANT_BOOL* removed, TritonLiveBatch* batch)
+HRESULT TritonStyleInput (BSTR value, CMemoryStream& buffer)
 {
 	HRESULT hr;
+	UINT units = SysStringLen(value);
+	CheckIf(units > 32768, HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
+	int bytes = units ? WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value, units, NULL, 0, NULL, NULL) : 0;
+	CheckIf((!bytes && units) || bytes > 32768, E_INVALIDARG);
+	PBYTE target;
+	Check(buffer.WriteAdvance(&target, bytes + 1));
+	if(bytes)
+	{
+		CheckIf(bytes != WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value, units, reinterpret_cast<PSTR>(target),
+			bytes, NULL, NULL) || memchr(target, 0, bytes), E_INVALIDARG);
+	}
+	target[bytes] = 0;
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT TransformInline (TritonInlineOperation operation, PCSTR source, PCSTR name, BSTR value, BSTR* result)
+{
+	HRESULT hr;
+	CMemoryStream input;
+	CMemoryStream output;
+	CTritonCssSheet sheet(false, CssScreen);
+	UINT index = 0;
+	*result = NULL;
+	Check(TritonStyleInput(value, input));
+	Check(sheet.Inline(operation, source, name, reinterpret_cast<PCSTR>(input.GetReadPtr()), false, index, output));
+	CheckIfIgnore(S_FALSE == hr, S_FALSE);
+	CheckIf(output.DataRemaining() > 32768, HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
+	hr = TritonUtf8ToBstr(output.DataRemaining() ? reinterpret_cast<PCSTR>(output.GetReadPtr()) : "",
+		output.DataRemaining(), result);
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT WriteDomAttribute (CTritonDomArena* arena, GumboNode* node, BSTR name, BSTR value, LONG flags,
+	VARIANT_BOOL* removed, TritonLiveBatch* batch, bool inlineEdit)
+{
+	HRESULT hr;
+	if(!arena->owner || arena->owner->thread != GetCurrentThreadId())
+	{
+		return RPC_E_WRONG_THREAD;
+	}
 	CTritonDomEditScope storage(arena);
 	CTritonDocument::DomEditSnapshot snapshot;
+	bool native = false;
+	CStackBSTR validated;
 	CHAR utf8[4096];
 	CTritonDocument* document;
 	GumboVector changed = {0};
@@ -3234,11 +3475,35 @@ static HRESULT WriteDomAttribute (CTritonDomArena* arena, GumboNode* node, BSTR 
 	document = NULL;
 	if(!batch)
 	{
-		Check(CheckMutation(arena, node, &document));
+		Check(CheckMutation(arena, node, &document, &native));
+		if(native)
+		{
+			CheckIf(node->v.element.tag_namespace != GUMBO_NAMESPACE_HTML, E_ACCESSDENIED);
+			if(!strcmp(utf8, "style"))
+			{
+				if(!inlineEdit && !removed)
+				{
+					Check(TransformInline(InlineReplace, "", "", value, &validated));
+					value = validated;
+				}
+			}
+			else
+			{
+				CheckIf(!OrdinaryAttribute(node->v.element.tag, utf8), E_ACCESSDENIED);
+			}
+		}
 	}
 	previous = node->v.element.attributes;
 	UINT index = FindDomAttribute(previous, utf8, flags);
 	CheckIfIgnore(removed && index == previous.length, S_OK);
+	if(native && !removed && index < previous.length)
+	{
+		const GumboAttribute* old = static_cast<const GumboAttribute*>(previous.data[index]);
+		CStackBSTR current;
+		Check(TritonUtf8ToBstr(old->value, TStrLenChecked(old->value), &current));
+		CheckIfIgnore(current.Length() == SysStringLen(value) &&
+			(!current.Length() || !memcmp(current, value, SysStringByteLen(value))), S_OK);
+	}
 	changed.length = previous.length;
 	if(removed)
 	{
@@ -3290,13 +3555,23 @@ static HRESULT WriteDomAttribute (CTritonDomArena* arena, GumboNode* node, BSTR 
 		changed.data[i] = replacement;
 	}
 	CheckIf(batch && !arena->Permitted(), E_ABORT);
-	Check(snapshot.Capture(document));
+	if(!native)
+	{
+		Check(snapshot.Capture(document));
+	}
 	if(document && IsTritonDetails(node) && (0 == lstrcmpiA(utf8, "open") || 0 == lstrcmpiA(utf8, "name")))
 	{
 		snapshot.SetDisclosureChange(node, !removed && 0 == lstrcmpiA(utf8, "open") && index == previous.length);
 	}
 	node->v.element.attributes = changed;
-	hr = document ? document->ProjectDomEdit(document->GetTextContent()->GetTextLength(), 0, snapshot) : S_OK;
+	if(native)
+	{
+		hr = document->ProjectNativeEdit(snapshot.moves);
+	}
+	else
+	{
+		hr = document ? document->ProjectDomEdit(document->GetTextContent()->GetTextLength(), 0, snapshot) : S_OK;
+	}
 	if(FAILED(hr))
 	{
 		node->v.element.attributes = previous;
@@ -3358,6 +3633,8 @@ HRESULT CreateTritonElement (CTritonTextContent* pContent, sysint iElement, IHTM
 Cleanup:
 	return hr;
 }
+
+#include "TritonStyle.inl"
 
 static VOID RebaseTritonElement (IHTMLElement* element, CTritonTextContent* content, sysint index, CTritonDomArena* arena, GumboNode* node)
 {
