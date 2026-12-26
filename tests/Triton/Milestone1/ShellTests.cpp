@@ -3230,6 +3230,382 @@ Cleanup:
 	return hr;
 }
 
+class CPageSink : public CBaseUnknown, public ITritonDocumentEventSink, public ITritonElementEventSink
+{
+	WCHAR m_trace[40];
+	UINT m_count;
+	bool m_failed;
+
+public:
+	// The test keeps the binding and identities alive for the duration of dispatch.
+	ITritonDocumentEvents* events;
+	ITritonDocumentLoader* reload;
+	IUnknown* document;
+	IUnknown* window;
+	DWORD action;
+	bool remove;
+	bool reenter;
+
+	CPageSink () : m_count(0), m_failed(false), events(NULL), reload(NULL), document(NULL), window(NULL),
+		action(0), remove(false), reenter(false)
+	{
+	}
+
+	IMP_BASE_UNKNOWN
+
+	BEGIN_UNK_MAP
+		UNK_INTERFACE(ITritonDocumentEventSink)
+		UNK_INTERFACE(ITritonElementEventSink)
+	END_UNK_MAP
+
+	bool Expect (PCWSTR expected)
+	{
+		m_trace[m_count] = 0;
+		m_count = 0;
+		if(m_failed || lstrcmpW(m_trace, expected))
+		{
+			wprintf(L"Expected %s, got %s\n", expected, m_trace);
+			return false;
+		}
+		return true;
+	}
+
+	IFACEMETHODIMP OnElementEvent (const TritonElementEvent* info, DWORD*)
+	{
+		HRESULT hr = S_OK;
+		VerifyShell(m_count + 1 < ARRAYSIZE(m_trace) && HostElementId(info->target, L"a"));
+		if(TritonPhaseTarget == info->phase)
+		{
+			VerifyShell(HostElementId(info->currentTarget, L"a"));
+			m_trace[m_count++] = L'T';
+		}
+		else
+		{
+			VerifyShell(HostElementId(info->currentTarget, L"list"));
+			m_trace[m_count++] = TritonPhaseCapture == info->phase ? L'A' : L'a';
+		}
+
+	Cleanup:
+		m_failed |= FAILED(hr);
+		return hr;
+	}
+
+	IFACEMETHODIMP OnDocumentEvent (const TritonDocumentEvent* info, const TritonElementEventDetails* data, DWORD* actions)
+	{
+		HRESULT hr = S_OK;
+		const bool capture = TritonPhaseCapture == info->phase;
+		const bool outer = TritonScopeWindow == info->scope;
+		VerifyShell(sizeof(*info) == info->cbSize && sizeof(*data) == data->cbSize && info->target);
+		VerifyShell(outer || TritonScopeDocument == info->scope);
+		VerifyShell(info->currentTarget == (outer ? window : document));
+		VerifyShell(capture || TritonPhaseBubble == info->phase);
+		switch(info->kind)
+		{
+		case TritonEventPointerEnter:
+			if(!HostElementId(info->target, L"b"))
+			{
+				goto Cleanup;
+			}
+			VerifyShell(HostElementId(data->relatedTarget, L"a") && !(info->state & TritonBubbles));
+			break;
+		case TritonEventPointerMove:
+			VerifyShell(HostElementId(info->target, L"a") && (data->available & TritonHasPointer));
+			VerifyShell(TritonOriginPointer == info->origin && (info->state & TritonTrusted));
+			break;
+		case TritonEventKeyDown:
+		case TritonEventKeyUp:
+			VerifyShell(HostElementId(info->target, L"a") && (data->available & TritonHasKey) && VK_F8 == data->virtualKey);
+			VerifyShell(TritonOriginKeyboard == info->origin && (info->state & TritonTrusted));
+			break;
+		case TritonEventCommand:
+			VerifyShell(HostElementId(info->target, L"notice") && HostElementId(data->source, L"launch"));
+			VerifyShell(data->command && !lstrcmpW(data->command, L"show-modal"));
+			*actions = TritonPreventDefault;
+			break;
+		case TritonEventSubmit:
+			VerifyShell(HostElementId(info->target, L"form") && HostElementId(info->submitter, L"accept"));
+			*actions = TritonPreventDefault;
+			break;
+		case TritonEventClick:
+			VerifyShell(HostElementId(info->target, L"a") && (info->state & TritonCancelable));
+			VerifyShell((TritonOriginSynthetic == info->origin) == !(info->state & TritonTrusted));
+			break;
+		default:
+			hr = E_UNEXPECTED;
+			goto Cleanup;
+		}
+		VerifyShell(m_count + 1 < ARRAYSIZE(m_trace));
+		m_trace[m_count++] = outer ? (capture ? L'W' : L'w') : (capture ? L'D' : L'd');
+		if(outer && capture && TritonEventClick == info->kind)
+		{
+			*actions = action;
+			if(remove)
+			{
+				VerifyShell(S_OK == events->RemoveEventListener(TritonScopeDocument, info->kind, this, TritonCapture));
+			}
+			if(reenter)
+			{
+				reenter = false;
+				Check(info->target->click());
+			}
+			if(reload)
+			{
+				static const WCHAR html[] = L"<!doctype html><button type='button' id='launch' commandfor='notice' command='show-modal'>Open</button>"
+					L"<dialog id='notice'>Busy</dialog><form method='dialog' id='form'><button id='accept'>Submit</button></form>";
+				Check(reload->LoadHtml(SLP(html), L"about:blank"));
+			}
+		}
+
+	Cleanup:
+		m_failed |= FAILED(hr);
+		return hr;
+	}
+};
+
+static DWORD WINAPI WrongThreadDocumentEvents (PVOID data)
+{
+	CPageSink* sink = static_cast<CPageSink*>(data);
+	return RPC_E_WRONG_THREAD == sink->events->AddEventListener(TritonScopeWindow, TritonEventClick, sink, 0) &&
+		RPC_E_WRONG_THREAD == sink->events->RemoveEventListener(TritonScopeWindow, TritonEventClick, sink, 0);
+}
+
+static bool PageShortcut (HWND window, CPageSink* sink, PCWSTR expected)
+{
+	SendMessageW(window, WM_KEYDOWN, VK_F8, 0x00420001);
+	bool down = sink->Expect(expected);
+	SendMessageW(window, WM_KEYUP, VK_F8, 0xc0420001);
+	return sink->Expect(expected) && down;
+}
+
+static HRESULT TestDocumentEvents (IOleObject* control, HWND window)
+{
+	static const WCHAR html[] = L"<!doctype html><style>body{margin:0}#a,#b{width:100px;height:34px;background:teal}</style>"
+		L"<body id='page'><div id='list'><div id='a' tabindex='0'></div><div id='b'></div></div>";
+	const DWORD doc = TritonScopeDocument;
+	const DWORD win = TritonScopeWindow;
+	const DWORD capture = TritonCapture | TritonIncludeSynthetic;
+	const DWORD click = TritonEventClick;
+	static const DWORD keys[] = {TritonEventKeyDown, TritonEventKeyUp};
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> dispatch;
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<IHTMLWindow2> view;
+	TStackRef<IUnknown> docId;
+	TStackRef<IUnknown> winId;
+	TStackRef<IUnknown> identity;
+	TStackRef<ITritonDocumentEvents> events;
+	TStackRef<ITritonDocumentEvents> fresh;
+	TStackRef<IHTMLElement> list;
+	TStackRef<IHTMLElement> leaf;
+	TStackRef<IHTMLElement2> focus;
+	TStackRef<ITritonElementEvents> ancestor;
+	TStackRef<ITritonElementEvents> target;
+	TStackRef<ITritonAuthoredMarkup> authored;
+	TStackRef<IPersistStreamInit> persist;
+	TStackRef<ITritonHtmlDialogElement> notice;
+	TStackRef<ITritonHtmlFormElement> form;
+	TStackRef<IHTMLElement> accept;
+	TStackRef<CActivationSink> point;
+	TStackRef<CPageSink> sink;
+	CStackBSTR before;
+	CStackBSTR source;
+	CStackBSTR after;
+	CStackBSTR saved;
+	VARIANT_BOOL enabled;
+	LPARAM a;
+	LPARAM b;
+	HANDLE worker;
+	DWORD result;
+	BOOL exited;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(html), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&document));
+	Check(dispatch.QueryInterface(&dom));
+	Check(dispatch.QueryInterface(&events));
+	Check(dispatch.QueryInterface(&docId));
+	Check(events.QueryInterface(&identity));
+	VerifyShell(identity == static_cast<IUnknown*>(docId));
+	Check(document->get_parentWindow(&view));
+	Check(view.QueryInterface(&winId));
+	Check(dispatch.QueryInterface(&authored));
+	Check(dispatch.QueryInterface(&persist));
+	Check(authored->CopyAuthoredMarkup(&before, &source));
+	Check(FindField(dom, L"list", &list));
+	Check(FindField(dom, L"a", &leaf));
+	Check(list.QueryInterface(&ancestor));
+	Check(leaf.QueryInterface(&target));
+	point.Attach(__new CActivationSink);
+	CheckAlloc(point);
+	Check(ActivationPoint(document, dom, window, L"a", point));
+	a = point->point;
+	Check(ActivationPoint(document, dom, window, L"b", point));
+	b = point->point;
+	sink.Attach(__new CPageSink);
+	CheckAlloc(sink);
+	sink->events = events;
+	sink->document = docId;
+	sink->window = winId;
+	VerifyShell(E_INVALIDARG == events->AddEventListener(0, click, sink, 0));
+	VerifyShell(E_INVALIDARG == events->AddEventListener(doc, 0, sink, 0));
+	VerifyShell(E_INVALIDARG == events->AddEventListener(win, click, sink, 0x80));
+	VerifyShell(E_POINTER == events->AddEventListener(doc, click, NULL, 0));
+	worker = CreateThread(NULL, 0, WrongThreadDocumentEvents, static_cast<CPageSink*>(sink), 0, NULL);
+	VerifyShell(worker);
+	WaitForSingleObject(worker, INFINITE);
+	exited = GetExitCodeThread(worker, &result);
+	CloseHandle(worker);
+	VerifyShell(exited && 1 == result);
+
+	// No hover rules, form controls, script or element listeners to enable tracking.
+	Check(events->AddEventListener(win, TritonEventPointerMove, sink, 0));
+	SendMessageW(window, WM_MOUSEMOVE, 0, a);
+	VerifyShell(sink->Expect(L"w"));
+	Check(events->RemoveEventListener(win, TritonEventPointerMove, sink, 0));
+	SendMessageW(window, WM_MOUSELEAVE, 0, 0);
+	Check(events->AddEventListener(doc, TritonEventPointerEnter, sink, TritonCapture));
+	Check(events->AddEventListener(doc, TritonEventPointerEnter, sink, 0));
+	SendMessageW(window, WM_MOUSEMOVE, 0, a);
+	SendMessageW(window, WM_MOUSEMOVE, 0, b);
+	VerifyShell(sink->Expect(L"D"));
+	Check(events->RemoveEventListener(doc, TritonEventPointerEnter, sink, TritonCapture));
+	Check(events->RemoveEventListener(doc, TritonEventPointerEnter, sink, 0));
+	wprintf(L"PASS document events window-only move, document-only enter, related target and owning thread\n");
+
+	for(UINT i = 0; i < ARRAYSIZE(keys); ++i)
+	{
+		Check(events->AddEventListener(win, keys[i], sink, TritonCapture));
+		Check(events->AddEventListener(doc, keys[i], sink, TritonCapture));
+		Check(events->AddEventListener(doc, keys[i], sink, 0));
+		Check(events->AddEventListener(win, keys[i], sink, 0));
+	}
+	VerifyShell(HostFocus(document, L"page") && PageShortcut(window, sink, L""));
+	Check(leaf.QueryInterface(&focus));
+	Check(focus->focus());
+	VerifyShell(HostFocus(document, L"a") && PageShortcut(window, sink, L"WDdw"));
+	Check(focus->blur());
+	VerifyShell(HostFocus(document, L"page") && PageShortcut(window, sink, L""));
+
+	// A skipped synthetic click must leave this once listener installed.
+	Check(events->AddEventListener(win, click, sink, TritonOnce));
+	VerifyShell(S_FALSE == events->AddEventListener(win, click, sink, TritonIncludeSynthetic));
+	Check(leaf->click());
+	VerifyShell(sink->Expect(L""));
+	ActivationPress(window, a);
+	VerifyShell(sink->Expect(L"w"));
+	VerifyShell(S_FALSE == events->RemoveEventListener(win, click, sink, 0));
+	Check(events->AddEventListener(win, click, sink, capture | TritonOnce));
+	Check(events->AddEventListener(doc, click, sink, capture));
+	sink->reenter = true;
+	ActivationPress(window, a);
+	VerifyShell(!sink->reenter && sink->Expect(L"WDD"));
+	VerifyShell(S_FALSE == events->RemoveEventListener(win, click, sink, TritonCapture));
+
+	Check(events->AddEventListener(win, click, sink, capture));
+	Check(events->AddEventListener(doc, click, sink, TritonIncludeSynthetic));
+	Check(events->AddEventListener(win, click, sink, TritonIncludeSynthetic));
+	Check(ancestor->AddEventListener(click, sink, capture));
+	Check(ancestor->AddEventListener(click, sink, TritonIncludeSynthetic));
+	Check(target->AddEventListener(click, sink, TritonIncludeSynthetic));
+	ActivationPress(window, a);
+	VerifyShell(sink->Expect(L"WDATadw"));
+	sink->action = TritonStopPropagation;
+	VerifyShell(S_OK == leaf->click() && sink->Expect(L"W"));
+	{
+		TStackRef<CPageSink> later;
+		later.Attach(__new CPageSink);
+		CheckAlloc(later);
+		later->window = winId;
+		Check(events->AddEventListener(win, click, later, capture));
+		VerifyShell(S_OK == leaf->click() && sink->Expect(L"W") && later->Expect(L"W"));
+		sink->action = TritonStopImmediate;
+		VerifyShell(S_OK == leaf->click() && sink->Expect(L"W") && later->Expect(L""));
+		Check(events->RemoveEventListener(win, click, later, capture));
+	}
+	sink->action = TritonPreventDefault;
+	VerifyShell(S_FALSE == leaf->click() && sink->Expect(L"WDATadw"));
+	Check(events->RemoveEventListener(win, click, sink, TritonCapture));
+	Check(events->AddEventListener(win, click, sink, capture | TritonPassive));
+	VerifyShell(S_OK == leaf->click() && sink->Expect(L"WDATadw"));
+	sink->action = 0;
+	sink->remove = true;
+	VerifyShell(S_OK == leaf->click() && sink->Expect(L"WATadw"));
+	sink->remove = false;
+	VerifyShell(S_FALSE == events->RemoveEventListener(doc, click, sink, capture));
+	Check(events->AddEventListener(doc, click, sink, capture));
+	wprintf(L"PASS document events shared propagation, once, duplicate, removal, stop, cancellation and passive\n");
+
+	Check(list->put_outerHTML(CStackBSTR(L"<div id='list'><div id='a'>Live</div></div>")));
+	leaf.Release();
+	Check(FindField(dom, L"a", &leaf));
+	VerifyShell(S_OK == leaf->click() && sink->Expect(L"WDdw"));
+	focus.Release();
+	Check(leaf.QueryInterface(&focus));
+	Check(focus->put_tabIndex(-1));
+	Check(focus->focus());
+	VerifyShell(HostFocus(document, L"a") && PageShortcut(window, sink, L"WDdw"));
+	for(UINT i = 0; i < ARRAYSIZE(keys); ++i)
+	{
+		Check(events->RemoveEventListener(win, keys[i], sink, TritonCapture));
+		Check(events->RemoveEventListener(doc, keys[i], sink, TritonCapture));
+		Check(events->RemoveEventListener(doc, keys[i], sink, 0));
+		Check(events->RemoveEventListener(win, keys[i], sink, 0));
+	}
+	VerifyShell(HostFocus(document, L"a") && PageShortcut(window, sink, L""));
+	wprintf(L"PASS document events F8 down and up on initial load, focus, blur, replacement and listener removal\n");
+	Check(authored->CopyAuthoredMarkup(&after, &saved));
+	VerifyShell(!lstrcmpW(before, after) && !lstrcmpW(source, saved));
+	VerifyShell(S_FALSE == persist->IsDirty() && !GetModuleHandleW(L"chakra.dll"));
+	VerifyShell(S_OK == document->queryCommandEnabled(CStackBSTR(L"Undo"), &enabled) && !enabled);
+	VerifyShell(S_OK == document->queryCommandEnabled(CStackBSTR(L"Redo"), &enabled) && !enabled);
+
+	sink->reload = loader;
+	leaf->click();
+	sink->reload = NULL;
+	PumpHostEvents();
+	VerifyShell(sink->Expect(L"W"));
+	VerifyShell(CO_E_OBJNOTCONNECTED == events->AddEventListener(doc, click, sink, 0));
+	VerifyShell(S_FALSE == events->RemoveEventListener(win, click, sink, TritonCapture));
+	dispatch.Release();
+	document.Release();
+	dom.Release();
+	docId.Release();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&document));
+	Check(dispatch.QueryInterface(&dom));
+	Check(dispatch.QueryInterface(&docId));
+	Check(dispatch.QueryInterface(&fresh));
+	sink->document = docId;
+	sink->events = fresh;
+	focus.Release();
+	Check(FindField(dom, L"launch", &focus));
+	Check(FindField(dom, L"notice", &notice));
+	Check(FindField(dom, L"form", &form));
+	Check(FindField(dom, L"accept", &accept));
+	Check(fresh->AddEventListener(doc, TritonEventCommand, sink, TritonCapture));
+	Check(fresh->AddEventListener(doc, TritonEventSubmit, sink, capture));
+	Check(focus->focus());
+	SendMessageW(window, WM_KEYDOWN, VK_RETURN, 0x001c0001);
+	SendMessageW(window, WM_KEYUP, VK_RETURN, 0xc01c0001);
+	VerifyShell(sink->Expect(L"D") && S_OK == notice->get_open(&enabled) && !enabled);
+	VerifyShell(S_FALSE == form->RequestSubmit(accept) && sink->Expect(L"D"));
+	Check(document->put_designMode(CStackBSTR(L"On")));
+	VerifyShell(CO_E_OBJNOTCONNECTED == fresh->AddEventListener(doc, click, sink, 0));
+	fresh.Release();
+	Check(dispatch.QueryInterface(&fresh));
+	VerifyShell(E_ACCESSDENIED == fresh->AddEventListener(doc, click, sink, 0));
+	Check(document->put_designMode(CStackBSTR(L"Off")));
+	wprintf(L"PASS document events live replacement, history, capture reload, stale binding, source, submitter and Design mode\n");
+
+Cleanup:
+	return hr;
+}
+
 static HRESULT TestClassList (IHTMLDocument3* dom, IHTMLElement* tile, ITritonClassList* classes)
 {
 	HRESULT hr;
@@ -6047,6 +6423,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	Check(TestPointerMotion(srObject, hwndChild, false));
 	Check(TestPointerMotion(srObject, hwndChild, true));
 	Check(TestDoubleClick(srObject, hwndChild));
+	Check(TestDocumentEvents(srObject, hwndChild));
 	Check(TestNativeStyle(srObject));
 	Check(TestCustomValidity(srObject, hwndChild));
 	Check(TestSelectSize(srObject, hwndChild));

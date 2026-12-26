@@ -170,11 +170,13 @@ public:
 	TritonNodeIdentity node;
 	sysint index;
 	ULONG editId;
+	DWORD scope;
 	DWORD kind;
 	DWORD options;
 	TStackRef<IUnknown> identity;
 	TStackRef<ITritonElementEventSink> sink;
 	TStackRef<ITritonElementEventSink2> extended;
+	TStackRef<ITritonDocumentEventSink> documentSink;
 
 	IMP_BASE_UNKNOWN
 
@@ -200,12 +202,24 @@ public:
 		TStackRef<CTritonDocument> owner(document);
 		TStackRef<IHTMLElement> target;
 		TStackRef<IHTMLElement> current;
+		TStackRef<IUnknown> currentScope;
 		TStackRef<IHTMLElement> submitter;
 		TritonElementEvent info = {sizeof(info)};
 		DWORD actions = 0;
 		CheckIfIgnore(!owner || (TritonEventSynthetic == event.origin && !(options & TritonIncludeSynthetic)), S_FALSE);
+		// The dispatcher also carries window-only notifications for script.
+		// Both native APIs are restricted to paths starting at an element.
+		CheckIfIgnore(!event.target.identity || TritonWindowEventTarget == event.target.identity, S_FALSE);
 		Check(event.target.object->QueryInterface(IID_IHTMLElement, reinterpret_cast<void**>(&target)));
-		Check(event.current.object->QueryInterface(IID_IHTMLElement, reinterpret_cast<void**>(&current)));
+		if(scope)
+		{
+			CheckIfIgnore(!owner->IsNativeDomActive(), S_FALSE);
+			Check(event.current.object->QueryInterface(IID_IUnknown, reinterpret_cast<void**>(&currentScope)));
+		}
+		else
+		{
+			Check(event.current.object->QueryInterface(IID_IHTMLElement, reinterpret_cast<void**>(&current)));
+		}
 		if(event.submitterObject)
 		{
 			Check(event.submitterObject->QueryInterface(IID_IHTMLElement, reinterpret_cast<void**>(&submitter)));
@@ -226,11 +240,26 @@ public:
 		{
 			owner->RemoveElementListener(this);
 		}
-		if(extended)
+		if(documentSink || extended)
 		{
 			TritonElementEventDetails details = {sizeof(details)};
 			EventDetails(event, kind, details);
-			hr = extended->OnElementEvent2(&info, &details, &actions);
+			if(documentSink)
+			{
+				TritonDocumentEvent scoped = {sizeof(scoped), scope, kind, info.phase, info.origin, info.state,
+					target, currentScope, submitter};
+				hr = documentSink->OnDocumentEvent(&scoped, &details, &actions);
+				// Queueing navigation can precede the dispatcher generation
+				// change. Do not continue the old path through the new load.
+				if(!owner->IsNativeDomActive())
+				{
+					event.StopImmediatePropagation();
+				}
+			}
+			else
+			{
+				hr = extended->OnElementEvent2(&info, &details, &actions);
+			}
 		}
 		else
 		{
@@ -256,62 +285,159 @@ public:
 	}
 };
 
+// A reload can reuse the document COM object. Give each query a binding
+// to the current interactive session while preserving document identity.
+class CTritonDocument::CDocumentEvents : public CBaseUnknown, public ITritonDocumentEvents
+{
+	TStackRef<CTritonDocument> m_document;
+	ULONG m_generation;
+
+	HRESULT Change (DWORD scope, DWORD kind, ITritonDocumentEventSink* sink, DWORD options, bool add)
+	{
+		HRESULT hr;
+		CheckIfIgnore(m_document->m_dwThread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
+		CheckIfIgnore(TritonScopeDocument != scope && TritonScopeWindow != scope, E_INVALIDARG);
+		CheckIfIgnore(m_generation != m_document->m_domGeneration || m_document->m_retiringListeners,
+			add ? CO_E_OBJNOTCONNECTED : S_FALSE);
+		hr = m_document->ChangeNativeListener(NULL, scope, kind, NULL, sink, options, add);
+
+	Cleanup:
+		return hr;
+	}
+
+public:
+	CDocumentEvents (CTritonDocument* document) : m_document(document), m_generation(document->m_domGeneration)
+	{
+	}
+
+	IFACEMETHODIMP QueryInterface (REFIID riid, PVOID* result)
+	{
+		return VirtualQueryInterface(riid, result);
+	}
+
+	IFACEMETHODIMP_(ULONG) AddRef ()
+	{
+		return CBaseUnknown::AddRef();
+	}
+
+	IFACEMETHODIMP_(ULONG) Release ()
+	{
+		return CBaseUnknown::Release();
+	}
+
+	virtual HRESULT VirtualQueryInterface (REFIID riid, PVOID* result)
+	{
+		return m_document->QueryInterface(riid, result);
+	}
+
+	IFACEMETHODIMP AddEventListener (DWORD scope, DWORD kind, ITritonDocumentEventSink* sink, DWORD options)
+	{
+		return Change(scope, kind, sink, options, true);
+	}
+
+	IFACEMETHODIMP RemoveEventListener (DWORD scope, DWORD kind, ITritonDocumentEventSink* sink, DWORD options)
+	{
+		return Change(scope, kind, sink, options, false);
+	}
+};
+
+HRESULT CTritonDocument::QueryDocumentEvents (PVOID* result)
+{
+	HRESULT hr = S_OK;
+	*result = NULL;
+	CheckIfIgnore(m_dwThread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
+	CheckIfIgnore(m_retiringListeners, CO_E_OBJNOTCONNECTED);
+	*result = static_cast<ITritonDocumentEvents*>(__new CDocumentEvents(this));
+	CheckAlloc(*result);
+
+Cleanup:
+	return hr;
+}
+
 HRESULT CTritonDocument::ChangeElementListener (CTritonDomBinding& binding, DWORD kind, ITritonElementEventSink* sink,
 	DWORD options, bool add)
 {
 	HRESULT hr;
-	TStackRef<CTritonDocument> document;
-	TStackRef<IUnknown> identity;
-	TStackRef<ITritonElementEventSink> retained;
-	TStackRef<ITritonElementEventSink2> extended;
-	TStackRef<CNativeElementListener> listener;
-	PCWSTR name = ElementEventName(kind);
-	const bool capture = (options & TritonCapture) != 0;
-	const HRESULT disconnected = add ? CO_E_OBJNOTCONNECTED : S_FALSE;
 	CTritonDomArena* arena = binding.Arena();
-	TritonNodeIdentity key;
+	const HRESULT disconnected = add ? CO_E_OBJNOTCONNECTED : S_FALSE;
 	CheckIfIgnore(!sink, E_POINTER);
-	CheckIfIgnore(!name || (options & ~(TritonCapture | TritonOnce | TritonPassive | TritonIncludeSynthetic)), E_INVALIDARG);
 	CheckIfIgnore(!arena || !arena->owner, disconnected);
 	CheckIfIgnore(arena->owner->thread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
 	CheckIfIgnore(arena->Detached() || !arena->owner->document, disconnected);
-	document.Set(arena->owner->document);
-	const ULONG generation = document->m_domGeneration;
-	key = binding.Identity();
+	hr = arena->owner->document->ChangeNativeListener(&binding, 0, kind, sink, NULL, options, add);
+
+Cleanup:
+	return hr;
+}
+
+HRESULT CTritonDocument::ChangeNativeListener (CTritonDomBinding* binding, DWORD scope, DWORD kind,
+	ITritonElementEventSink* elementSink, ITritonDocumentEventSink* documentSink, DWORD options, bool add)
+{
+	HRESULT hr;
+	TStackRef<CTritonDocument> self(this);
+	TStackRef<IUnknown> identity;
+	TStackRef<ITritonElementEventSink> retained;
+	TStackRef<ITritonElementEventSink2> extended;
+	TStackRef<ITritonDocumentEventSink> scoped;
+	TStackRef<CNativeElementListener> listener;
+	IUnknown* sink = binding ? static_cast<IUnknown*>(elementSink) : static_cast<IUnknown*>(documentSink);
+	PCWSTR name = ElementEventName(kind);
+	const bool capture = (options & TritonCapture) != 0;
+	const HRESULT disconnected = add ? CO_E_OBJNOTCONNECTED : S_FALSE;
+	const ULONG generation = m_domGeneration;
+	TritonNodeIdentity key = {0};
+	sysint index = -1;
+	ULONG editId = TritonScopeWindow == scope ? TritonWindowEventTarget : 0;
+	CheckIfIgnore(!sink, E_POINTER);
+	CheckIfIgnore(!name || (options & ~(TritonCapture | TritonOnce | TritonPassive | TritonIncludeSynthetic)), E_INVALIDARG);
+	if(binding)
+	{
+		key = binding->Identity();
+	}
 
 	// QueryInterface and AddRef may run host code, including a navigation.
 	CheckNoTrace(sink->QueryInterface(IID_IUnknown, reinterpret_cast<void**>(&identity)));
 	CheckIfIgnore(!identity, E_NOINTERFACE);
-	if(add)
+	if(add && documentSink)
+	{
+		scoped.Set(documentSink);
+	}
+	else if(add)
 	{
 		hr = sink->QueryInterface(IID_ITritonElementEventSink2, reinterpret_cast<void**>(&extended));
 		CheckIfIgnore(FAILED(hr) && E_NOINTERFACE != hr, hr);
 		if(!extended)
 		{
-			retained.Set(sink);
+			retained.Set(elementSink);
 		}
 	}
-	arena = binding.Arena();
-	CheckIfIgnore(!arena || arena->Detached() || !document->m_srTextContent ||
-		arena != document->m_srTextContent->DomArena() || generation != document->m_domGeneration ||
-		key.generation != binding.Identity().generation || key.serial != binding.Identity().serial ||
-		key.kind != binding.Identity().kind || document->m_retiringListeners, disconnected);
-	CTritonControl* control = document->m_pControl;
-	CheckIfIgnore(!control || control->m_srDocument != static_cast<CTritonDocument*>(document), disconnected);
-	CheckIfIgnore(add && (document->m_fDesignMode || !control->IsBrowserVisible() || control->IsFrameContext() ||
-		control->m_modeChanges || control->m_fChangingActivation || control->m_srPendingDocument ||
-		READYSTATE_COMPLETE != control->m_eDocumentState), E_ACCESSDENIED);
-	sysint index = document->m_srTextContent->FindDomElement(binding.Node());
-	CheckIfIgnore(index < 0, disconnected);
-	ULONG editId = document->m_srTextContent->GetElement(index).editId;
-	CheckIfIgnore(!editId, disconnected);
-	for(CNativeElementListener* entry = document->m_elementListeners; entry; entry = entry->next)
+	CheckIfIgnore(generation != m_domGeneration || m_retiringListeners || !m_srTextContent ||
+		!m_pControl || m_pControl->m_srDocument != this, disconnected);
+	if(binding)
 	{
-		if(entry->Matches(key) && entry->kind == kind && entry->Capture() == capture &&
+		CTritonDomArena* arena = binding->Arena();
+		CheckIfIgnore(!arena || arena->Detached() || arena != m_srTextContent->DomArena() ||
+			key.generation != binding->Identity().generation || key.serial != binding->Identity().serial ||
+			key.kind != binding->Identity().kind, disconnected);
+		CheckIfIgnore(add && (m_fDesignMode || !m_pControl->IsBrowserVisible() || m_pControl->IsFrameContext() ||
+			m_pControl->m_modeChanges || m_pControl->m_fChangingActivation || m_pControl->m_srPendingDocument ||
+			READYSTATE_COMPLETE != m_pControl->m_eDocumentState), E_ACCESSDENIED);
+		index = m_srTextContent->FindDomElement(binding->Node());
+		CheckIfIgnore(index < 0, disconnected);
+		editId = m_srTextContent->GetElement(index).editId;
+		CheckIfIgnore(!editId, disconnected);
+	}
+	else
+	{
+		CheckIfIgnore(add && !IsNativeDomActive(), E_ACCESSDENIED);
+	}
+	for(CNativeElementListener* entry = m_elementListeners; entry; entry = entry->next)
+	{
+		if(entry->scope == scope && (!binding || entry->Matches(key)) && entry->kind == kind && entry->Capture() == capture &&
 			entry->identity == static_cast<IUnknown*>(identity))
 		{
 			CheckIfIgnore(add, S_FALSE);
-			document->RemoveElementListener(entry);
+			RemoveElementListener(entry);
 			hr = S_OK;
 			goto Cleanup;
 		}
@@ -319,19 +445,21 @@ HRESULT CTritonDocument::ChangeElementListener (CTritonDomBinding& binding, DWOR
 	CheckIfIgnore(!add, S_FALSE);
 	listener.Attach(__new CNativeElementListener);
 	CheckAlloc(listener);
-	listener->document = document;
+	listener->document = this;
 	listener->node = key;
 	listener->index = index;
 	listener->editId = editId;
+	listener->scope = scope;
 	listener->kind = kind;
 	listener->options = options;
 	listener->identity.Attach(identity.Detach());
 	listener->sink.Attach(retained.Detach());
 	listener->extended.Attach(extended.Detach());
-	CheckNoTrace(document->m_domEvents.Add(editId, name, listener, capture, false, (options & TritonPassive) != 0));
-	listener->next = document->m_elementListeners;
-	document->m_elementListeners = listener.Detach();
-	document->m_pointerListeners.Change(kind, true);
+	listener->documentSink.Attach(scoped.Detach());
+	CheckNoTrace(m_domEvents.Add(editId, name, listener, capture, false, (options & TritonPassive) != 0));
+	listener->next = m_elementListeners;
+	m_elementListeners = listener.Detach();
+	m_pointerListeners.Change(kind, true);
 
 Cleanup:
 	return hr;
@@ -381,6 +509,12 @@ CNativeElementListener* CTritonDocument::UnlinkElementListeners (const TArray<sy
 	while(*link)
 	{
 		CNativeElementListener* entry = *link;
+		// Document and window registrations have no live tree index.
+		if(mapping && entry->scope)
+		{
+			link = &entry->next;
+			continue;
+		}
 		sysint index = mapping && entry->index < mapping->Length() ? (*mapping)[entry->index] : -1;
 		TritonNodeIdentity key;
 		if(index >= 0 && index < m_srTextContent->ElementCount() && m_srTextContent->GetElement(index).editId == entry->editId &&

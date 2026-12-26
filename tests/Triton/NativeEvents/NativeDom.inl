@@ -515,6 +515,64 @@ static void VerifyNativeMotion (View& view, bool mixed)
 	wprintf(L"PASS double click original sink, trusted target and authorized script cancellation\n");
 }
 
+class CPageInteropSink : public CBaseUnknown, public ITritonDocumentEventSink
+{
+public:
+	UINT calls;
+	bool canceled;
+
+	CPageInteropSink () : calls(0), canceled(false)
+	{
+	}
+
+	IMP_BASE_UNKNOWN
+
+	BEGIN_UNK_MAP
+		UNK_INTERFACE(ITritonDocumentEventSink)
+	END_UNK_MAP
+
+	IFACEMETHODIMP OnDocumentEvent (const TritonDocumentEvent* info, const TritonElementEventDetails*, DWORD*)
+	{
+		REQUIRE(TritonEventClick == info->kind && TritonOriginSynthetic == info->origin);
+		canceled = (info->state & TritonDefaultPrevented) != 0;
+		if(!calls)
+		{
+			REQUIRE(TritonScopeDocument == info->scope && TritonPhaseCapture == info->phase && !canceled);
+		}
+		else
+		{
+			REQUIRE(TritonScopeWindow == info->scope && TritonPhaseBubble == info->phase);
+		}
+		++calls;
+		return S_OK;
+	}
+};
+
+static void VerifyPageInterop (View& view, bool mixed)
+{
+	Element row(view.dom, L"motion");
+	TStackRef<ITritonDocumentEvents> events;
+	TStackRef<CPageInteropSink> sink;
+	sink.Attach(__new CPageInteropSink);
+	REQUIRE(S_OK == view.dom.QueryInterface(&events));
+	REQUIRE(S_OK == events->AddEventListener(TritonScopeDocument, TritonEventClick, sink, TritonCapture | TritonIncludeSynthetic));
+	REQUIRE(S_OK == events->AddEventListener(TritonScopeWindow, TritonEventClick, sink, TritonIncludeSynthetic));
+	REQUIRE((mixed ? S_FALSE : S_OK) == row.html->click());
+	REQUIRE(2 == sink->calls && mixed == sink->canceled);
+	REQUIRE(S_OK == events->RemoveEventListener(TritonScopeDocument, TritonEventClick, sink, TritonCapture));
+	REQUIRE(S_OK == events->RemoveEventListener(TritonScopeWindow, TritonEventClick, sink, 0));
+	view.CheckValue(mixed ? L"seen" : L"initial");
+	if(mixed)
+	{
+		REQUIRE(S_OK == view.text->put_value(CStackBSTR(L"initial")));
+	}
+	else
+	{
+		view.CheckDenied(1);
+	}
+	wprintf(L"PASS document events native capture and window bubble share authorized script cancellation\n");
+}
+
 static void VerifySelectSize (View& view, bool mixed)
 {
 	Element line(view.dom, L"line");
@@ -685,6 +743,8 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 		"document.getElementById('text').value=e.isTrusted?'moved':'unexpected';});"
 		"document.getElementById('motion').addEventListener('dblclick',function(e){"
 		"document.getElementById('text').value=e.isTrusted?'opened':'unexpected';e.preventDefault();});"
+		"document.addEventListener('click',function(e){if(!e.isTrusted&&e.target===document.getElementById('motion')){"
+		"document.getElementById('text').value='seen';e.preventDefault();}});"
 		"function tritonCommand(x){"
 		"if(x==='sizes'){var list=document.getElementById('sizes');"
 		"try{list.setAttribute('size','9');}catch(err){}"
@@ -725,6 +785,7 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 	REQUIRE(S_OK == view.dom.QueryInterface(&persist));
 	REQUIRE(S_OK == authored->CopyAuthoredMarkup(&root, &source));
 	VerifyNativeMotion(view, mixed);
+	VerifyPageInterop(view, mixed);
 	VerifyTextNode(view);
 	VerifyAttributes(view);
 	VerifyStyle(view);

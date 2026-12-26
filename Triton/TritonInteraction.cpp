@@ -365,7 +365,7 @@ bool CTritonDocument::CanDeferFragmentMove (const GumboNode* branch) const
 	}
 	for(CNativeElementListener* entry = m_elementListeners; entry; entry = entry->next)
 	{
-		if(InMovingBranch(branch, m_srTextContent->GetElement(entry->index).node))
+		if(!entry->scope && InMovingBranch(branch, m_srTextContent->GetElement(entry->index).node))
 		{
 			return false;
 		}

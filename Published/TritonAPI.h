@@ -269,6 +269,49 @@ interface __declspec(uuid("70E8CDC5-385B-4919-B665-94041FD0606B")) ITritonElemen
 extern __declspec(selectany) const IID IID_ITritonElementEventSink = __uuidof(ITritonElementEventSink);
 extern __declspec(selectany) const IID IID_ITritonElementEvents = __uuidof(ITritonElementEvents);
 
+// Document and window positions on the propagation path of an element
+// event. These scopes share the existing event kinds, flags and actions.
+enum TritonDocumentEventScope
+{
+	TritonScopeDocument = 1,
+	TritonScopeWindow = 2
+};
+
+// All pointers are borrowed during the synchronous callback. target is
+// the original element. Query currentTarget for IHTMLDocument2 (document)
+// or IHTMLWindow2 (window). submitter is optional.
+struct TritonDocumentEvent
+{
+	DWORD cbSize;
+	DWORD scope;
+	DWORD kind;
+	DWORD phase;
+	DWORD origin;
+	DWORD state;
+	IHTMLElement* target;
+	IUnknown* currentTarget;
+	IHTMLElement* submitter;
+};
+
+interface __declspec(uuid("1601B1FD-2FF9-4820-AD4E-82B3BCC561F0")) ITritonDocumentEventSink : IUnknown
+{
+	IFACEMETHOD(OnDocumentEvent)(const TritonDocumentEvent* info, const TritonElementEventDetails* details, DWORD* actions) = 0;
+};
+
+// Query the active top-level document on its owning STA in Normal mode.
+// Reacquire after navigation or a mode change, even for the same document
+// identity. The key is scope, kind, sink IUnknown and capture. Duplicate
+// adds and absent removals return S_FALSE. Synthetic events require opt-in.
+// A non-bubbling element event is observable only with TritonCapture.
+interface __declspec(uuid("06176A82-FDB2-470B-BF2A-6EC94AFE8905")) ITritonDocumentEvents : IUnknown
+{
+	IFACEMETHOD(AddEventListener)(DWORD scope, DWORD kind, ITritonDocumentEventSink* sink, DWORD options) = 0;
+	IFACEMETHOD(RemoveEventListener)(DWORD scope, DWORD kind, ITritonDocumentEventSink* sink, DWORD options) = 0;
+};
+
+extern __declspec(selectany) const IID IID_ITritonDocumentEventSink = __uuidof(ITritonDocumentEventSink);
+extern __declspec(selectany) const IID IID_ITritonDocumentEvents = __uuidof(ITritonDocumentEvents);
+
 // Query input, textarea, select or button elements on the owning STA in an
 // active Normal mode document. This snapshot never dispatches events, moves
 // focus or returns field data. Both outputs are required. An excluded control

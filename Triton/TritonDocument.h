@@ -171,6 +171,10 @@ private:
 	CTritonDispatchEvents m_documentEvents;
 	CTritonDomEvents m_domEvents;
 	friend class CNativeElementListener;
+	class CDocumentEvents;
+	HRESULT QueryDocumentEvents (PVOID* result);
+	HRESULT ChangeNativeListener (CTritonDomBinding* binding, DWORD scope, DWORD kind, ITritonElementEventSink* elementSink,
+		ITritonDocumentEventSink* documentSink, DWORD options, bool add);
 	HRESULT PrepareLiveEdit ();
 	CNativeElementListener* m_elementListeners;
 	bool m_retiringListeners;
@@ -346,6 +350,10 @@ public:
 		if(!m_fragment)
 		{
 			UNK_INTERFACE(IDocumentSelector)
+			if(IID_ITritonDocumentEvents == riid)
+			{
+				return QueryDocumentEvents(ppvObj);
+			}
 		}
 		UNK_INTERFACE(ITritonDocument)
 		UNK_INTERFACE(ITritonScriptSession)
