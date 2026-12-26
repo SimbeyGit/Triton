@@ -3101,7 +3101,8 @@ static HRESULT ReplaceDomMarkup (CTritonDomArena* arena, GumboNode* node, PCWSTR
 	else if(0 != lstrcmpiW(placement, L"afterbegin"))
 	{
 		parent = node->parent;
-		CheckIf(!parent || !IsElement(parent), E_INVALIDARG);
+		// A top-level staged sibling has a document node as its parent.
+		CheckIf(!parent || (!IsElement(parent) && parent != arena->NativeFragmentRoot()), E_INVALIDARG);
 		index = static_cast<UINT>(node->index_within_parent);
 		if(0 == lstrcmpiW(placement, L"replace"))
 		{
@@ -3119,10 +3120,10 @@ static HRESULT ReplaceDomMarkup (CTritonDomArena* arena, GumboNode* node, PCWSTR
 			goto Cleanup;
 		}
 	}
-	CheckIf(IsVoidElement(parent->v.element), E_INVALIDARG);
+	CheckIf(IsElement(parent) && IsVoidElement(parent->v.element), E_INVALIDARG);
 	bool nativeLive = false;
 	const GumboNode* fragment = NULL;
-	Check(CheckMutation(arena, parent, &document, &nativeLive, placement ? NULL : &fragment));
+	Check(CheckMutation(arena, parent, &document, &nativeLive, &fragment));
 	if((nativeLive || fragment) && html)
 	{
 		GumboNode* before = placement ? DomChildAt(DomChildren(parent), index) : NULL;
@@ -3130,7 +3131,7 @@ static HRESULT ReplaceDomMarkup (CTritonDomArena* arena, GumboNode* node, PCWSTR
 		goto Cleanup;
 	}
 	CheckIf((nativeLive || fragment) && !NativeTextTarget(arena, parent, fragment), E_ACCESSDENIED);
-	if(nativeLive && placement)
+	if((nativeLive || fragment) && placement)
 	{
 		// Adjacent text is one literal node, even for markup and line feeds.
 		CheckIfIgnore(!SysStringLen(value), S_OK);
@@ -3156,7 +3157,7 @@ static HRESULT ReplaceDomMarkup (CTritonDomArena* arena, GumboNode* node, PCWSTR
 	{
 		CheckIf(TritonDomDepth(children[i]) + depth > 256, HRESULT_FROM_WIN32(ERROR_STACK_OVERFLOW));
 	}
-	previous = parent->v.element.children;
+	previous = *DomChildren(parent);
 	replacement.length = previous.length - remove + children.Length();
 	if(replacement.length)
 	{

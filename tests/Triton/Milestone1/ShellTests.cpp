@@ -2125,6 +2125,331 @@ Cleanup:
 	return hr;
 }
 
+static HRESULT DispatchPlacement (IHTMLElement* target, LPOLESTR name, BSTR position, BSTR text)
+{
+	HRESULT hr;
+	DISPID member;
+	DISPID put = DISPID_PROPERTYPUT;
+	VARIANT args[2] = {0};
+	DISPPARAMS params = {args, NULL, 2, 0};
+	Check(target->GetIDsOfNames(IID_NULL, &name, 1, LOCALE_USER_DEFAULT, &member));
+	args[0].vt = VT_BSTR;
+	args[0].bstrVal = text;
+	if(position)
+	{
+		args[1].vt = VT_BSTR;
+		args[1].bstrVal = position;
+	}
+	else
+	{
+		params.cArgs = 1;
+		params.cNamedArgs = 1;
+		params.rgdispidNamedArgs = &put;
+	}
+	hr = target->Invoke(member, IID_NULL, LOCALE_USER_DEFAULT, position ? DISPATCH_METHOD : DISPATCH_PROPERTYPUT,
+		&params, NULL, NULL, NULL);
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT CheckPlacementOrder (IHTMLElement* target, bool dispatch)
+{
+	static const PCWSTR positions[] = {L"beforebegin", L"afterbegin", L"beforeend", L"afterend"};
+	HRESULT hr;
+	TStackRef<IHTMLDOMNode> node;
+	CStackBSTR literal(L"<tag>&\n\x2603");
+	CStackBSTR markup(L"<b>bold</b>");
+	Check(target->QueryInterface(&node));
+	for(UINT i = 0; i < ARRAYSIZE(positions); ++i)
+	{
+		CStackBSTR at(positions[i]);
+		CStackBSTR read;
+		TStackRef<IHTMLDOMNode> text;
+		TStackRef<IHTMLDOMNode> sibling;
+		TStackRef<IHTMLDOMTextNode> data;
+		TStackRef<IHTMLElement> bold;
+		if(dispatch)
+		{
+			Check(DispatchPlacement(target, L"insertAdjacentHTML", at, markup));
+			Check(DispatchPlacement(target, L"insertAdjacentText", at, literal));
+		}
+		else
+		{
+			Check(target->insertAdjacentHTML(at, markup));
+			Check(target->insertAdjacentText(at, literal));
+		}
+		// Empty insertions leave the literal node nearest the insertion point.
+		VerifyShell(S_OK == target->insertAdjacentText(at, NULL));
+		VerifyShell(S_OK == target->insertAdjacentHTML(at, NULL));
+		switch(i)
+		{
+		case 0:
+			Check(node->get_previousSibling(&text));
+			break;
+		case 1:
+			Check(node->get_firstChild(&text));
+			break;
+		case 2:
+			Check(node->get_lastChild(&text));
+			break;
+		case 3:
+			Check(node->get_nextSibling(&text));
+			break;
+		}
+		VerifyShell(text);
+		Check(text.QueryInterface(&data));
+		VerifyShell(S_OK == data->get_data(&read) && !lstrcmpW(read, literal));
+		read.Clear();
+		if(i == 0 || i == 2)
+		{
+			Check(text->get_previousSibling(&sibling));
+		}
+		else
+		{
+			Check(text->get_nextSibling(&sibling));
+		}
+		VerifyShell(sibling);
+		Check(sibling.QueryInterface(&bold));
+		VerifyShell(S_OK == bold->get_innerHTML(&read) && !lstrcmpW(read, L"bold"));
+	}
+
+Cleanup:
+	return hr;
+}
+
+static DWORD WINAPI WrongThreadPlacement (void* data)
+{
+	IHTMLElement* element = static_cast<IHTMLElement*>(data);
+	CStackBSTR before(L"beforebegin");
+	CStackBSTR text(L"wrong");
+	return RPC_E_WRONG_THREAD == element->insertAdjacentText(before, text) &&
+		RPC_E_WRONG_THREAD == element->insertAdjacentHTML(before, text) &&
+		RPC_E_WRONG_THREAD == element->put_outerHTML(text);
+}
+
+static HRESULT CheckPlacementFailures (IHTMLDocument3* ids, IHTMLElement* top, IHTMLElement* slot)
+{
+	static const WCHAR tag[] = L"<div>";
+	HRESULT hr;
+	TStackRef<IHTMLElement> field;
+	TStackRef<IHTMLElement> choices;
+	TStackRef<IHTMLElement> match;
+	CStackBSTR first(L"afterbegin");
+	CStackBSTR beside(L"beforebegin");
+	CStackBSTR content(L"<i>retry</i>");
+	CStackBSTR before;
+	CStackBSTR after;
+	CStackBSTR deep;
+	CStackBSTR oversized;
+	HANDLE worker = NULL;
+	DWORD code;
+	Check(top->get_outerHTML(&before));
+	worker = CreateThread(NULL, 0, WrongThreadPlacement, top, 0, NULL);
+	VerifyShell(worker && WAIT_OBJECT_0 == WaitForSingleObject(worker, INFINITE));
+	VerifyShell(GetExitCodeThread(worker, &code) && 1 == code);
+	VerifyShell(E_INVALIDARG == top->insertAdjacentHTML(CStackBSTR(L"replace"), content));
+	VerifyShell(E_INVALIDARG == slot->insertAdjacentText(CStackBSTR(L"invalid"), content));
+	Check(FindField(ids, L"entry", &field));
+	Check(FindField(ids, L"choices", &choices));
+	VerifyShell(E_INVALIDARG == field->insertAdjacentHTML(first, content));
+	VerifyShell(E_INVALIDARG == field->insertAdjacentText(first, content));
+	VerifyShell(E_ACCESSDENIED == choices->insertAdjacentText(first, content));
+	VerifyShell(E_ACCESSDENIED == choices->insertAdjacentHTML(first, content));
+	VerifyShell(E_ACCESSDENIED == top->insertAdjacentHTML(beside,
+		CStackBSTR(L"<b id='partial'>one</b><script>blocked()</script>")));
+	VerifyShell(E_ACCESSDENIED == top->put_outerHTML(CStackBSTR(L"<b>bad</b><div onclick='blocked()'></div>")));
+	VerifyShell(E_ACCESSDENIED == slot->put_outerHTML(CStackBSTR(L"<b>bad</b><img src='blocked'>")));
+	VerifyShell(E_ACCESSDENIED == top->insertAdjacentHTML(beside, CStackBSTR(L"<form></form>")));
+	deep.Attach(SysAllocStringLen(NULL, 254 * StaticLength(tag)));
+	CheckAlloc(deep);
+	for(UINT i = 0; i < 254; ++i)
+	{
+		CopyMemory(static_cast<BSTR>(deep) + i * StaticLength(tag), tag, StaticLength(tag) * sizeof(WCHAR));
+	}
+	VerifyShell(HRESULT_FROM_WIN32(ERROR_STACK_OVERFLOW) == slot->insertAdjacentHTML(first, deep));
+	oversized.Attach(SysAllocStringLen(NULL, 8 * 1024 * 1024 + 1));
+	CheckAlloc(oversized);
+	VerifyShell(HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE) == top->insertAdjacentText(beside, oversized));
+	VerifyShell(HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE) == top->put_outerHTML(oversized));
+	VerifyShell(S_OK == top->get_outerHTML(&after) && !lstrcmpW(before, after));
+	VerifyShell(S_OK == ids->getElementById(CStackBSTR(L"partial"), &match) && !match);
+	Check(FindField(ids, L"slot", &match));
+	VerifyShell(match == slot);
+	Check(slot->insertAdjacentHTML(first, content));
+	wprintf(L"PASS fragment placement atomic rejection, protected targets, invalid positions, size, depth, STA and retry\n");
+
+Cleanup:
+	if(worker)
+	{
+		CloseHandle(worker);
+	}
+	return hr;
+}
+
+static HRESULT TestFragmentPlacement (IOleObject* control)
+{
+	static const WCHAR page[] = L"<!doctype html><div id='reference'><div>seed</div></div>"
+		L"<div id='dest'></div><div id='final'></div>";
+	static const WCHAR content[] = L"<div id='slot'>seed</div><input id='entry' value='guest'>"
+		L"<select id='choices'><option>one</option></select><table><tbody id='rows'></tbody></table>";
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> document;
+	TStackRef<IHTMLDocument2> mode;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<ITritonAuthoredMarkup> authored;
+	TStackRef<IPersistStreamInit> persist;
+	TStackRef<IHTMLDocument2> fragment;
+	TStackRef<IHTMLDocument3> ids;
+	TStackRef<IDocumentSelector> query;
+	TStackRef<IHTMLDOMNode> root;
+	TStackRef<IHTMLDOMNode> parent;
+	TStackRef<IHTMLDOMNode> source;
+	TStackRef<IHTMLDOMNode> clone;
+	TStackRef<IHTMLDOMNode> result;
+	TStackRef<IHTMLDOMNode> old;
+	TStackRef<IHTMLDOMNode> panel;
+	TStackRef<IHTMLElement> reference;
+	TStackRef<IHTMLElement> live;
+	TStackRef<IHTMLElement> copy;
+	TStackRef<IHTMLElement> dest;
+	TStackRef<IHTMLElement> top;
+	TStackRef<IHTMLElement> slot;
+	TStackRef<IHTMLElement> rows;
+	TStackRef<IHTMLElement> edge;
+	TStackRef<IHTMLElement> found;
+	TStackRef<IHTMLStyle> style;
+	TStackRef<IHTMLInputElement> field;
+	CStackBSTR before;
+	CStackBSTR original;
+	CStackBSTR after;
+	CStackBSTR markup;
+	CStackBSTR expected;
+	CStackBSTR read;
+	CStackBSTR last(L"beforeend");
+	CStackBSTR key(L"slot");
+	VARIANT_BOOL state;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&document));
+	Check(document.QueryInterface(&mode));
+	Check(document.QueryInterface(&dom));
+	Check(document.QueryInterface(&authored));
+	Check(document.QueryInterface(&persist));
+	Check(authored->CopyAuthoredMarkup(&before, &original));
+	Check(dom->createDocumentFragment(&fragment));
+	Check(fragment.QueryInterface(&root));
+	Check(fragment.QueryInterface(&ids));
+	Check(fragment.QueryInterface(&query));
+
+	// The same tree order and escaping must result when assembled off the page.
+	Check(FindField(dom, L"reference", &reference));
+	Check(reference.QueryInterface(&parent));
+	Check(parent->get_firstChild(&source));
+	Check(source.QueryInterface(&live));
+	Check(source->cloneNode(VARIANT_TRUE, &clone));
+	Check(clone.QueryInterface(&copy));
+	Check(root->appendChild(clone, &result));
+	result.Release();
+	Check(CheckPlacementOrder(copy, true));
+	Check(CheckPlacementOrder(live, false));
+	Check(reference->get_innerHTML(&expected));
+	VerifyShell(wcsstr(expected, L"&lt;tag") && wcsstr(expected, L"&amp;"));
+	Check(FindField(dom, L"dest", &dest));
+	parent.Release();
+	Check(dest.QueryInterface(&parent));
+	Check(parent->appendChild(root, &result));
+	result.Release();
+	VerifyShell(S_OK == dest->get_innerHTML(&read) && !lstrcmpW(expected, read));
+	read.Clear();
+	VerifyShell(S_OK == root->get_firstChild(&result) && !result);
+	wprintf(L"PASS fragment placement all positions, Automation, literal Unicode and line breaks, live order and escaping\n");
+
+	Check(fragment->createElement(CStackBSTR(L"div"), &top));
+	Check(top->put_id(CStackBSTR(L"panel")));
+	Check(top.QueryInterface(&panel));
+	Check(root->appendChild(panel, &result));
+	result.Release();
+	Check(top->put_innerHTML(CStackBSTR(content)));
+	Check(FindField(ids, L"slot", &slot));
+	Check(FindField(ids, L"entry", &field));
+	Check(field->put_value(CStackBSTR(L"typing")));
+	Check(top->get_style(&style));
+	Check(style->put_cssText(CStackBSTR(L"width:111px")));
+	Check(CheckPlacementFailures(ids, top, slot));
+	Check(CheckPlacementOrder(slot, false));
+	Check(slot.QueryInterface(&old));
+	Check(slot->put_outerHTML(CStackBSTR(L"<span id='slot'>new</span>text<i id='next'>second</i>")));
+	VerifyShell(S_OK == old->get_parentNode(&result) && !result);
+	old.Release();
+	Check(query->querySelector(CStackBSTR(L"#panel > #slot"), &found));
+	VerifyShell(found && found != static_cast<IHTMLElement*>(slot));
+	Check(found->get_innerHTML(&read));
+	VerifyShell(!lstrcmpW(read, L"new"));
+	read.Clear();
+	found.Release();
+	Check(FindField(ids, L"rows", &rows));
+	Check(rows->insertAdjacentHTML(last, CStackBSTR(L"<tr><td id='cell'>value</td></tr>")));
+	Check(query->querySelector(CStackBSTR(L"#rows > tr > #cell"), &found));
+	VerifyShell(found);
+	found.Release();
+	wprintf(L"PASS fragment placement nested replacement, detached identity, fresh queries and table context\n");
+
+	Check(top->insertAdjacentHTML(CStackBSTR(L"afterend"), CStackBSTR(L"<div id='edge'></div>")));
+	Check(FindField(ids, L"edge", &edge));
+	Check(edge.QueryInterface(&old));
+	Check(DispatchPlacement(edge, L"outerHTML", NULL,
+		CStackBSTR(L"left<b id='edge'>first</b><i id='remove'>second</i>right")));
+	VerifyShell(S_OK == old->get_parentNode(&result) && !result);
+	Check(FindField(ids, L"edge", &found));
+	VerifyShell(found != static_cast<IHTMLElement*>(edge));
+	found.Release();
+	Check(FindField(ids, L"remove", &found));
+	Check(found->put_outerHTML(NULL));
+	found.Release();
+	VerifyShell(S_OK == ids->getElementById(CStackBSTR(L"remove"), &found) && !found);
+	VerifyShell(S_OK == dom->getElementById(key, &found) && !found);
+	parent.Release();
+	Check(FindField(dom, L"final", &parent));
+	Check(parent->appendChild(root, &result));
+	result.Release();
+	Check(parent.QueryInterface(&found));
+	Check(found->get_innerHTML(&read));
+	VerifyShell(wcsstr(read, L"</div>left<b id=\"edge\">first</b>right") && !wcsstr(read, L"<body"));
+	read.Clear();
+	found.Release();
+	Check(FindField(dom, L"panel", &found));
+	VerifyShell(found == static_cast<IHTMLElement*>(top));
+	Check(style->get_cssText(&read));
+	VerifyShell(wcsstr(read, L"111px"));
+	read.Clear();
+	VerifyShell(S_OK == field->get_value(&read) && !lstrcmpW(read, L"typing"));
+	read.Clear();
+	VerifyShell(S_OK == field->get_defaultValue(&read) && !lstrcmpW(read, L"guest"));
+	wprintf(L"PASS fragment placement root replacement, multiple siblings, empty removal, retained style and form state\n");
+
+	Check(root->appendChild(panel, &result));
+	result.Release();
+	Check(authored->CopyAuthoredMarkup(&after, &markup));
+	VerifyShell(!lstrcmpW(before, after) && !lstrcmpW(original, markup));
+	VerifyShell(S_FALSE == persist->IsDirty() && !GetModuleHandleW(L"chakra.dll"));
+	VerifyShell(S_OK == mode->queryCommandEnabled(CStackBSTR(L"Undo"), &state) && !state);
+	VerifyShell(S_OK == mode->queryCommandEnabled(CStackBSTR(L"Redo"), &state) && !state);
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	VerifyShell(FAILED(top->insertAdjacentText(last, key)));
+	VerifyShell(FAILED(top->insertAdjacentHTML(CStackBSTR(L"beforebegin"), key)));
+	VerifyShell(FAILED(top->put_outerHTML(key)));
+	wprintf(L"PASS fragment placement authored source, clean state, history, script denial and retired owner\n");
+
+Cleanup:
+	return hr;
+}
+
 static HRESULT TestFragmentQueries (IOleObject* control)
 {
 	static const WCHAR page[] = L"<!doctype html><div id='outside' class='part'></div><div id='dest'></div>"
@@ -8233,6 +8558,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	Check(TestFragmentQueries(srObject));
 	Check(TestFragmentEdits(srObject));
 	Check(TestFragmentStyles(srObject));
+	Check(TestFragmentPlacement(srObject));
 	Check(TestCustomValidity(srObject, hwndChild));
 	Check(TestSelectSize(srObject, hwndChild));
 	Check(TestOptionGroups(srObject, hwndChild));

@@ -209,14 +209,24 @@ static HRESULT ParseInertFragment (CTritonDomArena* arena, const GumboNode* cont
 	TStackRef<CTritonDomArena> storage;
 	TArray<GumboNode*> children;
 	GumboVector list = {0};
+	GumboNode neutral = {GUMBO_NODE_ELEMENT};
 	*result = NULL;
 	CheckIf(!arena->owner, OLE_E_NOCONNECTION);
 	if(native)
 	{
-		if(arena->NativeFragmentRoot())
+		const GumboNode* root = arena->NativeFragmentRoot();
+		if(root)
 		{
 			Check(CheckFragmentEdit(arena));
-			CheckIf(!LiveContainer(context, arena->NativeFragmentRoot()), E_ACCESSDENIED);
+			CheckIf(!LiveContainer(context, root), E_ACCESSDENIED);
+			if(context == root)
+			{
+				// Parse top-level siblings as ordinary HTML children. A null
+				// context would invoke the whole-document parser.
+				neutral.v.element.tag = GUMBO_TAG_DIV;
+				neutral.v.element.tag_namespace = GUMBO_NAMESPACE_HTML;
+				context = &neutral;
+			}
 		}
 		else
 		{
@@ -275,6 +285,9 @@ static HRESULT InsertNativeMarkup (CTritonDomArena* arena, GumboNode* parent, Gu
 	TStackRef<ITritonDomBinding> anchor;
 	Check(ParseInertFragment(arena, parent, text, &fragment, true));
 	Check(fragment.QueryInterface(&added));
+	// Empty outerHTML still removes the replaced node.
+	CheckIfIgnore(!inner && !replace && arena->NativeFragmentRoot() &&
+		!DomChildren(added->GetBinding()->Node())->length, S_OK);
 	Check(CreateBoundNode(arena, parent, &container));
 	Check(container.QueryInterface(&target));
 	if(before)
@@ -284,7 +297,7 @@ static HRESULT InsertNativeMarkup (CTritonDomArena* arena, GumboNode* parent, Gu
 	}
 	CTritonDomBinding* position = anchor ? anchor->GetBinding() : NULL;
 	hr = EditTritonNode(batch, target->GetBinding(), added->GetBinding(), replace ? position : NULL,
-		position, inner, NULL, NativeNodeEdit);
+		position, inner, NULL, NativeMarkupEdit);
 
 Cleanup:
 	return hr;

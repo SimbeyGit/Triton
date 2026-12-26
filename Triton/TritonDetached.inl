@@ -224,10 +224,10 @@ HRESULT EditTritonNode (TritonLiveBatch& batch, CTritonDomBinding* target, CTrit
 		{
 			Check(CheckFragmentEdit(staged ? arena : from));
 		}
-		// The fragment itself can collect branches for validation at insertion.
-		// Ordinary children inside it follow the same container and branch
-		// restrictions as the live DOM, up to their own fragment root.
-		bool inside = !choice && staged && parent != staged;
+		// The root can collect nodes for validation at insertion. Parsed
+		// markup, even at the root, must pass the same branch checks as
+		// an edit inside an ordinary staged element.
+		bool inside = !choice && staged && (parent != staged || edit == NativeMarkupEdit);
 		if(inside)
 		{
 			CheckIf(!LiveContainer(parent, staged), E_ACCESSDENIED);

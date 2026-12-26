@@ -9,8 +9,10 @@
 // Query the document or a Normal mode fragment for IDocumentSelector,
 // or an element for IElementSelector. Fragment selectors and getElementById
 // search its current descendants, including all top-level elements.
-// Ordinary elements staged there support metadata, literal innerText,
-// inert innerHTML and node edits. Re-query after edits for current results.
+// Ordinary staged elements support metadata, innerText, innerHTML and
+// node edits. insertAdjacentText inserts literal text. insertAdjacentHTML
+// and put_outerHTML accept inert markup, including at the fragment root.
+// Re-query after edits for current results.
 // Joining the page still validates the complete subtree.
 // The VS2008 SDK predates these IE8 interfaces. Use the SDK ABI on both builds.
 // querySelector returns S_OK and NULL for no match. querySelectorAll returns a

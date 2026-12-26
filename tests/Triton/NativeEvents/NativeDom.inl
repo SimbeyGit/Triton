@@ -318,6 +318,15 @@ static void EditFragmentDuringClick (CSink* sink, const TritonElementEvent*)
 	REQUIRE(expected == style->put_cssText(CStackBSTR(L"height:10px")));
 	REQUIRE(expected == declarations->setProperty(CStackBSTR(L"width"),
 		CStackBSTR(1 == sink->count ? L"81px" : L"52px"), CStackBSTR(L"important")));
+	TStackRef<IHTMLDOMNode> node;
+	TStackRef<IHTMLDOMNode> sibling;
+	TStackRef<IHTMLElement> replace;
+	REQUIRE(expected == label->insertAdjacentText(CStackBSTR(L"beforebegin"), CStackBSTR(L"<literal>")));
+	REQUIRE(expected == label->insertAdjacentHTML(CStackBSTR(L"afterend"), CStackBSTR(L"<i>old</i>")));
+	REQUIRE(S_OK == label->QueryInterface(&node));
+	REQUIRE(S_OK == node->get_nextSibling(&sibling) && sibling);
+	REQUIRE(S_OK == sibling.QueryInterface(&replace));
+	REQUIRE(expected == replace->put_outerHTML(CStackBSTR(L"<b id='added'>new</b>")));
 }
 
 static void VerifyFragmentEdits (View& view, bool mixed)
@@ -372,6 +381,10 @@ static void VerifyFragmentEdits (View& view, bool mixed)
 	CStackBSTR css;
 	REQUIRE(S_OK == nested->get_style(&style));
 	REQUIRE(S_OK == style->get_cssText(&css) && wcsstr(css, L"width: 81px !important"));
+	REQUIRE(S_OK == query->querySelector(CStackBSTR(L"#line > #added"), &found) && found);
+	text.Clear();
+	REQUIRE(S_OK == found->get_innerText(&text) && !lstrcmpW(text, L"new"));
+	wprintf(L"PASS fragment placement native callback and script reentry protection\n");
 	wprintf(L"PASS fragment style native event, script reentry protection and authorized JS agreement\n");
 	wprintf(L"PASS fragment edit cloned descendants, callbacks, script reentry and authorized JS agreement\n");
 }
@@ -1053,6 +1066,9 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	REQUIRE(FAILED(stagedStyle->put_cssText(NULL)));
 	REQUIRE(FAILED(stagedDeclarations->setProperty(CStackBSTR(L"height"), NULL, NULL)));
 	REQUIRE(FAILED(staged->put_innerHTML(value)));
+	REQUIRE(FAILED(staged->insertAdjacentText(CStackBSTR(L"beforebegin"), value)));
+	REQUIRE(FAILED(staged->insertAdjacentHTML(CStackBSTR(L"afterbegin"), value)));
+	REQUIRE(FAILED(staged->put_outerHTML(value)));
 	REQUIRE(FAILED(stagedNode->removeChild(stagedText, &result)) && !result);
 	REQUIRE(FAILED(fragmentQuery->querySelector(CStackBSTR(L"*"), &match)) && !match);
 	REQUIRE(FAILED(fragmentQuery->querySelectorAll(CStackBSTR(L"*"), &matches)) && !matches);

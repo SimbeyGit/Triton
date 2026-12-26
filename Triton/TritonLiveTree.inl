@@ -352,6 +352,10 @@ static bool CanReplaceLiveChildren (CTritonDomArena* arena, const GumboNode* nod
 
 static bool NativeTextTarget (CTritonDomArena* arena, const GumboNode* node, const GumboNode* fragment)
 {
+	if(node == fragment)
+	{
+		return CanReplaceLiveChildren(arena, node);
+	}
 	// Allow output as a text destination without extending script import permissions.
 	if(GUMBO_NAMESPACE_HTML == node->v.element.tag_namespace && GUMBO_TAG_OUTPUT == node->v.element.tag)
 	{
