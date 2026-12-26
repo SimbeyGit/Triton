@@ -1119,7 +1119,7 @@ public:
 		{
 			return AssignString(m_srContent->Frame(Entry().iFrame).name, value);
 		}
-		return AssignString(Entry().iForm >= 0 ? Form().name : Field().name, value);
+		return (Entry().iForm >= 0 ? Form().name : Field().name).SetOverride(value);
 	}
 
 	IFACEMETHODIMP get_src (BSTR* value)
@@ -1278,13 +1278,7 @@ public:
 	{
 		if(Entry().iOption >= 0)
 		{
-			TritonFormOption& option = Option();
-			HRESULT hr = AssignString(option.value, value);
-			if(SUCCEEDED(hr))
-			{
-				option.fValueOverride = true;
-			}
-			return hr;
+			return Option().value.SetOverride(value);
 		}
 		return m_srContent->Forms()->SetValue(Entry().iField, value);
 	}
@@ -1390,6 +1384,7 @@ public:
 
 	IFACEMETHODIMP put_defaultChecked (VARIANT_BOOL value)
 	{
+		Field().fDefaultCheckedOverride = true;
 		Field().fDefaultChecked = VARIANT_FALSE != value;
 		return S_OK;
 	}
@@ -1401,7 +1396,7 @@ public:
 
 	IFACEMETHODIMP put_defaultValue (BSTR value)
 	{
-		return AssignString(Field().defaultValue, value);
+		return Field().defaultValue.SetOverride(value);
 	}
 
 	IFACEMETHODIMP get_selectedIndex (LONG* value)
@@ -1511,7 +1506,7 @@ public:
 
 	IFACEMETHODIMP put_action (BSTR value)
 	{
-		return AssignString(Form().options.action, value);
+		return Form().options.action.SetOverride(value);
 	}
 
 	IFACEMETHODIMP get_method (BSTR* value)
@@ -1521,7 +1516,7 @@ public:
 
 	IFACEMETHODIMP put_method (BSTR value)
 	{
-		return AssignString(Form().options.method, value);
+		return Form().options.method.SetOverride(value);
 	}
 
 	IFACEMETHODIMP get_encoding (BSTR* value)
@@ -1531,7 +1526,7 @@ public:
 
 	IFACEMETHODIMP put_encoding (BSTR value)
 	{
-		return AssignString(Form().options.enctype, value);
+		return Form().options.enctype.SetOverride(value);
 	}
 
 	IFACEMETHODIMP get_target (BSTR* value)
@@ -1541,7 +1536,7 @@ public:
 
 	IFACEMETHODIMP put_target (BSTR value)
 	{
-		return AssignString(Form().options.target, value);
+		return Form().options.target.SetOverride(value);
 	}
 
 	IFACEMETHODIMP submit ()

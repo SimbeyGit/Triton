@@ -176,6 +176,32 @@ Cleanup:
 	return hr;
 }
 
+TritonFormString::TritonFormString () : m_overridden(false)
+{
+}
+
+HRESULT TritonFormString::SetOverride (BSTR value)
+{
+	HRESULT hr = S_OK;
+	BSTR copy = SysAllocStringLen(value, SysStringLen(value));
+	CheckAlloc(copy);
+	Attach(copy);
+	m_overridden = true;
+
+Cleanup:
+	return hr;
+}
+
+HRESULT TritonFormString::CopyOverride (const TritonFormString& source)
+{
+	return source.m_overridden ? SetOverride(source) : S_OK;
+}
+
+SIZE_T TritonFormString::OverrideBytes () const
+{
+	return m_overridden ? SysStringByteLen(*this) : 0;
+}
+
 TritonFormOptions::TritonFormOptions () : fNoValidate(false)
 {
 }
@@ -183,7 +209,8 @@ TritonFormOptions::TritonFormOptions () : fNoValidate(false)
 TritonFormControl::TritonFormControl (sysint iElement, sysint iForm) : kind(Text), element(iElement), form(iForm), tabIndex(0),
 	columns(20), rows(1), maxLength(c_maxFieldLength), minLength(0), fDisabled(false), fReadOnly(false),
 	fFieldsetDisabled(false), fDisabledOverride(false), fOwnDisabled(false), fReadOnlyOverride(false), fRequired(false), fMultiple(false),
-	fDefaultChecked(false), fChecked(false), fIndeterminate(false), fCaptionFromMarkup(false), fHasValue(false), choiceFirstRow(0), choiceCursor(-1), choiceAnchor(-1),
+	fDefaultCheckedOverride(false), fDefaultChecked(false), fChecked(false), fIndeterminate(false), fCaptionFromMarkup(false),
+	fHasValue(false), choiceFirstRow(0), choiceCursor(-1), choiceAnchor(-1),
 	selectionStart(0), selectionEnd(0),
 	textRevision(0), selectionBackward(false), textTrailing(false), textScrollX(0.0f), textScrollY(0.0f), textColumn(-1.0f)
 {
@@ -371,7 +398,6 @@ static HRESULT ReadChoices (const GumboNode* pNode, TritonFormControl& field, bo
 			}
 			Check(ReadAttribute(node, "label", pChoice->label));
 			pChoice->fDisabled = fDisabled || NULL != AttributeText(node, "disabled");
-			pChoice->fValueOverride = false;
 			pChoice->fDefaultSelected = NULL != AttributeText(node, "selected");
 			pChoice->fSelected = pChoice->fDefaultSelected;
 			pChoice->grouped = grouped;
@@ -608,6 +634,20 @@ sysint CTritonForms::FormCount () const
 const TritonForm& CTritonForms::Form (sysint index) const
 {
 	return *m_forms[index];
+}
+
+HRESULT CTritonForms::CopyFormOverrides (sysint index, const TritonForm& source)
+{
+	HRESULT hr;
+	TritonForm& form = *m_forms[index];
+	Check(form.name.CopyOverride(source.name));
+	Check(form.options.action.CopyOverride(source.options.action));
+	Check(form.options.method.CopyOverride(source.options.method));
+	Check(form.options.enctype.CopyOverride(source.options.enctype));
+	Check(form.options.target.CopyOverride(source.options.target));
+
+Cleanup:
+	return hr;
 }
 
 TritonFormControl& CTritonForms::Control (sysint index) const

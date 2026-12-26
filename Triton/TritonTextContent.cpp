@@ -225,14 +225,17 @@ SIZE_T CTritonTextContent::ProjectionPayload () const
 		for(sysint i = 0; i < m_srForms->ControlCount(); ++i)
 		{
 			const TritonFormControl& field = m_srForms->Control(i);
-			bytes += sizeof(field) + SysStringByteLen(field.value) + SysStringByteLen(field.defaultValue);
+			bytes += sizeof(field) + SysStringByteLen(field.value) + SysStringByteLen(field.defaultValue) + field.name.OverrideBytes();
 			for(sysint j = 0; j < field.choices.Length(); ++j)
 			{
-				if(field.choices[j]->fValueOverride)
-				{
-					bytes += SysStringByteLen(field.choices[j]->value);
-				}
+				bytes += field.choices[j]->value.OverrideBytes();
 			}
+		}
+		for(sysint i = 0; i < m_srForms->FormCount(); ++i)
+		{
+			const TritonForm& form = m_srForms->Form(i);
+			bytes += sizeof(form) + form.name.OverrideBytes() + form.options.action.OverrideBytes() +
+				form.options.method.OverrideBytes() + form.options.enctype.OverrideBytes() + form.options.target.OverrideBytes();
 		}
 	}
 	return bytes;
@@ -406,7 +409,11 @@ HRESULT CTritonTextContent::CopyLiveFormState (CTritonTextContent& next, const T
 	{
 		for(sysint i = 0; i < mapping.Length(); i++)
 		{
-			Check(CopyLiveControl(next, i, mapping[i], forPrint));
+			// Only a surviving live node owns its runtime defaults. Editor
+			// mappings can pair different nodes, even when their IDs match.
+			const sysint index = mapping[i];
+			const bool same = index >= 0 && m_aElements[i].node == next.m_aElements[index].node;
+			Check(CopyLiveControl(next, i, index, forPrint ? PrintValues : (same ? PreserveIdentity : CopyValues)));
 		}
 	}
 
@@ -414,17 +421,18 @@ Cleanup:
 	return hr;
 }
 
-HRESULT CTritonTextContent::CopyLiveControl (CTritonTextContent& next, sysint i, sysint index, bool forPrint) const
+HRESULT CTritonTextContent::CopyLiveControl (CTritonTextContent& next, sysint i, sysint index, FormStateCopy mode) const
 {
 	HRESULT hr = S_OK;
-	CheckIfIgnore(!m_srForms || !next.m_srForms, S_OK);
+	const bool forPrint = PrintValues == mode;
+	CheckIfIgnore(!m_srForms || !next.m_srForms || index < 0, S_OK);
 	const TritonStyledElement& before = m_aElements[i];
-	if(index < 0 || before.iField < 0)
-	{
-		goto Cleanup;
-	}
 	const TritonStyledElement& after = next.m_aElements[index];
-	if(after.iField < 0)
+	if(PreserveIdentity == mode && before.iForm >= 0 && after.iForm >= 0)
+	{
+		Check(next.m_srForms->CopyFormOverrides(after.iForm, m_srForms->Form(before.iForm)));
+	}
+	if(before.iField < 0 || after.iField < 0)
 	{
 		goto Cleanup;
 	}
@@ -435,12 +443,9 @@ HRESULT CTritonTextContent::CopyLiveControl (CTritonTextContent& next, sysint i,
 		const TritonFormOption& original = *oldField.choices[before.iOption];
 		TritonFormOption& option = *field.choices[after.iOption];
 		option.fSelected = original.fSelected;
-		if(!forPrint && original.fValueOverride)
+		if(!forPrint)
 		{
-			BSTR value = SysAllocStringLen(original.value, SysStringLen(original.value));
-			CheckAlloc(value);
-			option.value.Attach(value);
-			option.fValueOverride = true;
+			Check(option.value.CopyOverride(original.value));
 		}
 		goto Cleanup;
 	}
@@ -449,6 +454,16 @@ HRESULT CTritonTextContent::CopyLiveControl (CTritonTextContent& next, sysint i,
 	// property writes should take precedence over newly parsed attributes.
 	if(!forPrint && before.iOption < 0 && after.iOption < 0)
 	{
+		if(PreserveIdentity == mode)
+		{
+			Check(field.name.CopyOverride(oldField.name));
+			Check(field.defaultValue.CopyOverride(oldField.defaultValue));
+			if(oldField.fDefaultCheckedOverride)
+			{
+				field.fDefaultCheckedOverride = true;
+				field.fDefaultChecked = oldField.fDefaultChecked;
+			}
+		}
 		if(oldField.fDisabledOverride)
 		{
 			field.SetDisabled(oldField.fOwnDisabled);

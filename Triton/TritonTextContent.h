@@ -315,7 +315,8 @@ public:
 	VOID SetEditId (sysint index, ULONG id);
 	VOID CommitEdit (CTritonTextContent& next, const TArray<sysint>& mapping);
 	HRESULT CopyLiveFormState (CTritonTextContent& next, const TArray<sysint>& mapping, bool forPrint = false) const;
-	HRESULT CopyLiveControl (CTritonTextContent& next, sysint i, sysint index, bool forPrint = false) const;
+	enum FormStateCopy { CopyValues, PreserveIdentity, PrintValues };
+	HRESULT CopyLiveControl (CTritonTextContent& next, sysint i, sysint index, FormStateCopy mode = CopyValues) const;
 	PCWSTR GetText () const;
 	UINT GetTextLength () const;
 	UINT SnapTextOffset (UINT offset, bool fForward) const;

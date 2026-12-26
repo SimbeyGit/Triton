@@ -51,12 +51,25 @@ public:
 	virtual VOID FocusFormControl (sysint field) = 0;
 };
 
+// Parsing populates the base string. Only a successful property write
+// overrides the parsed value, including an explicit empty string.
+class TritonFormString : public CStackBSTR
+{
+	bool m_overridden;
+
+public:
+	TritonFormString ();
+	HRESULT SetOverride (BSTR value);
+	HRESULT CopyOverride (const TritonFormString& source);
+	SIZE_T OverrideBytes () const;
+};
+
 struct TritonFormOptions
 {
-	CStackBSTR action;
-	CStackBSTR method;
-	CStackBSTR enctype;
-	CStackBSTR target;
+	TritonFormString action;
+	TritonFormString method;
+	TritonFormString enctype;
+	TritonFormString target;
 	bool fNoValidate;
 
 	TritonFormOptions ();
@@ -66,12 +79,11 @@ struct TritonFormOption
 {
 	const GumboInternalNode* pSource;
 	sysint element;
-	CStackBSTR value;
+	TritonFormString value;
 	CStackBSTR label;
 	CStackBSTR group;
 	bool grouped;
 	bool fDisabled;
-	bool fValueOverride;
 	bool fDefaultSelected;
 	bool fSelected;
 };
@@ -79,7 +91,7 @@ struct TritonFormOption
 struct TritonForm
 {
 	sysint element;
-	CStackBSTR name;
+	TritonFormString name;
 	TritonFormOptions options;
 	bool resetting;
 	bool submitting;
@@ -105,15 +117,16 @@ struct TritonFormControl
 	bool fReadOnlyOverride;
 	bool fRequired;
 	bool fMultiple;
+	bool fDefaultCheckedOverride;
 	bool fDefaultChecked;
 	bool fChecked;
 	bool fIndeterminate;
 	bool fCaptionFromMarkup;
 	bool fHasValue;
-	CStackBSTR name;
+	TritonFormString name;
 	CStackBSTR type;
 	CStackBSTR formId;
-	CStackBSTR defaultValue;
+	TritonFormString defaultValue;
 	CStackBSTR value;
 	CStackBSTR changeBaseline;
 	CStackBSTR caption;
@@ -203,6 +216,7 @@ public:
 	sysint ControlCount () const;
 	sysint FormCount () const;
 	const TritonForm& Form (sysint index) const;
+	HRESULT CopyFormOverrides (sysint index, const TritonForm& source);
 	TritonFormControl& Control (sysint index) const;
 	HRESULT SetValue (sysint field, BSTR value);
 	HRESULT FormatNumberStep (sysint field, bool up, BSTR* value) const;

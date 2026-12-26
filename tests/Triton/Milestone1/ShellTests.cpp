@@ -706,6 +706,118 @@ Cleanup:
 	return hr;
 }
 
+// A live update must preserve explicit properties without turning them into
+// markup or attaching them to a different element that reuses the same ID.
+static HRESULT TestFormProperties (IHTMLDocument3* dom, IHTMLElement* output)
+{
+	HRESULT hr;
+	TStackRef<IHTMLFormElement> form;
+	TStackRef<IHTMLInputElement> field;
+	TStackRef<IHTMLInputElement> box;
+	TStackRef<IHTMLInputElement> checked;
+	TStackRef<IHTMLTextAreaElement> area;
+	TStackRef<IHTMLElement> destination;
+	TStackRef<ITritonHtmlDialogElement> dialog;
+	TStackRef<IHTMLFormElement> dialogForm;
+	TStackRef<IHTMLDOMNode> parent;
+	TStackRef<IHTMLDOMNode> child;
+	TStackRef<IHTMLDOMNode> moved;
+	CStackBSTR value;
+	VARIANT_BOOL state;
+	Check(FindField(dom, L"fields", &form));
+	Check(FindField(dom, L"field", &field));
+	Check(FindField(dom, L"box", &box));
+	Check(FindField(dom, L"checked", &checked));
+	Check(FindField(dom, L"area", &area));
+	Check(FindField(dom, L"destination", &destination));
+	Check(FindField(dom, L"prompt", &dialog));
+	Check(FindField(dom, L"dialogForm", &dialogForm));
+	Check(dialogForm->put_method(CStackBSTR(L"dialog")));
+	Check(form->put_name(CStackBSTR(L"account")));
+	Check(form->put_action(CStackBSTR(L"/save")));
+	Check(form->put_method(CStackBSTR(L"post")));
+	Check(form->put_encoding(CStackBSTR(L"text/plain")));
+	Check(form->put_target(CStackBSTR(L"_self")));
+	Check(field->put_name(CStackBSTR(L"login")));
+	Check(field->put_defaultValue(CStackBSTR(L"guest")));
+	Check(field->put_value(CStackBSTR(L"typing")));
+	Check(box->put_defaultChecked(VARIANT_TRUE));
+	Check(checked->put_defaultChecked(VARIANT_FALSE));
+	Check(area->put_name(NULL));
+	Check(area->put_defaultValue(NULL));
+	Check(output->put_innerText(CStackBSTR(L"Updated")));
+
+	VerifyShell(S_OK == form->get_name(&value) && !lstrcmpW(value, L"account"));
+	value.Clear();
+	VerifyShell(S_OK == field->get_defaultValue(&value) && !lstrcmpW(value, L"guest"));
+	value.Clear();
+
+	// Exercise a connected move and a separate detach/reattach of the same node.
+	Check(destination.QueryInterface(&parent));
+	Check(field.QueryInterface(&child));
+	Check(parent->appendChild(child, &moved));
+	moved.Release();
+	Check(parent->removeChild(child, &moved));
+	VerifyShell(moved == static_cast<IHTMLDOMNode*>(child));
+	moved.Release();
+	Check(parent->appendChild(child, &moved));
+	VerifyShell(moved == static_cast<IHTMLDOMNode*>(child));
+	form.Release();
+	field.Release();
+	Check(FindField(dom, L"fields", &form));
+	Check(FindField(dom, L"field", &field));
+	VerifyShell(S_OK == form->get_name(&value) && !lstrcmpW(value, L"account"));
+	value.Clear();
+	VerifyShell(S_OK == form->get_action(&value) && !lstrcmpW(value, L"/save"));
+	value.Clear();
+	VerifyShell(S_OK == form->get_method(&value) && !lstrcmpW(value, L"post"));
+	value.Clear();
+	VerifyShell(S_OK == form->get_encoding(&value) && !lstrcmpW(value, L"text/plain"));
+	value.Clear();
+	VerifyShell(S_OK == form->get_target(&value) && !lstrcmpW(value, L"_self"));
+	value.Clear();
+	VerifyShell(S_OK == field->get_name(&value) && !lstrcmpW(value, L"login"));
+	value.Clear();
+	VerifyShell(S_OK == field->get_value(&value) && !lstrcmpW(value, L"typing"));
+	value.Clear();
+	VerifyShell(S_OK == field->get_defaultValue(&value) && !lstrcmpW(value, L"guest"));
+	value.Clear();
+	VerifyShell(S_OK == area->get_name(&value) && !SysStringLen(value));
+	value.Clear();
+	VerifyShell(S_OK == area->get_defaultValue(&value) && !SysStringLen(value));
+	VerifyShell(S_OK == box->get_defaultChecked(&state) && state);
+	VerifyShell(S_OK == checked->get_defaultChecked(&state) && !state);
+	VerifyShell(S_OK == box->get_checked(&state) && !state);
+	VerifyShell(S_OK == checked->get_checked(&state) && state);
+	VerifyShell(S_OK == form->reset());
+	value.Clear();
+	VerifyShell(S_OK == field->get_value(&value) && !lstrcmpW(value, L"guest"));
+	value.Clear();
+	VerifyShell(S_OK == area->get_value(&value) && !SysStringLen(value));
+	VerifyShell(S_OK == box->get_checked(&state) && state);
+	VerifyShell(S_OK == checked->get_checked(&state) && !state);
+
+	Check(form->put_target(NULL));
+	Check(destination->put_innerHTML(CStackBSTR(L"<input id='field' value='replacement'>")));
+	field.Release();
+	Check(FindField(dom, L"field", &field));
+	value.Clear();
+	VerifyShell(S_OK == field->get_name(&value) && !SysStringLen(value));
+	value.Clear();
+	VerifyShell(S_OK == field->get_defaultValue(&value) && !lstrcmpW(value, L"replacement"));
+	value.Clear();
+	VerifyShell(S_OK == form->get_target(&value) && !SysStringLen(value));
+
+	// A method override must affect actual submission, without a network request.
+	VerifyShell(S_OK == dialog->ShowModal());
+	VerifyShell(S_OK == dialogForm->submit());
+	VerifyShell(S_OK == dialog->get_open(&state) && !state);
+	wprintf(L"PASS live form defaults, names, submission settings, reset, move and replacement\n");
+
+Cleanup:
+	return hr;
+}
+
 static HRESULT CheckBoxBounds (IHTMLDocument3* dom, PCWSTR id, LONG x, LONG width)
 {
 	HRESULT hr;
@@ -786,11 +898,14 @@ static HRESULT TestNativeText (IOleObject* control, HWND child)
 {
 	static const WCHAR html[] = L"<!doctype html><style id='css'>div{color:teal}</style>"
 		L"<button id='show'>Show</button><div id='output'><span id='old'>Before</span></div>"
-		L"<form id='fields'><input id='field' value='original'><input id='box' type='checkbox'>"
-		L"<textarea id='area' disabled readonly></textarea>"
+		L"<form id='fields' name='original' method='get' action='/old' target='_blank'>"
+		L"<input id='field' value='original'><input id='box' type='checkbox'>"
+		L"<input id='checked' type='checkbox' checked><div id='destination'></div>"
+		L"<textarea id='area' name='notes' disabled readonly>authored</textarea>"
 		L"<fieldset disabled><button id='inherited'>Disabled</button></fieldset>"
 		L"<select id='list'><option value='first' selected>A</option><option id='option' value='b'>B</option>"
-		L"<option id='empty' value='c'>C</option></select></form>";
+		L"<option id='empty' value='c'>C</option></select></form>"
+		L"<dialog id='prompt'><form id='dialogForm'><button type='submit'>OK</button></form></dialog>";
 	HRESULT hr;
 	TStackRef<ITritonDocumentLoader> loader;
 	TStackRef<IWebBrowser2> browser;
@@ -872,6 +987,8 @@ static HRESULT TestNativeText (IOleObject* control, HWND child)
 	Check(FindField(dom, L"fields", &fields));
 	Check(fields->reset());
 	Check(TestFormOverrides(dom, false, true));
+	Check(TestFormProperties(dom, sink->output));
+	VerifyShell(S_FALSE == persist->IsDirty());
 	wprintf(L"PASS form overrides, option values, selection, fieldset inheritance and reset after live edits\n");
 	VerifyShell(S_OK == events->RemoveEventListener(TritonEventClick, sink, 0));
 	VerifyShell(S_FALSE == removed->RemoveEventListener(TritonEventClick, sink, 0));

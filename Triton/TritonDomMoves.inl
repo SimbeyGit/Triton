@@ -6,6 +6,22 @@ struct CTritonDomMoves::Group
 	TStackRef<CTritonDomArena> arena;
 	TStackRef<CTritonTextContent> projection;
 	const GumboNode* source;
+	SIZE_T projectionBytes;
+
+	HRESULT ChargeProjection ()
+	{
+		HRESULT hr = S_OK;
+		SIZE_T bytes = projection->ProjectionPayload();
+		if(bytes > projectionBytes)
+		{
+			CheckIf(!arena->CanAllocate(bytes - projectionBytes), E_OUTOFMEMORY);
+			arena->Debit(bytes - projectionBytes);
+			projectionBytes = bytes;
+		}
+
+	Cleanup:
+		return hr;
+	}
 };
 
 struct CTritonDomMoves::Move
@@ -284,6 +300,7 @@ HRESULT CTritonDomMoves::Stage (CTritonDomArena* first, CTritonDomArena* second,
 		candidate = __new Group;
 		CheckAlloc(candidate);
 		candidate->source = root;
+		candidate->projectionBytes = 0;
 		Check(first->NewGroup(&candidate->arena));
 		GumboNode* copy;
 		Check(CloneDomNode(candidate->arena, root, true, true, &copy, NULL, this));
@@ -307,9 +324,7 @@ HRESULT CTritonDomMoves::Stage (CTritonDomArena* first, CTritonDomArena* second,
 			candidate->projection->SetDomTree(candidate->arena, NULL);
 			if(live)
 			{
-				SIZE_T bytes = candidate->projection->ProjectionPayload();
-				CheckIf(!candidate->arena->CanAllocate(bytes), E_OUTOFMEMORY);
-				candidate->arena->Debit(bytes);
+				Check(candidate->ChargeProjection());
 			}
 		}
 		Check(m_groups.Append(candidate));
@@ -349,8 +364,20 @@ HRESULT CTritonDomMoves::Prepare (CTritonTextContent* content)
 			CheckIf(move.index < 0, E_UNEXPECTED);
 			if(move.field >= 0)
 			{
-				Check(move.fields->CopyLiveControl(*next, move.field, move.index));
+				// A live split or join transfers identity to a new arena.
+				Check(move.fields->CopyLiveControl(*next, move.field, move.index,
+					m_before ? CTritonTextContent::CopyValues : CTritonTextContent::PreserveIdentity));
 			}
+		}
+	}
+	// Staging charged the parsed controls. A retained name or default can
+	// make the detached projection larger once the overrides are in place.
+	for(sysint i = 0; i < m_groups.Length(); ++i)
+	{
+		Group* group = m_groups[i];
+		if(group->projectionBytes && group->projection->Forms())
+		{
+			Check(group->ChargeProjection());
 		}
 	}
 
