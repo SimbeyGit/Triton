@@ -272,7 +272,8 @@ enum TritonValidityFlags
 	TritonValidityRangeUnderflow = 0x10,
 	TritonValidityRangeOverflow = 0x20,
 	TritonValidityStepMismatch = 0x40,
-	TritonValidityBadInput = 0x80 // Unparseable number or date.
+	TritonValidityBadInput = 0x80, // Unparseable number or date.
+	TritonValidityCustomError = 0x100
 };
 
 interface __declspec(uuid("72CD6A85-ABB4-4799-BE7F-3E816A068496")) ITritonControlValidity : IUnknown
@@ -281,6 +282,23 @@ interface __declspec(uuid("72CD6A85-ABB4-4799-BE7F-3E816A068496")) ITritonContro
 };
 
 extern __declspec(selectany) const IID IID_ITritonControlValidity = __uuidof(ITritonControlValidity);
+
+// Query a validation-capable control on the owning STA in active Normal
+// mode. The host supplies plain text (up to 32767 UTF-16 units, no embedded
+// NUL). NULL or empty clears the error. GetCustomValidity returns an owned
+// BSTR, empty when clear. The message is never inserted into the DOM.
+//
+// Value edits and same-control moves preserve the message. A successful
+// form reset clears it. Disabled or read-only fields retain it while
+// excluded from validation. An eligible field reports TritonValidityCustomError
+// alongside any built-in failures. Neither method triggers validation events.
+interface __declspec(uuid("AFF6DA29-A92F-42FC-963F-027513CCA0A3")) ITritonCustomValidity : IUnknown
+{
+	IFACEMETHOD(SetCustomValidity)(BSTR message) = 0;
+	IFACEMETHOD(GetCustomValidity)(BSTR* message) = 0;
+};
+
+extern __declspec(selectany) const IID IID_ITritonCustomValidity = __uuidof(ITritonCustomValidity);
 
 // Query a connected, validation-capable control in active Normal mode.
 // Required applies even when disabled or read-only currently excludes the

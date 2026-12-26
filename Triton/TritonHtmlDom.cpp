@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <oleauto.h>
 #include <limits.h>
+#include <wchar.h>
 #include <mshtmdid.h>
 #include <shlwapi.h>
 #include "Library\Core\CoreDefs.h"
@@ -651,7 +652,7 @@ static HRESULT ReplaceDomMarkup (CTritonDomArena* arena, GumboNode* node, PCWSTR
 class CTritonHtmlElement : public CBaseUnknown, public CTritonHtmlElementBase, public CTritonHtmlElement2Base, public CTritonDomBinding,
 	public CTritonHtmlControlElementBase, public CTritonHtmlElement3Base, public IElementSelector,
 	public ITritonElementMatcher, public ITritonClassList, public ITritonTextControl, public ITritonControlValidity,
-	public ITritonControlConstraints,
+	public ITritonControlConstraints, public ITritonCustomValidity,
 	public CTritonFrameBase, public CTritonFrameBase2, public CTritonIFrameElementBase, public CTritonIFrameElement2Base,
 	public CTritonIFrameElement3Base,
 	public CTritonHTMLFormElementBase, public CTritonHTMLInputElementBase, public CTritonHTMLTextAreaElementBase,
@@ -691,6 +692,7 @@ private:
 	}
 
 	enum Constraint { RequiredRule, MinLengthRule, MaxLengthRule, MinRule, MaxRule, StepRule };
+	HRESULT CheckValidationControl (bool write);
 	HRESULT CheckConstraint (Constraint rule, bool write);
 	HRESULT ReadLengthLimit (Constraint rule, LONG* value);
 	HRESULT ReadRangeRule (Constraint rule, BSTR* value);
@@ -896,6 +898,7 @@ public:
 			if(Field().SupportsValidation())
 			{
 				UNK_INTERFACE(ITritonControlConstraints)
+				UNK_INTERFACE(ITritonCustomValidity)
 			}
 			if(Field().IsText())
 			{
@@ -1929,6 +1932,52 @@ public:
 	IFACEMETHODIMP put_step (BSTR value)
 	{
 		return WriteConstraint(StepRule, 0, value);
+	}
+
+	IFACEMETHODIMP SetCustomValidity (BSTR message)
+	{
+		HRESULT hr;
+		Check(CheckValidationControl(true));
+		const UINT length = SysStringLen(message);
+		CheckIf(length > TritonMaxFieldLength, HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
+		CheckIf(SysStringByteLen(message) != length * sizeof(WCHAR) ||
+			(length && wmemchr(message, L'\0', length)), E_INVALIDARG);
+		CStackBSTR& error = Field().customError;
+		const UINT before = error.Length();
+		if(length)
+		{
+			if(length > before)
+			{
+				const SIZE_T growth = (length - before) * sizeof(WCHAR);
+				CheckIf(!m_arena->FitsProjection(m_srContent->ProjectionPayload() + growth),
+					HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA));
+			}
+			Check(AssignString(error, message));
+		}
+		else
+		{
+			error.Clear();
+		}
+		// Only a change in presence can affect selectors or rendering.
+		if((0 == before) != (0 == length))
+		{
+			m_srContent->Forms()->Changed(Entry().iField);
+		}
+
+	Cleanup:
+		return hr;
+	}
+
+	IFACEMETHODIMP GetCustomValidity (BSTR* message)
+	{
+		HRESULT hr;
+		CheckIf(!message, E_POINTER);
+		*message = NULL;
+		Check(CheckValidationControl(false));
+		hr = CopyElementString(Field().customError, message);
+
+	Cleanup:
+		return hr;
 	}
 
 	IFACEMETHODIMP GetValidity (VARIANT_BOOL* willValidate, DWORD* reasons)
@@ -4084,12 +4133,21 @@ static HRESULT CheckInertBranch (CTritonDomArena* arena, const GumboNode* node, 
 #include "TritonDetached.inl"
 #include "TritonInertMarkup.inl"
 
-HRESULT CTritonHtmlElement::CheckConstraint (Constraint rule, bool write)
+HRESULT CTritonHtmlElement::CheckValidationControl (bool write)
 {
 	HRESULT hr;
 	CTritonDocument* document;
 	Check(LiveTarget(&document, write));
 	CheckIf(Entry().iField < 0 || Entry().iOption >= 0 || !Field().SupportsValidation(), E_INVALIDARG);
+
+Cleanup:
+	return hr;
+}
+
+HRESULT CTritonHtmlElement::CheckConstraint (Constraint rule, bool write)
+{
+	HRESULT hr;
+	Check(CheckValidationControl(write));
 	if(MinLengthRule == rule || MaxLengthRule == rule)
 	{
 		CheckIf(!Field().IsText(), E_INVALIDARG);

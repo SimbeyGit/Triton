@@ -3074,6 +3074,358 @@ Cleanup:
 	return hr;
 }
 
+class CCustomValiditySink : public CBaseUnknown, public ITritonElementEventSink
+{
+public:
+	UINT calls[TritonEventClose + 1];
+	bool cancelFirst;
+	bool cancelReset;
+
+	CCustomValiditySink () : cancelFirst(false), cancelReset(false)
+	{
+		ZeroMemory(calls, sizeof(calls));
+	}
+
+	IMP_BASE_UNKNOWN
+	BEGIN_UNK_MAP
+		UNK_INTERFACE(ITritonElementEventSink)
+	END_UNK_MAP
+
+	IFACEMETHODIMP OnElementEvent (const TritonElementEvent* info, DWORD* actions)
+	{
+		++calls[info->kind];
+		if(TritonEventSubmit == info->kind || (cancelReset && TritonEventReset == info->kind) ||
+			(cancelFirst && TritonEventInvalid == info->kind && HostElementId(info->target, L"user")))
+		{
+			*actions = TritonPreventDefault;
+		}
+		return S_OK;
+	}
+};
+
+static HRESULT CheckCustomEntries (ITritonFormDataSource* source, IHTMLElement* save)
+{
+	HRESULT hr;
+	TStackRef<ITritonFormDataSnapshot> snapshot;
+	LONG count;
+	Check(source->GetFormDataSnapshot(save, &snapshot));
+	VerifyShell(S_OK == snapshot->get_length(&count) && 3 == count);
+	Check(CheckFormEntry(snapshot, 0, L"_charset_", L"UTF-8"));
+	Check(CheckFormEntry(snapshot, 1, L"user", L"ada"));
+	Check(CheckFormEntry(snapshot, 2, L"action", L"save"));
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT TestCustomForm (IHTMLDocument2* document, IHTMLDocument3* dom, HWND child)
+{
+	static const DWORD kinds[] = {TritonEventInvalid, TritonEventSubmit, TritonEventFormData, TritonEventFocus,
+		TritonEventReset, TritonEventInput, TritonEventChange};
+	const DWORD options = TritonCapture | TritonIncludeSynthetic;
+	HRESULT hr;
+	TStackRef<ITritonCustomValidity> first;
+	TStackRef<ITritonCustomValidity> second;
+	TStackRef<ITritonCustomValidity> external;
+	TStackRef<ITritonCustomValidity> otherForm;
+	TStackRef<ITritonControlConstraints> rules;
+	TStackRef<IHTMLInputElement> input;
+	TStackRef<ITritonHtmlFormElement> form;
+	TStackRef<IHTMLFormElement> direct;
+	TStackRef<ITritonFormDataSource> source;
+	TStackRef<ITritonElementEvents> events;
+	TStackRef<CCustomValiditySink> sink;
+	TStackRef<IHTMLElement> save;
+	TStackRef<IHTMLElement> bypass;
+	TStackRef<IHTMLElement> user;
+	TStackRef<IHTMLElement2> anchor;
+	CStackBSTR before;
+	CStackBSTR after;
+	CStackBSTR message(L"Name already taken <b>&");
+	CStackBSTR result;
+	VARIANT_BOOL valid;
+	Check(FindField(dom, L"account", &form));
+	Check(form.QueryInterface(&direct));
+	Check(form.QueryInterface(&source));
+	Check(form.QueryInterface(&events));
+	Check(FindField(dom, L"user", &first));
+	Check(first.QueryInterface(&input));
+	Check(first.QueryInterface(&user));
+	Check(first.QueryInterface(&rules));
+	Check(FindField(dom, L"second", &second));
+	Check(FindField(dom, L"external", &external));
+	Check(FindField(dom, L"save", &save));
+	Check(FindField(dom, L"bypass", &bypass));
+	Check(FindField(dom, L"anchor", &anchor));
+	Check(anchor->focus());
+	sink.Attach(__new CCustomValiditySink);
+	CheckAlloc(sink);
+	for(UINT i = 0; i < ARRAYSIZE(kinds); ++i)
+	{
+		Check(events->AddEventListener(kinds[i], sink, options));
+	}
+	Check(CheckCustomEntries(source, save));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	Check(CheckBoxBounds(dom, L"mark", 0, 20));
+	Check(user->get_outerHTML(&before));
+	Check(first->SetCustomValidity(message));
+	static_cast<BSTR>(message)[0] = L'!';
+	VerifyShell(S_OK == first->GetCustomValidity(&result) && !lstrcmpW(result, L"Name already taken <b>&"));
+	static_cast<BSTR>(result)[0] = L'?';
+	result.Clear();
+	VerifyShell(S_OK == first->GetCustomValidity(&result) && !lstrcmpW(result, L"Name already taken <b>&"));
+	result.Clear();
+	Check(user->get_outerHTML(&after));
+	VerifyShell(!lstrcmpW(before, after));
+	Check(CheckFieldValidity(dom, L"user", true, true, TritonValidityCustomError));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	Check(CheckBoxBounds(dom, L"mark", 0, 70));
+	Check(CheckCustomEntries(source, save));
+	VerifyShell(HostFocus(document, L"anchor"));
+	for(UINT i = 0; i < ARRAYSIZE(kinds); ++i)
+	{
+		VerifyShell(!sink->calls[kinds[i]]);
+	}
+	VerifyShell(S_OK == form->CheckValidity(&valid) && !valid && 1 == sink->calls[TritonEventInvalid]);
+	VerifyShell(HostFocus(document, L"anchor"));
+	VerifyShell(S_FALSE == form->RequestSubmit(save) && 2 == sink->calls[TritonEventInvalid]);
+	VerifyShell(!sink->calls[TritonEventSubmit] && !sink->calls[TritonEventFormData] && HostFocus(document, L"user"));
+	Check(rules->put_minLength(4));
+	Check(CheckFieldValidity(dom, L"user", true, true, TritonValidityTooShort | TritonValidityCustomError));
+	Check(first->SetCustomValidity(NULL));
+	Check(CheckFieldValidity(dom, L"user", true, true, TritonValidityTooShort));
+	Check(rules->put_minLength(-1));
+	Check(CheckFieldValidity(dom, L"user", true, true, 0));
+	Check(CheckCustomEntries(source, save));
+	Check(first->SetCustomValidity(CStackBSTR(L"Rejected")));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	Check(CheckBoxBounds(dom, L"mark", 0, 70));
+	Check(first->SetCustomValidity(CStackBSTR(L"")));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	Check(CheckBoxBounds(dom, L"mark", 0, 20));
+	VerifyShell(S_OK == form->CheckValidity(&valid) && valid);
+	VerifyShell(S_FALSE == form->RequestSubmit(save) && 1 == sink->calls[TritonEventSubmit]);
+	wprintf(L"PASS custom validity silent reads and writes, owned text, CSS, combined reasons, markup and snapshots\n");
+
+	Check(first->SetCustomValidity(CStackBSTR(L"Taken")));
+	Check(second->SetCustomValidity(CStackBSTR(L"Mismatch")));
+	Check(anchor->focus());
+	sink->cancelFirst = true;
+	VerifyShell(S_OK == form->ReportValidity(&valid) && !valid && HostFocus(document, L"second"));
+	VerifyShell(4 == sink->calls[TritonEventInvalid]);
+	sink->cancelFirst = false;
+	VerifyShell(S_OK == form->ReportValidity(&valid) && !valid && HostFocus(document, L"user"));
+	VerifyShell(6 == sink->calls[TritonEventInvalid]);
+	VerifyShell(S_FALSE == form->RequestSubmit(bypass) && 2 == sink->calls[TritonEventSubmit]);
+	VerifyShell(6 == sink->calls[TritonEventInvalid] && !sink->calls[TritonEventFormData]);
+	// about:blank has no HTTP destination. Direct submission still collects data.
+	VerifyShell(INET_E_UNKNOWN_PROTOCOL == direct->submit());
+	VerifyShell(6 == sink->calls[TritonEventInvalid] && 2 == sink->calls[TritonEventSubmit] &&
+		1 == sink->calls[TritonEventFormData]);
+	wprintf(L"PASS custom validity invalid cancellation, first unhandled focus, formnovalidate and direct submit\n");
+
+	Check(input->put_disabled(VARIANT_TRUE));
+	Check(CheckFieldValidity(dom, L"user", true, false, 0));
+	Check(input->put_disabled(VARIANT_FALSE));
+	Check(input->put_readOnly(VARIANT_TRUE));
+	Check(CheckFieldValidity(dom, L"user", true, false, 0));
+	VerifyShell(S_OK == first->GetCustomValidity(&result) && !lstrcmpW(result, L"Taken"));
+	result.Clear();
+	Check(input->put_readOnly(VARIANT_FALSE));
+	Check(input->select());
+	SendMessageW(child, WM_CHAR, L'x', 1);
+	VerifyShell(S_OK == input->get_value(&result) && !lstrcmpW(result, L"x"));
+	result.Clear();
+	Check(CheckFieldValidity(dom, L"user", true, true, TritonValidityCustomError));
+	Check(first->SetCustomValidity(CStackBSTR(L"Still unavailable")));
+	Check(input->put_value(CStackBSTR(L"grace")));
+	VerifyShell(S_OK == first->GetCustomValidity(&result) && !lstrcmpW(result, L"Still unavailable"));
+	result.Clear();
+	Check(CheckFieldValidity(dom, L"user", true, true, TritonValidityCustomError));
+	Check(external->SetCustomValidity(CStackBSTR(L"External")));
+	Check(FindField(dom, L"box", &otherForm));
+	Check(otherForm->SetCustomValidity(CStackBSTR(L"Other form")));
+	sink->cancelReset = true;
+	VerifyShell(S_FALSE == direct->reset());
+	Check(CheckFieldValidity(dom, L"user", true, true, TritonValidityCustomError));
+	Check(CheckFieldValidity(dom, L"external", false, true, TritonValidityCustomError));
+	sink->cancelReset = false;
+	VerifyShell(S_OK == direct->reset() && 2 == sink->calls[TritonEventReset]);
+	VerifyShell(S_OK == first->GetCustomValidity(&result) && result && !result.Length());
+	Check(CheckFieldValidity(dom, L"user", true, true, 0));
+	Check(CheckFieldValidity(dom, L"second", false, true, 0));
+	Check(CheckFieldValidity(dom, L"external", false, true, 0));
+	Check(CheckFieldValidity(dom, L"box", false, true, TritonValidityCustomError));
+	Check(otherForm->SetCustomValidity(NULL));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	Check(CheckBoxBounds(dom, L"mark", 0, 20));
+	Check(CheckCustomEntries(source, save));
+	VerifyShell(S_OK == form->CheckValidity(&valid) && valid);
+	wprintf(L"PASS custom validity disabled and read-only exclusion, edited values, canceled Reset and successful Reset\n");
+
+Cleanup:
+	return hr;
+}
+
+static DWORD WINAPI WrongThreadCustomValidity (void* data)
+{
+	ITritonCustomValidity* field = static_cast<ITritonCustomValidity*>(data);
+	CStackBSTR result;
+	return RPC_E_WRONG_THREAD == field->GetCustomValidity(&result) && !result &&
+		RPC_E_WRONG_THREAD == field->SetCustomValidity(NULL);
+}
+
+static HRESULT TestCustomTargets (IHTMLDocument3* dom)
+{
+	static const PCWSTR excluded[] = {L"account", L"hidden", L"save", L"option", L"mark"};
+	static const PCWSTR supported[] = {L"box", L"radio", L"choice", L"file", L"day", L"notes"};
+	HRESULT hr;
+	TStackRef<ITritonCustomValidity> field;
+	TStackRef<ITritonHtmlFormElement> skip;
+	TStackRef<ITritonElementEvents> events;
+	TStackRef<CValiditySink> sink;
+	CStackBSTR invalid(SLP(L"bad\0message"));
+	CStackBSTR large;
+	CStackBSTR limit;
+	CStackBSTR read;
+	HANDLE thread = NULL;
+	DWORD code;
+	for(UINT i = 0; i < ARRAYSIZE(excluded); ++i)
+	{
+		VerifyShell(E_NOINTERFACE == FindField(dom, excluded[i], &field) && !field);
+	}
+	for(UINT i = 0; i < ARRAYSIZE(supported); ++i)
+	{
+		Check(FindField(dom, supported[i], &field));
+		Check(field->SetCustomValidity(CStackBSTR(L"Invalid")));
+		Check(CheckFieldValidity(dom, supported[i], false, true, TritonValidityCustomError));
+		Check(field->SetCustomValidity(NULL));
+		Check(CheckFieldValidity(dom, supported[i], false, true, 0));
+		field.Release();
+	}
+	Check(FindField(dom, L"skip", &skip));
+	Check(skip.QueryInterface(&events));
+	sink.Attach(__new CValiditySink);
+	CheckAlloc(sink);
+	Check(events->AddEventListener(TritonEventSubmit, sink, TritonIncludeSynthetic));
+	Check(FindField(dom, L"box", &field));
+	VerifyShell(E_POINTER == field->GetCustomValidity(NULL));
+	large.Attach(SysAllocStringLen(NULL, 32768));
+	CheckAlloc(large);
+	for(UINT i = 0; i < 32768; ++i)
+	{
+		static_cast<BSTR>(large)[i] = L'x';
+	}
+	limit.Attach(SysAllocStringLen(large, 32767));
+	CheckAlloc(limit);
+	Check(field->SetCustomValidity(limit));
+	VerifyShell(HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE) == field->SetCustomValidity(large));
+	VerifyShell(E_INVALIDARG == field->SetCustomValidity(invalid));
+	thread = CreateThread(NULL, 0, WrongThreadCustomValidity, static_cast<ITritonCustomValidity*>(field), 0, NULL);
+	VerifyShell(thread && WAIT_OBJECT_0 == WaitForSingleObject(thread, INFINITE));
+	VerifyShell(GetExitCodeThread(thread, &code) && 1 == code);
+	VerifyShell(S_OK == field->GetCustomValidity(&read) && 32767 == read.Length());
+	Check(CheckFieldValidity(dom, L"box", false, true, TritonValidityCustomError));
+	VerifyShell(S_FALSE == skip->RequestSubmit(NULL) && 1 == sink->submit);
+	wprintf(L"PASS custom validity control types, bounds, atomic rejection, thread ownership and novalidate\n");
+
+Cleanup:
+	if(thread)
+	{
+		CloseHandle(thread);
+	}
+	return hr;
+}
+
+static HRESULT TestCustomValidity (IOleObject* control, HWND window)
+{
+	static const WCHAR html[] = L"<!doctype html><style>body{margin:0}#mark{width:20px;height:8px}"
+		L"#user:invalid + #mark{width:70px}</style><form id='account'>"
+		L"<input id='user' required name='user' value='ada'><div id='mark'></div>"
+		L"<input id='second'><button type='button' id='anchor'>Focus</button>"
+		L"<button id='save' name='action' value='save'>Save</button><button id='bypass' formnovalidate>Skip</button>"
+		L"</form><input id='external' form='account'><input id='hidden' type='hidden'>"
+		L"<form id='skip' novalidate><input type='checkbox' id='box'></form>"
+		L"<input type='radio' id='radio'><select id='choice'><option id='option'>A</option></select>"
+		L"<input type='file' id='file'><input type='date' id='day'><textarea id='notes'></textarea>"
+		L"<div><input id='moved'></div><div id='destination'></div><div id='status'>Before</div>";
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> dispatch;
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<ITritonAuthoredMarkup> authored;
+	TStackRef<IPersistStreamInit> persist;
+	TStackRef<ITritonCustomValidity> field;
+	TStackRef<ITritonCustomValidity> fresh;
+	TStackRef<IHTMLElement> output;
+	TStackRef<IHTMLElement> destination;
+	TStackRef<IHTMLDOMNode> parent;
+	TStackRef<IHTMLDOMNode> child;
+	TStackRef<IHTMLDOMNode> moved;
+	CStackBSTR before;
+	CStackBSTR original;
+	CStackBSTR after;
+	CStackBSTR saved;
+	CStackBSTR message;
+	VARIANT_BOOL state;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(html), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&document));
+	Check(dispatch.QueryInterface(&dom));
+	Check(dispatch.QueryInterface(&authored));
+	Check(dispatch.QueryInterface(&persist));
+	Check(authored->CopyAuthoredMarkup(&before, &original));
+	Check(TestCustomForm(document, dom, window));
+	Check(TestCustomTargets(dom));
+	Check(FindField(dom, L"moved", &field));
+	Check(FindField(dom, L"status", &output));
+	Check(FindField(dom, L"destination", &destination));
+	Check(field->SetCustomValidity(CStackBSTR(L"Keep this")));
+	Check(output->put_innerText(CStackBSTR(L"After")));
+	Check(destination.QueryInterface(&parent));
+	Check(field.QueryInterface(&child));
+	Check(parent->appendChild(child, &moved));
+	Check(CheckFieldValidity(dom, L"moved", false, true, TritonValidityCustomError));
+	moved.Release();
+	Check(parent->removeChild(child, &moved));
+	VerifyShell(FAILED(field->SetCustomValidity(NULL)));
+	VerifyShell(FAILED(field->GetCustomValidity(&message)) && !message);
+	moved.Release();
+	Check(parent->appendChild(child, &moved));
+	VerifyShell(S_OK == field->GetCustomValidity(&message) && !lstrcmpW(message, L"Keep this"));
+	message.Clear();
+	Check(destination->put_innerHTML(CStackBSTR(L"<input id='moved'>")));
+	VerifyShell(FAILED(field->SetCustomValidity(CStackBSTR(L"Late reply"))));
+	Check(FindField(dom, L"moved", &fresh));
+	VerifyShell(S_OK == fresh->GetCustomValidity(&message) && message && !message.Length());
+	message.Clear();
+	Check(CheckFieldValidity(dom, L"moved", false, true, 0));
+	Check(fresh->SetCustomValidity(CStackBSTR(L"Temporary")));
+	Check(authored->CopyAuthoredMarkup(&after, &saved));
+	VerifyShell(!lstrcmpW(before, after) && !lstrcmpW(original, saved));
+	VerifyShell(S_FALSE == persist->IsDirty() && !GetModuleHandleW(L"chakra.dll"));
+	VerifyShell(S_OK == document->queryCommandEnabled(CStackBSTR(L"Undo"), &state) && !state);
+	VerifyShell(S_OK == document->queryCommandEnabled(CStackBSTR(L"Redo"), &state) && !state);
+	Check(loader->LoadHtml(SLP(html), L"about:blank"));
+	PumpHostEvents();
+	VerifyShell(FAILED(fresh->GetCustomValidity(&message)) && !message);
+	VerifyShell(FAILED(fresh->SetCustomValidity(CStackBSTR(L"Late reply"))));
+	dispatch.Release();
+	dom.Release();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&dom));
+	Check(CheckFieldValidity(dom, L"moved", false, true, 0));
+	wprintf(L"PASS custom validity live rebuild, moves, detached access, same-ID replacement, reload, source and history\n");
+
+Cleanup:
+	return hr;
+}
+
 struct SnapshotThreadCheck
 {
 	ITritonFormDataSource* source;
@@ -4786,6 +5138,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	Check(srWindow->GetWindow(&hwndChild));
 	Check(TestElementPress(srObject, hwndChild));
 	Check(TestNativeStyle(srObject));
+	Check(TestCustomValidity(srObject, hwndChild));
 	Check(TestNativeSnapshots(srObject));
 	Check(TestNativeConstraints(srObject, hwndChild));
 	Check(TestNativeValidity(srObject, hwndChild));

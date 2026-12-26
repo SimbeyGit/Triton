@@ -406,6 +406,43 @@ static void VerifySnapshotCallback (View& view, bool mixed)
 	wprintf(L"PASS snapshot in cancelable native submit callback and script interface isolation\n");
 }
 
+static void SetNativeError (CSink* sink, const TritonElementEvent*)
+{
+	ITritonCustomValidity* field = static_cast<ITritonCustomValidity*>(sink->context);
+	if(1 == sink->count)
+	{
+		REQUIRE(S_OK == field->SetCustomValidity(CStackBSTR(L"Private host error")));
+	}
+	else
+	{
+		REQUIRE(E_ACCESSDENIED == field->SetCustomValidity(NULL));
+	}
+}
+
+static void VerifyCustomValidity (View& view, bool mixed)
+{
+	Element line(view.dom, L"line");
+	TStackRef<ITritonCustomValidity> field;
+	TStackRef<CSink> sink;
+	CStackBSTR message;
+	REQUIRE(S_OK == view.text.QueryInterface(&field));
+	sink.Attach(__new CSink);
+	sink->during = SetNativeError;
+	sink->context = static_cast<ITritonCustomValidity*>(field);
+	line.Add(TritonEventClick, sink, TritonIncludeSynthetic);
+	REQUIRE(S_OK == line.html->click() && 1 == sink->count);
+	if(mixed)
+	{
+		Command(view, L"custom");
+		REQUIRE(2 == sink->count);
+		view.CheckValue(L"invalid");
+	}
+	REQUIRE(S_OK == field->GetCustomValidity(&message) && !lstrcmpW(message, L"Private host error"));
+	REQUIRE(S_OK == field->SetCustomValidity(NULL));
+	line.Remove(TritonEventClick, sink);
+	wprintf(L"PASS custom validity native callback, selector state, private message and script boundary\n");
+}
+
 static void SetLiveLimit (CSink* sink, const TritonElementEvent*)
 {
 	ITritonControlConstraints* rules = static_cast<ITritonControlConstraints*>(sink->context);
@@ -477,7 +514,14 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	REQUIRE(S_OK == form.html.QueryInterface(&source));
 	REQUIRE(E_INVALIDARG == source->GetFormDataSnapshot(foreignSubmit.html, &rejected) && !rejected);
 	REQUIRE(S_OK == source->GetFormDataSnapshot(NULL, &retained));
+	TStackRef<ITritonCustomValidity> custom;
+	CStackBSTR message;
+	REQUIRE(S_OK == owner.text.QueryInterface(&custom));
+	REQUIRE(S_OK == custom->SetCustomValidity(value));
 	REQUIRE(S_OK == edit->put_designMode(CStackBSTR(L"On")));
+	REQUIRE(FAILED(custom->GetCustomValidity(&message)) && !message);
+	REQUIRE(FAILED(custom->SetCustomValidity(NULL)));
+	custom.Release();
 	REQUIRE(FAILED(source->GetFormDataSnapshot(NULL, &rejected)) && !rejected);
 	source.Release();
 	Element designForm(owner.dom, L"form");
@@ -488,6 +532,9 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	REQUIRE(FAILED(rules->put_required(VARIANT_FALSE)));
 	rules.Release();
 	Element designField(owner.dom, L"text");
+	REQUIRE(S_OK == designField.html.QueryInterface(&custom));
+	REQUIRE(FAILED(custom->GetCustomValidity(&message)) && !message);
+	REQUIRE(FAILED(custom->SetCustomValidity(value)));
 	REQUIRE(S_OK == designField.html.QueryInterface(&rules));
 	REQUIRE(FAILED(rules->put_minLength(2)));
 	REQUIRE(FAILED(style->put_display(CStackBSTR(L"none"))));
@@ -524,6 +571,10 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 		"<style id='css'>.wide{width:123px}</style><div id='line'><b>A</b>old<i>B</i></div>"
 		"<dialog id='shared'></dialog><script>var line=document.getElementById('line');"
 		"function tritonCommand(x){"
+		"if(x==='custom'){var field=document.getElementById('text');"
+		"field.value=field.matches(':invalid')&&typeof field.GetCustomValidity==='undefined'&&"
+		"typeof field.SetCustomValidity==='undefined'&&typeof field.setCustomValidity==='undefined'&&"
+		"typeof field.validationMessage==='undefined'?'invalid':'unexpected';line.click();return;}"
 		"if(x==='snapshot'){var f=document.getElementById('form');"
 		"document.getElementById('text').value=typeof f.GetFormDataSnapshot==='undefined'&&"
 		"typeof f.getFormDataSnapshot==='undefined'?'script':'unexpected';return;}"
@@ -562,6 +613,7 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 	VerifyFragment(view);
 	VerifyMarkup(view);
 	VerifySnapshotCallback(view, mixed);
+	VerifyCustomValidity(view, mixed);
 	TStackRef<ITritonControlConstraints> constraints;
 	REQUIRE(S_OK == view.text.QueryInterface(&constraints));
 	{
@@ -635,6 +687,10 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 		view.CheckValue(L"host");
 		REQUIRE(S_OK == dialog->get_returnValue(&result) && !lstrcmpW(result, L"script"));
 		REQUIRE(S_OK == view.session->RevokeScript());
+		TStackRef<ITritonCustomValidity> custom;
+		REQUIRE(S_OK == view.text.QueryInterface(&custom));
+		REQUIRE(S_OK == custom->SetCustomValidity(CStackBSTR(L"After revocation")));
+		REQUIRE(S_OK == custom->SetCustomValidity(NULL));
 		Element form(view.dom, L"form");
 		TStackRef<ITritonFormDataSource> data;
 		TStackRef<ITritonFormDataSnapshot> entries;

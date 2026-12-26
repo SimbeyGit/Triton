@@ -1174,6 +1174,16 @@ HRESULT CTritonForms::Reset (sysint form, TritonEventOrigin origin)
 			Check(SetValue(i, field.defaultValue));
 		}
 	}
+	// Keep host errors intact if the reset was canceled or a value failed.
+	for(sysint i = 0; i < m_fields.Length(); ++i)
+	{
+		TritonFormControl& field = *m_fields[i];
+		if(field.form == form && field.customError)
+		{
+			field.customError.Clear();
+			Changed(i);
+		}
+	}
 
 Cleanup:
 	if(active)
@@ -2097,6 +2107,10 @@ HRESULT CTritonFormValidation::Evaluate (sysint index, TritonControlValidity& re
 		{
 			result.reasons = TritonValidityValueMissing;
 		}
+	}
+	if(field.customError)
+	{
+		result.reasons |= TritonValidityCustomError;
 	}
 
 Cleanup:

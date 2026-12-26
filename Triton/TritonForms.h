@@ -148,6 +148,7 @@ struct TritonFormControl
 	CStackBSTR caption;
 	CStackBSTR placeholder;
 	CStackBSTR filePath;
+	CStackBSTR customError;
 	CStackBSTR minimum;
 	CStackBSTR maximum;
 	CStackBSTR step;

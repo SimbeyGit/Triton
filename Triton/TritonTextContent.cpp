@@ -243,6 +243,7 @@ SIZE_T CTritonTextContent::ProjectionPayload () const
 		{
 			const TritonFormControl& field = m_srForms->Control(i);
 			bytes += sizeof(field) + SysStringByteLen(field.value) + SysStringByteLen(field.defaultValue) + field.name.OverrideBytes();
+			bytes += SysStringByteLen(field.customError);
 			for(sysint j = 0; j < field.choices.Length(); ++j)
 			{
 				bytes += field.choices[j]->Payload();
@@ -502,6 +503,12 @@ HRESULT CTritonTextContent::CopyLiveControl (CTritonTextContent& next, sysint i,
 		{
 			Check(field.name.CopyOverride(oldField.name));
 			Check(field.defaultValue.CopyOverride(oldField.defaultValue));
+			if(oldField.customError)
+			{
+				BSTR message = SysAllocStringLen(oldField.customError, SysStringLen(oldField.customError));
+				CheckAlloc(message);
+				field.customError.Attach(message);
+			}
 			if(oldField.fDefaultCheckedOverride)
 			{
 				field.fDefaultCheckedOverride = true;
