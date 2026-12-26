@@ -86,6 +86,13 @@ VOID CTritonControl::FormControlChanged (sysint field)
 	CTritonForms* forms = m_srDocument ? m_srDocument->GetTextContent()->Forms() : NULL;
 	if(forms && field >= 0 && field < forms->ControlCount() && forms->Control(field).IsWindowless())
 	{
+		// A live size or multiple change can turn the open dropdown into a list.
+		const TritonFormControl& changed = forms->Control(field);
+		if(m_picker.identity && changed.IsListBox() &&
+			m_picker.identity == m_srDocument->GetTextContent()->GetElement(changed.element).editId)
+		{
+			CloseFormPicker();
+		}
 		++m_srDocument->m_pointerState.formRevision;
 		NotifyAccessibility(TritonAccessibleFormState);
 		if(forms->Control(field).IsPicker())

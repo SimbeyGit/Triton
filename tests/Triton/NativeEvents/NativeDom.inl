@@ -443,6 +443,38 @@ static void VerifyCustomValidity (View& view, bool mixed)
 	wprintf(L"PASS custom validity native callback, selector state, private message and script boundary\n");
 }
 
+static void SetSelectSize (CSink* sink, const TritonElementEvent*)
+{
+	IHTMLSelectElement* select = static_cast<IHTMLSelectElement*>(sink->context);
+	HRESULT hr = select->put_size(1 == sink->count ? 3 : 5);
+	REQUIRE((1 == sink->count ? S_OK : E_ACCESSDENIED) == hr);
+}
+
+static void VerifySelectSize (View& view, bool mixed)
+{
+	Element line(view.dom, L"line");
+	Element list(view.dom, L"sizes");
+	TStackRef<IHTMLSelectElement> select;
+	TStackRef<CSink> sink;
+	LONG rows;
+	REQUIRE(S_OK == list.html.QueryInterface(&select));
+	sink.Attach(__new CSink);
+	sink->during = SetSelectSize;
+	sink->context = static_cast<IHTMLSelectElement*>(select);
+	line.Add(TritonEventClick, sink, TritonIncludeSynthetic);
+	REQUIRE(S_OK == line.html->click() && 1 == sink->count);
+	REQUIRE(S_OK == select->get_size(&rows) && 3 == rows);
+	if(mixed)
+	{
+		Command(view, L"sizes");
+		REQUIRE(2 == sink->count);
+		view.CheckValue(L"3");
+		REQUIRE(S_OK == select->get_size(&rows) && 3 == rows);
+	}
+	line.Remove(TritonEventClick, sink);
+	wprintf(L"PASS select size native callback, reflected attribute and script write isolation\n");
+}
+
 static void SetLiveLimit (CSink* sink, const TritonElementEvent*)
 {
 	ITritonControlConstraints* rules = static_cast<ITritonControlConstraints*>(sink->context);
@@ -454,7 +486,7 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 {
 	View owner(factory);
 	View foreign(factory);
-	owner.Load(SLP(FORM "<div id='output'>authored</div>"));
+	owner.Load(SLP(FORM "<div id='output'>authored</div><select id='sizes'><option>A</option></select>"));
 	foreign.Load(SLP(FORM));
 	Element output(owner.dom, L"output");
 	Element foreignField(foreign.dom, L"text");
@@ -518,7 +550,19 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	CStackBSTR message;
 	REQUIRE(S_OK == owner.text.QueryInterface(&custom));
 	REQUIRE(S_OK == custom->SetCustomValidity(value));
+	Element sizes(owner.dom, L"sizes");
+	TStackRef<IHTMLSelectElement> select;
+	LONG rows;
+	REQUIRE(S_OK == sizes.html.QueryInterface(&select));
+	REQUIRE(S_OK == select->put_size(3));
 	REQUIRE(S_OK == edit->put_designMode(CStackBSTR(L"On")));
+	REQUIRE(FAILED(select->get_size(&rows)) && !rows);
+	REQUIRE(FAILED(select->put_size(5)));
+	select.Release();
+	Element designSelect(owner.dom, L"sizes");
+	REQUIRE(S_OK == designSelect.html.QueryInterface(&select));
+	REQUIRE(FAILED(select->get_size(&rows)) && !rows);
+	REQUIRE(FAILED(select->put_size(5)));
 	REQUIRE(FAILED(custom->GetCustomValidity(&message)) && !message);
 	REQUIRE(FAILED(custom->SetCustomValidity(NULL)));
 	custom.Release();
@@ -569,8 +613,12 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 	static const char markup[] = FORM
 		"<div id='markup'></div><table><tbody id='rows'></tbody></table>"
 		"<style id='css'>.wide{width:123px}</style><div id='line'><b>A</b>old<i>B</i></div>"
+		"<select id='sizes'><option>A</option></select>"
 		"<dialog id='shared'></dialog><script>var line=document.getElementById('line');"
 		"function tritonCommand(x){"
+		"if(x==='sizes'){var list=document.getElementById('sizes');"
+		"try{list.setAttribute('size','9');}catch(err){}"
+		"document.getElementById('text').value=list.getAttribute('size');line.click();return;}"
 		"if(x==='custom'){var field=document.getElementById('text');"
 		"field.value=field.matches(':invalid')&&typeof field.GetCustomValidity==='undefined'&&"
 		"typeof field.SetCustomValidity==='undefined'&&typeof field.setCustomValidity==='undefined'&&"
@@ -614,6 +662,7 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 	VerifyMarkup(view);
 	VerifySnapshotCallback(view, mixed);
 	VerifyCustomValidity(view, mixed);
+	VerifySelectSize(view, mixed);
 	TStackRef<ITritonControlConstraints> constraints;
 	REQUIRE(S_OK == view.text.QueryInterface(&constraints));
 	{
@@ -687,6 +736,10 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 		view.CheckValue(L"host");
 		REQUIRE(S_OK == dialog->get_returnValue(&result) && !lstrcmpW(result, L"script"));
 		REQUIRE(S_OK == view.session->RevokeScript());
+		Element sizes(view.dom, L"sizes");
+		TStackRef<IHTMLSelectElement> select;
+		REQUIRE(S_OK == sizes.html.QueryInterface(&select));
+		REQUIRE(S_OK == select->put_size(0));
 		TStackRef<ITritonCustomValidity> custom;
 		REQUIRE(S_OK == view.text.QueryInterface(&custom));
 		REQUIRE(S_OK == custom->SetCustomValidity(CStackBSTR(L"After revocation")));

@@ -81,6 +81,7 @@ struct TritonFormOptions
 };
 
 const LONG TritonMaxOptions = 4096;
+const LONG TritonMaxSelectRows = 100;
 const LONG TritonMaxFieldLength = 32767;
 
 struct TritonFormOption

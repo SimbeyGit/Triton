@@ -145,6 +145,13 @@ static HRESULT CheckInertBranch (CTritonDomArena* arena, const GumboNode* node, 
 				UINT index = 0;
 				Check(sheet.Inline(InlineReplace, "", "", attr->value, false, index, safe));
 			}
+			else if(NativeSubtree == source && GUMBO_TAG_SELECT == e.tag && !strcmp(attr->name, "size"))
+			{
+				// Only a bounded select row count can travel with a native subtree.
+				PSTR end;
+				LONG rows = strtol(attr->value, &end, 10);
+				CheckIf(*end || rows < 1 || rows > TritonMaxSelectRows, E_ACCESSDENIED);
+			}
 			else if(NativeSubtree == source && !strcmp(attr->name, "tabindex"))
 			{
 				// Allow a numeric tab stop to travel with its element. The markup

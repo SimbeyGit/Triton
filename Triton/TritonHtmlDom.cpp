@@ -766,6 +766,7 @@ private:
 
 	HRESULT EditChoice (CTritonDomBinding* added, GumboNode* option);
 	HRESULT SetChoiceFlag (bool enabled);
+	HRESULT WriteChoiceAttribute (PCWSTR key, BSTR value, bool clear);
 
 	HRESULT CheckFieldAccess (bool write = true) const
 	{
@@ -1585,6 +1586,8 @@ public:
 	IFACEMETHOD(put_text)(BSTR value);
 
 	IFACEMETHOD(put_length)(LONG length);
+	IFACEMETHOD(get_size)(LONG* value);
+	IFACEMETHOD(put_size)(LONG value);
 
 	IFACEMETHODIMP put_multiple (VARIANT_BOOL value)
 	{
@@ -4299,27 +4302,22 @@ Cleanup:
 	return hr;
 }
 
-HRESULT CTritonHtmlElement::SetChoiceFlag (bool enabled)
+// Only the typed choice setters supply attribute names and values here.
+// Rebuild the live or detached select before committing its new attributes.
+HRESULT CTritonHtmlElement::WriteChoiceAttribute (PCWSTR key, BSTR value, bool clear)
 {
 	HRESULT hr;
 	TStackRef<CTritonHtmlElement> self(this);
 	TritonLiveBatch batch = {0};
 	VARIANT_BOOL removed;
-	Check(CheckFieldAccess());
-	const bool option = Entry().iOption >= 0;
-	CheckIf(!ChoiceTag(m_node, option ? GUMBO_TAG_OPTION : GUMBO_TAG_SELECT), E_INVALIDARG);
-	CheckIf(!m_arena->Detached() && !ChoiceContainer(option ? m_node->parent : m_node), E_ACCESSDENIED);
-	CheckIfIgnore(enabled == (NULL != gumbo_get_attribute(&m_node->v.element.attributes, option ? "disabled" : "multiple")), S_OK);
+	CStackBSTR name(key);
+	CheckAlloc(name);
 	{
-		// The property reflects a single boolean attribute. Keep the generic
-		// attribute policy closed and rebuild inherited state and layout.
-		CStackBSTR name(option ? L"disabled" : L"multiple");
-		CheckAlloc(name);
 		CTritonDomArena* arena = m_arena;
 		CTritonDomEditScope storage(arena);
 		GumboNode* node = m_node;
 		GumboVector original = node->v.element.attributes;
-		Check(WriteDomAttribute(arena, node, name, NULL, 0, enabled ? NULL : &removed, &batch));
+		Check(WriteDomAttribute(arena, node, name, value, 0, clear ? &removed : NULL, &batch));
 		hr = PublishChoices(arena);
 		if(FAILED(hr))
 		{
@@ -4331,6 +4329,70 @@ HRESULT CTritonHtmlElement::SetChoiceFlag (bool enabled)
 	{
 		m_srContent->Forms()->Changed(Entry().iField);
 	}
+
+Cleanup:
+	return hr;
+}
+
+HRESULT CTritonHtmlElement::SetChoiceFlag (bool enabled)
+{
+	HRESULT hr;
+	Check(CheckFieldAccess());
+	const bool option = Entry().iOption >= 0;
+	CheckIf(!ChoiceTag(m_node, option ? GUMBO_TAG_OPTION : GUMBO_TAG_SELECT), E_INVALIDARG);
+	CheckIf(!m_arena->Detached() && !ChoiceContainer(option ? m_node->parent : m_node), E_ACCESSDENIED);
+	CheckIfIgnore(enabled == (NULL != gumbo_get_attribute(&m_node->v.element.attributes, option ? "disabled" : "multiple")), S_OK);
+	hr = WriteChoiceAttribute(option ? L"disabled" : L"multiple", NULL, !enabled);
+
+Cleanup:
+	return hr;
+}
+
+// IHTMLInputElement shares these signatures. Its size denotes a text width.
+IFACEMETHODIMP CTritonHtmlElement::get_size (LONG* value)
+{
+	HRESULT hr;
+	CheckIf(!value, E_POINTER);
+	*value = 0;
+	Check(CheckFieldAccess(false));
+	CheckIf(Entry().tag != GUMBO_TAG_SELECT, E_NOTIMPL);
+	CheckIf(!m_arena->owner->document->IsNativeDomActive(), OLE_E_NOT_INPLACEACTIVE);
+	*value = Field().rows;
+
+Cleanup:
+	return hr;
+}
+
+IFACEMETHODIMP CTritonHtmlElement::put_size (LONG value)
+{
+	HRESULT hr;
+	CStackBSTR text;
+	Check(CheckFieldAccess());
+	CheckIf(!ChoiceTag(m_node, GUMBO_TAG_SELECT), E_NOTIMPL);
+	CheckIf(value < 0 || value > TritonMaxSelectRows, E_INVALIDARG);
+	CheckIf(!m_arena->Detached() && !ChoiceContainer(m_node), E_ACCESSDENIED);
+	// Explicit size=1 and an absent size look alike until multiple changes.
+	// Zero removes the attribute so the mode determines the default again.
+	const GumboAttribute* attr = gumbo_get_attribute(&m_node->v.element.attributes, "size");
+	if(value)
+	{
+		WCHAR buffer[8];
+		INT length;
+		Check(Formatting::TPrintF(buffer, ARRAYSIZE(buffer), &length, L"%d", static_cast<INT>(value)));
+		if(attr)
+		{
+			CStackBSTR current;
+			Check(TritonUtf8ToBstr(attr->value, TStrLenChecked(attr->value), &current));
+			CheckIfIgnore(!lstrcmpW(current, buffer), S_OK);
+		}
+		text.Attach(SysAllocStringLen(buffer, length));
+		CheckAlloc(text);
+	}
+	else
+	{
+		CheckIfIgnore(!attr, S_OK);
+	}
+	hr = WriteChoiceAttribute(L"size", text, !value);
 
 Cleanup:
 	return hr;

@@ -3426,6 +3426,329 @@ Cleanup:
 	return hr;
 }
 
+static HRESULT CheckSelectRows (IHTMLSelectElement* select, LONG expected, PCWSTR attribute)
+{
+	HRESULT hr;
+	TStackRef<IHTMLElement> element;
+	VARIANT size = {0};
+	LONG value;
+	Check(select->QueryInterface(&element));
+	VerifyShell(S_OK == select->get_size(&value) && value == expected);
+	Check(element->getAttribute(CStackBSTR(L"size"), 0, &size));
+	if(attribute)
+	{
+		VerifyShell(VT_BSTR == size.vt && !lstrcmpW(attribute, size.bstrVal));
+	}
+	else
+	{
+		VerifyShell(VT_NULL == size.vt);
+	}
+
+Cleanup:
+	VariantClear(&size);
+	return hr;
+}
+
+static HRESULT CheckSelectEntry (ITritonFormDataSource* source, PCWSTR expected)
+{
+	HRESULT hr;
+	LONG count;
+	TStackRef<ITritonFormDataSnapshot> snapshot;
+	Check(source->GetFormDataSnapshot(NULL, &snapshot));
+	VerifyShell(S_OK == snapshot->get_length(&count) && count == (expected ? 2 : 1));
+	if(expected)
+	{
+		Check(CheckFormEntry(snapshot, 1, L"color", expected));
+	}
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT TestLimitDispatch (IHTMLElement* element, LPOLESTR property, LONG clear);
+
+static HRESULT TestSelectPresentation (IHTMLDocument2* document, IHTMLDocument3* dom, HWND window, IHTMLSelectElement* select)
+{
+	static const DWORD kinds[] = {TritonEventInput, TritonEventChange, TritonEventInvalid};
+	HRESULT hr;
+	TStackRef<IHTMLElement> element;
+	TStackRef<IHTMLElement2> focus;
+	TStackRef<IHTMLOptionElement> first;
+	TStackRef<IDispatch> options;
+	TStackRef<IHTMLElementCollection> collection;
+	TStackRef<ITritonCustomValidity> custom;
+	TStackRef<ITritonHtmlFormElement> commands;
+	TStackRef<ITritonFormDataSource> source;
+	TStackRef<ITritonElementEvents> events;
+	TStackRef<ITritonElementEvents> formEvents;
+	TStackRef<CCustomValiditySink> sink;
+	CStackBSTR message;
+	VARIANT_BOOL state;
+	LONG dropdownHeight;
+	LONG listHeight;
+	LONG value;
+	Check(select->QueryInterface(&element));
+	Check(element.QueryInterface(&focus));
+	Check(element.QueryInterface(&custom));
+	Check(FindField(dom, L"empty", &first));
+	Check(select->get_options(&options));
+	Check(options.QueryInterface(&collection));
+	Check(FindField(dom, L"form", &commands));
+	Check(commands.QueryInterface(&source));
+	Check(element.QueryInterface(&events));
+	Check(commands.QueryInterface(&formEvents));
+	sink.Attach(__new CCustomValiditySink);
+	CheckAlloc(sink);
+	for(UINT i = 0; i < ARRAYSIZE(kinds); ++i)
+	{
+		Check(events->AddEventListener(kinds[i], sink, TritonCapture | TritonIncludeSynthetic));
+	}
+	Check(formEvents->AddEventListener(TritonEventSubmit, sink, TritonIncludeSynthetic));
+	Check(focus->focus());
+	SendMessageW(window, WM_PAINT, 0, 0);
+	VerifyShell(HostFocus(document, L"list"));
+	VerifyShell(S_OK == element->get_offsetHeight(&dropdownHeight) && dropdownHeight > 0);
+	Check(CheckSelectRows(select, 1, NULL));
+	Check(CheckSelectEntry(source, L""));
+	Check(custom->SetCustomValidity(CStackBSTR(L"Reserved")));
+	Check(CheckFieldValidity(dom, L"list", true, true, TritonValidityValueMissing | TritonValidityCustomError));
+	NavigationKey(window, VK_F4);
+	VerifyShell(SendMessageW(window, WM_GETDLGCODE, 0, 0) & DLGC_WANTALLKEYS);
+	VerifyShell(E_INVALIDARG == select->put_size(101));
+	VerifyShell(SendMessageW(window, WM_GETDLGCODE, 0, 0) & DLGC_WANTALLKEYS);
+	Check(select->put_size(3));
+	VerifyShell(!(SendMessageW(window, WM_GETDLGCODE, 0, 0) & DLGC_WANTALLKEYS));
+	SendMessageW(window, WM_PAINT, 0, 0);
+	VerifyShell(S_OK == element->get_offsetHeight(&listHeight) && listHeight > dropdownHeight);
+	Check(CheckSelectRows(select, 3, L"3"));
+	Check(CheckFieldValidity(dom, L"list", true, true, TritonValidityCustomError));
+	Check(CheckSelectEntry(source, L""));
+	Check(select->put_size(1));
+	Check(CheckFieldValidity(dom, L"list", true, true, TritonValidityValueMissing | TritonValidityCustomError));
+	VerifyShell(S_OK == custom->GetCustomValidity(&message) && !lstrcmpW(message, L"Reserved"));
+	VerifyShell(S_OK == first->get_selected(&state) && state);
+	VerifyShell(S_OK == collection->get_length(&value) && 6 == value);
+	VerifyShell(S_OK == select->get_selectedIndex(&value) && !value && HostFocus(document, L"list"));
+	VerifyShell(!sink->calls[TritonEventInput] && !sink->calls[TritonEventChange] && !sink->calls[TritonEventInvalid]);
+	wprintf(L"PASS select size live layout, picker dismissal, focus, retained options, custom errors and snapshot\n");
+
+	Check(custom->SetCustomValidity(NULL));
+	Check(CheckFieldValidity(dom, L"list", true, true, TritonValidityValueMissing));
+	SendMessageW(window, WM_PAINT, 0, 0);
+	Check(CheckBoxBounds(dom, L"mark", 0, 70));
+	VerifyShell(S_OK == commands->CheckValidity(&state) && !state);
+	VerifyShell(S_FALSE == commands->RequestSubmit(NULL) && 2 == sink->calls[TritonEventInvalid]);
+	VerifyShell(!sink->calls[TritonEventSubmit]);
+	Check(select->put_size(3));
+	Check(CheckFieldValidity(dom, L"list", true, true, 0));
+	SendMessageW(window, WM_PAINT, 0, 0);
+	Check(CheckBoxBounds(dom, L"mark", 0, 20));
+	VerifyShell(S_OK == commands->CheckValidity(&state) && state);
+	VerifyShell(S_FALSE == commands->RequestSubmit(NULL) && 1 == sink->calls[TritonEventSubmit]);
+	VerifyShell(2 == sink->calls[TritonEventInvalid]);
+	NavigationKey(window, VK_NEXT);
+	VerifyShell(S_OK == select->get_selectedIndex(&value) && 3 == value);
+	Check(CheckSelectEntry(source, L"C"));
+	Check(select->put_size(2));
+	VerifyShell(S_OK == select->get_selectedIndex(&value) && 3 == value);
+	NavigationKey(window, VK_PRIOR);
+	VerifyShell(S_OK == select->get_selectedIndex(&value) && 1 == value);
+	VerifyShell(2 == sink->calls[TritonEventInput] && 2 == sink->calls[TritonEventChange]);
+	Check(select->put_size(1));
+	SendMessageW(window, WM_PAINT, 0, 0);
+	VerifyShell(S_OK == element->get_offsetHeight(&value) && value == dropdownHeight);
+	Check(CheckSelectEntry(source, L"A"));
+	VerifyShell(S_OK == first->get_selected(&state) && !state);
+	VerifyShell(S_OK == first->get_defaultSelected(&state) && state);
+	wprintf(L"PASS select size placeholder CSS, validated submission, keyboard paging and event delivery\n");
+
+Cleanup:
+	return hr;
+}
+
+static DWORD WINAPI WrongThreadSelectSize (void* data)
+{
+	IHTMLSelectElement* select = static_cast<IHTMLSelectElement*>(data);
+	LONG rows = -1;
+	return RPC_E_WRONG_THREAD == select->get_size(&rows) && !rows &&
+		RPC_E_WRONG_THREAD == select->put_size(5);
+}
+
+static HRESULT TestSelectDefaults (IHTMLDocument3* dom, IHTMLSelectElement* select)
+{
+	HRESULT hr;
+	TStackRef<IHTMLFormElement> form;
+	TStackRef<IHTMLElement> element;
+	TStackRef<IHTMLInputElement> input;
+	TStackRef<IHTMLOptionElement> first;
+	TStackRef<IHTMLOptionElement> second;
+	TStackRef<ITritonFormDataSource> source;
+	TStackRef<ITritonFormDataSnapshot> snapshot;
+	OLECHAR property[] = L"size";
+	CStackBSTR key(L"size");
+	CStackBSTR text(L"7");
+	VARIANT attr = {VT_BSTR};
+	VARIANT_BOOL state;
+	LONG value;
+	HANDLE thread = NULL;
+	DWORD code;
+	Check(FindField(dom, L"form", &form));
+	Check(FindField(dom, L"width", &input));
+	Check(FindField(dom, L"empty", &first));
+	Check(FindField(dom, L"a", &second));
+	Check(form.QueryInterface(&source));
+	Check(select->QueryInterface(&element));
+	VerifyShell(E_POINTER == select->get_size(NULL));
+	VerifyShell(E_NOTIMPL == input->get_size(&value) && E_NOTIMPL == input->put_size(5));
+	attr.bstrVal = text;
+	VerifyShell(E_ACCESSDENIED == element->setAttribute(key, attr, 0));
+	VerifyShell(E_ACCESSDENIED == element->removeAttribute(key, 0, &state));
+	Check(CheckSelectRows(select, 1, L"1"));
+	Check(select->put_selectedIndex(-1));
+	Check(select->put_size(3));
+	Check(select->put_size(0));
+	Check(CheckSelectRows(select, 1, NULL));
+	VerifyShell(S_OK == select->get_selectedIndex(&value) && -1 == value);
+	Check(CheckSelectEntry(source, NULL));
+	Check(form->reset());
+	VerifyShell(S_OK == select->get_selectedIndex(&value) && !value);
+	// Explicit one must not be optimized away when the current default is one.
+	Check(select->put_size(1));
+	Check(select->put_multiple(VARIANT_TRUE));
+	Check(CheckSelectRows(select, 1, L"1"));
+	Check(second->put_selected(VARIANT_TRUE));
+	Check(select->put_size(0));
+	Check(CheckSelectRows(select, 4, NULL));
+	Check(select->put_size(2));
+	Check(source->GetFormDataSnapshot(NULL, &snapshot));
+	VerifyShell(S_OK == snapshot->get_length(&value) && 3 == value);
+	Check(CheckFormEntry(snapshot, 1, L"color", L""));
+	Check(CheckFormEntry(snapshot, 2, L"color", L"A"));
+	Check(second->put_defaultSelected(VARIANT_TRUE));
+	Check(select->put_size(3));
+	Check(select->put_selectedIndex(-1));
+	Check(form->reset());
+	Check(CheckSelectRows(select, 3, L"3"));
+	VerifyShell(S_OK == first->get_selected(&state) && state);
+	VerifyShell(S_OK == second->get_selected(&state) && state);
+	Check(select->put_multiple(VARIANT_FALSE));
+	Check(CheckSelectRows(select, 3, L"3"));
+	VerifyShell(S_OK == select->get_selectedIndex(&value) && 1 == value);
+	Check(select->put_size(0));
+	Check(CheckSelectRows(select, 1, NULL));
+	wprintf(L"PASS select size explicit and automatic rows, multiple values, cleared selection and Reset defaults\n");
+
+	Check(select->put_size(100));
+	VerifyShell(E_INVALIDARG == select->put_size(-1));
+	VerifyShell(E_INVALIDARG == select->put_size(101));
+	thread = CreateThread(NULL, 0, WrongThreadSelectSize, select, 0, NULL);
+	VerifyShell(thread && WAIT_OBJECT_0 == WaitForSingleObject(thread, INFINITE));
+	VerifyShell(GetExitCodeThread(thread, &code) && 1 == code);
+	Check(CheckSelectRows(select, 100, L"100"));
+	Check(TestLimitDispatch(element, property, 0));
+	Check(CheckSelectRows(select, 1, NULL));
+	Check(CheckSelectEntry(source, L"A"));
+	wprintf(L"PASS select size Automation, limits, rejected writes, thread ownership, generic attribute and input isolation\n");
+
+Cleanup:
+	if(thread)
+	{
+		CloseHandle(thread);
+	}
+	return hr;
+}
+
+static HRESULT TestSelectSize (IOleObject* control, HWND window)
+{
+	static const WCHAR html[] = L"<!doctype html><style>body{margin:0}#mark{width:20px;height:8px}"
+		L"#list:invalid + #mark{width:70px}</style><form id='form'><div id='holder'>"
+		L"<select id='list' name='color' required><option id='empty' value='' selected>Choose</option>"
+		L"<option id='a'>A</option><option>B</option><option>C</option><option>D</option><option>E</option>"
+		L"</select><div id='mark'></div></div></form><input id='width' size='12'>"
+		L"<div id='container'><select id='movable'><option>A</option><option>B</option></select>"
+		L"<select id='oversize' size='101'><option>A</option></select></div><div id='status'></div>";
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> dispatch;
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<ITritonAuthoredMarkup> authored;
+	TStackRef<IPersistStreamInit> persist;
+	TStackRef<IHTMLSelectElement> select;
+	TStackRef<IHTMLDOMNode> parent;
+	TStackRef<IHTMLDOMNode> child;
+	TStackRef<IHTMLDOMNode> moved;
+	TStackRef<IHTMLElement> output;
+	CStackBSTR before;
+	CStackBSTR original;
+	CStackBSTR after;
+	CStackBSTR saved;
+	VARIANT_BOOL state;
+	LONG value;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(html), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&document));
+	Check(dispatch.QueryInterface(&dom));
+	Check(dispatch.QueryInterface(&authored));
+	Check(dispatch.QueryInterface(&persist));
+	Check(authored->CopyAuthoredMarkup(&before, &original));
+	Check(FindField(dom, L"list", &select));
+	Check(TestSelectPresentation(document, dom, window, select));
+	Check(TestSelectDefaults(dom, select));
+	Check(FindField(dom, L"container", &parent));
+	Check(FindField(dom, L"status", &output));
+	VerifyShell(E_ACCESSDENIED == output->put_innerHTML(CStackBSTR(L"<select size='3'></select>")));
+	select.Release();
+	Check(FindField(dom, L"oversize", &select));
+	Check(CheckSelectRows(select, 100, L"101"));
+	Check(select.QueryInterface(&child));
+	Check(parent->removeChild(child, &moved));
+	moved.Release();
+	VerifyShell(E_ACCESSDENIED == parent->appendChild(child, &moved) && !moved);
+	Check(select->put_size(0));
+	Check(parent->appendChild(child, &moved));
+	moved.Release();
+	child.Release();
+	select.Release();
+	Check(FindField(dom, L"movable", &select));
+	Check(select->put_selectedIndex(1));
+	Check(select->put_size(3));
+	Check(select.QueryInterface(&child));
+	Check(parent->removeChild(child, &moved));
+	Check(CheckSelectRows(select, 3, L"3"));
+	Check(select->put_size(5));
+	Check(CheckSelectRows(select, 5, L"5"));
+	moved.Release();
+	Check(parent->appendChild(child, &moved));
+	Check(output->put_innerText(CStackBSTR(L"Done")));
+	Check(CheckSelectRows(select, 5, L"5"));
+	VerifyShell(S_OK == select->get_selectedIndex(&value) && 1 == value);
+	Check(authored->CopyAuthoredMarkup(&after, &saved));
+	VerifyShell(!lstrcmpW(before, after) && !lstrcmpW(original, saved));
+	VerifyShell(S_FALSE == persist->IsDirty() && !GetModuleHandleW(L"chakra.dll"));
+	VerifyShell(S_OK == document->queryCommandEnabled(CStackBSTR(L"Undo"), &state) && !state);
+	VerifyShell(S_OK == document->queryCommandEnabled(CStackBSTR(L"Redo"), &state) && !state);
+	Check(loader->LoadHtml(SLP(html), L"about:blank"));
+	PumpHostEvents();
+	VerifyShell(FAILED(select->get_size(&value)) && !value);
+	VerifyShell(FAILED(select->put_size(2)));
+	dispatch.Release();
+	dom.Release();
+	select.Release();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&dom));
+	Check(FindField(dom, L"list", &select));
+	Check(CheckSelectRows(select, 1, NULL));
+	wprintf(L"PASS select size detached edits, reinsertion, live rebuild, reload and authored history\n");
+
+Cleanup:
+	return hr;
+}
+
 struct SnapshotThreadCheck
 {
 	ITritonFormDataSource* source;
@@ -3690,11 +4013,9 @@ Cleanup:
 	return hr;
 }
 
-static HRESULT TestLimitDispatch (IHTMLElement* element)
+static HRESULT TestLimitDispatch (IHTMLElement* element, LPOLESTR property, LONG clear)
 {
 	HRESULT hr;
-	OLECHAR name[] = L"maxLength";
-	LPOLESTR property = name;
 	DISPID member;
 	DISPID put = DISPID_PROPERTYPUT;
 	VARIANT limit = {VT_I4};
@@ -3706,7 +4027,7 @@ static HRESULT TestLimitDispatch (IHTMLElement* element)
 	Check(element->Invoke(member, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYPUT, &args, NULL, NULL, NULL));
 	Check(element->Invoke(member, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYGET, &empty, &result, NULL, NULL));
 	VerifyShell(VT_I4 == result.vt && 5 == result.lVal);
-	limit.lVal = -1;
+	limit.lVal = clear;
 	Check(element->Invoke(member, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYPUT, &args, NULL, NULL, NULL));
 
 Cleanup:
@@ -3753,7 +4074,8 @@ static HRESULT TestLengthRules (IHTMLDocument2* document, IHTMLDocument3* dom, H
 	Check(events->AddEventListener(TritonEventInvalid, sink, options));
 	Check(events->AddEventListener(TritonEventSubmit, sink, options));
 	Check(events->AddEventListener(TritonEventFocus, sink, options));
-	Check(TestLimitDispatch(element));
+	OLECHAR property[] = L"maxLength";
+	Check(TestLimitDispatch(element, property, -1));
 	VerifyShell(E_POINTER == input->get_maxLength(NULL) && E_POINTER == rules->get_required(NULL));
 	VerifyShell(S_OK == input->get_maxLength(&length) && -1 == length);
 	VerifyShell(S_OK == rules->get_minLength(&length) && -1 == length);
@@ -5139,6 +5461,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	Check(TestElementPress(srObject, hwndChild));
 	Check(TestNativeStyle(srObject));
 	Check(TestCustomValidity(srObject, hwndChild));
+	Check(TestSelectSize(srObject, hwndChild));
 	Check(TestNativeSnapshots(srObject));
 	Check(TestNativeConstraints(srObject, hwndChild));
 	Check(TestNativeValidity(srObject, hwndChild));

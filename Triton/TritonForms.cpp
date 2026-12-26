@@ -570,7 +570,7 @@ HRESULT CTritonForms::AddControl (const GumboNode* pNode, sysint element, sysint
 	else if(IsElement(pNode, GUMBO_TAG_SELECT))
 	{
 		pNew->kind = TritonFormControl::Select;
-		pNew->rows = IntegerAttribute(pNode, "size", pNew->fMultiple ? 4 : 1, 1, 100);
+		pNew->rows = IntegerAttribute(pNode, "size", pNew->fMultiple ? 4 : 1, 1, TritonMaxSelectRows);
 		name = pNew->fMultiple ? L"select-multiple" : L"select-one";
 		Check(ReadChoices(pNode, *pNew, false));
 		ResetChoices(*pNew);
