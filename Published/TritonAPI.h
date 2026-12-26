@@ -138,7 +138,10 @@ enum TritonElementEventKind
 	// in capture. All three are noncancelable.
 	TritonEventPointerMove = 28,
 	TritonEventPointerEnter = 29,
-	TritonEventPointerLeave = 30
+	TritonEventPointerLeave = 30,
+	// Trusted, bubbling and cancelable. Follows the second completed
+	// primary click on the same ordinary element in a Win32 double-click.
+	TritonEventDoubleClick = 31
 };
 
 enum TritonElementEventOptions

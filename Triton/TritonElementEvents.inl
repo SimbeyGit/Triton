@@ -36,7 +36,8 @@ static PCWSTR ElementEventName (DWORD kind)
 		{TritonEventClose, L"close"},
 		{TritonEventPointerMove, L"pointermove"},
 		{TritonEventPointerEnter, L"pointerenter"},
-		{TritonEventPointerLeave, L"pointerleave"}
+		{TritonEventPointerLeave, L"pointerleave"},
+		{TritonEventDoubleClick, L"dblclick"}
 	};
 	for(UINT i = 0; i < ARRAYSIZE(names); ++i)
 	{

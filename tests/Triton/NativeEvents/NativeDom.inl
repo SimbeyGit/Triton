@@ -485,6 +485,34 @@ static void VerifyNativeMotion (View& view, bool mixed)
 		view.CheckDenied(1);
 	}
 	wprintf(L"PASS pointer motion original sink and script authorization\n");
+
+	TStackRef<CSink> open;
+	open.Attach(__new CSink);
+	open->target = row.html;
+	open->current = row.html;
+	row.Add(TritonEventDoubleClick, open);
+	LPARAM point = MAKELPARAM(at.x + 4, at.y + 4);
+	SendMessageW(control, WM_LBUTTONDOWN, MK_LBUTTON, point);
+	SendMessageW(control, WM_LBUTTONUP, 0, point);
+	SendMessageW(control, WM_LBUTTONDBLCLK, MK_LBUTTON, point);
+	REQUIRE(!open->count);
+	SendMessageW(control, WM_LBUTTONUP, 0, point);
+	REQUIRE(1 == open->count && TritonEventDoubleClick == open->kind && TritonPhaseTarget == open->phase);
+	REQUIRE(TritonOriginPointer == open->origin && (open->state & TritonTrusted));
+	REQUIRE((open->state & TritonBubbles) && (open->state & TritonCancelable));
+	REQUIRE(!!(open->state & TritonDefaultPrevented) == mixed);
+	row.Remove(TritonEventDoubleClick, open);
+	if(mixed)
+	{
+		view.CheckValue(L"opened");
+		REQUIRE(S_OK == view.text->put_value(CStackBSTR(L"initial")));
+	}
+	else
+	{
+		view.CheckValue(L"initial");
+		view.CheckDenied(1);
+	}
+	wprintf(L"PASS double click original sink, trusted target and authorized script cancellation\n");
 }
 
 static void VerifySelectSize (View& view, bool mixed)
@@ -655,6 +683,8 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 		"<dialog id='shared'></dialog><script>var line=document.getElementById('line');"
 		"document.getElementById('motion').addEventListener('pointermove',function(e){"
 		"document.getElementById('text').value=e.isTrusted?'moved':'unexpected';});"
+		"document.getElementById('motion').addEventListener('dblclick',function(e){"
+		"document.getElementById('text').value=e.isTrusted?'opened':'unexpected';e.preventDefault();});"
 		"function tritonCommand(x){"
 		"if(x==='sizes'){var list=document.getElementById('sizes');"
 		"try{list.setAttribute('size','9');}catch(err){}"

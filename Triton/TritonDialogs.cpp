@@ -402,6 +402,7 @@ HRESULT CTritonDocument::OperateDialog (ULONG identity, DialogOperation operatio
 	if(currentModal != previousModal)
 	{
 		m_pointerListeners.ResetTarget();
+		control->m_clicks.Reset();
 		control->CloseFormPicker();
 		control->CancelSelectionDrag();
 		control->StopTextServices();

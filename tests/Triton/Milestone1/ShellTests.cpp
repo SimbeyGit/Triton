@@ -2930,6 +2930,306 @@ Cleanup:
 	return hr;
 }
 
+// D, U and C are bubbling down, up and click. A double-click produces
+// B in capture and b in bubble, both with the second release's details.
+class CDoubleClickSink : public CBaseUnknown, public ITritonElementEventSink2
+{
+	WCHAR m_trace[64];
+	UINT m_count;
+	LPARAM m_release;
+	WPARAM m_keys;
+	bool m_failed;
+
+public:
+	PCWSTR target;
+	DWORD cancel;
+	bool highlight;
+	bool replace;
+
+	CDoubleClickSink () : m_count(0), m_release(0), m_keys(0), m_failed(false), target(L"leaf"), cancel(0), highlight(false), replace(false)
+	{
+	}
+
+	IMP_BASE_UNKNOWN
+	BEGIN_UNK_MAP
+		UNK_INTERFACE(ITritonElementEventSink)
+		UNK_INTERFACE(ITritonElementEventSink2)
+	END_UNK_MAP
+
+	VOID Second (HWND window, LPARAM at, WPARAM keys = 0)
+	{
+		m_release = keys ? at + 1 : at;
+		m_keys = keys;
+		SendMessageW(window, WM_LBUTTONDBLCLK, MK_LBUTTON | keys, at);
+		SendMessageW(window, WM_LBUTTONUP, keys, m_release);
+	}
+
+	bool Expect (PCWSTR expected)
+	{
+		m_trace[m_count] = 0;
+		m_count = 0;
+		if(m_failed || lstrcmpW(m_trace, expected))
+		{
+			wprintf(L"Expected %s, got %s\n", expected, m_trace);
+			return false;
+		}
+		return true;
+	}
+
+	IFACEMETHODIMP OnElementEvent (const TritonElementEvent*, DWORD*)
+	{
+		m_failed = true;
+		return E_UNEXPECTED;
+	}
+
+	IFACEMETHODIMP OnElementEvent2 (const TritonElementEvent* info, const TritonElementEventDetails* data, DWORD* actions)
+	{
+		HRESULT hr = S_OK;
+		const bool capture = TritonPhaseCapture == info->phase;
+		VerifyShell(m_count + 1 < ARRAYSIZE(m_trace));
+		VerifyShell(HostElementId(info->currentTarget, L"list") && HostElementId(info->target, target));
+		VerifyShell(capture || TritonPhaseBubble == info->phase);
+		if(TritonOriginSynthetic == info->origin)
+		{
+			VerifyShell(TritonEventClick == info->kind && !(data->available & TritonHasPointer));
+			m_trace[m_count++] = L'S';
+			goto Cleanup;
+		}
+		VerifyShell(TritonOriginPointer == info->origin && (info->state & TritonTrusted));
+		VerifyShell((info->state & TritonBubbles) && (info->state & TritonCancelable));
+		VerifyShell((data->available & TritonHasPointer) && MK_LBUTTON == data->button);
+		if(TritonEventDoubleClick == info->kind)
+		{
+			VerifyShell(MAKELPARAM(data->clientX, data->clientY) == m_release);
+			VerifyShell(data->buttons == (m_keys & MK_RBUTTON));
+			VerifyShell(data->available & TritonHasModifiers);
+			VerifyShell(!!(data->modifiers & TritonModifierShift) == !!(m_keys & MK_SHIFT));
+			VerifyShell(!!(info->state & TritonDefaultPrevented) == (!capture && cancel == info->kind));
+			m_trace[m_count++] = capture ? L'B' : L'b';
+		}
+		else
+		{
+			VerifyShell(!capture);
+			m_trace[m_count++] = TritonEventPointerDown == info->kind ? L'D' : TritonEventPointerUp == info->kind ? L'U' : L'C';
+		}
+		if(cancel == info->kind)
+		{
+			*actions = TritonPreventDefault;
+		}
+		if(highlight && TritonEventClick == info->kind)
+		{
+			highlight = false;
+			Check(info->target->put_className(CStackBSTR(L"selected")));
+		}
+		if(replace && TritonEventClick == info->kind)
+		{
+			replace = false;
+			Check(info->target->put_outerHTML(CStackBSTR(L"<div id='leaf'></div>")));
+		}
+
+	Cleanup:
+		if(FAILED(hr))
+		{
+			m_failed = true;
+		}
+		return hr;
+	}
+};
+
+static HRESULT TestDoubleClick (IOleObject* control, HWND window)
+{
+	static const WCHAR html[] = L"<!doctype html><style>body{margin:0}#leaf,#other,#words{width:180px;height:36px;background:teal}.selected{color:navy}"
+		L"</style><div id='list'><div id='row' tabindex='0'><div id='leaf'></div></div>"
+		L"<div id='other'></div><div id='words'>Select this word</div><button id='cmd' type='button'>Run</button></div>"
+		L"<dialog id='modal'>Wait</dialog>";
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> dispatch;
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<ITritonElementEvents> events;
+	TStackRef<IHTMLElement> leaf;
+	TStackRef<ITritonHtmlDialogElement> modal;
+	TStackRef<IHTMLSelectionObject> selection;
+	TStackRef<IDispatch> selected;
+	TStackRef<IHTMLTxtRange> range;
+	TStackRef<ITritonAuthoredMarkup> authored;
+	TStackRef<IPersistStreamInit> persist;
+	TStackRef<CActivationSink> point;
+	TStackRef<CDoubleClickSink> sink;
+	CStackBSTR before;
+	CStackBSTR source;
+	CStackBSTR after;
+	CStackBSTR saved;
+	CStackBSTR text;
+	VARIANT_BOOL enabled;
+	LPARAM a;
+	LPARAM b;
+	LPARAM words;
+	LPARAM button;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(html), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&document));
+	Check(dispatch.QueryInterface(&dom));
+	Check(dispatch.QueryInterface(&authored));
+	Check(dispatch.QueryInterface(&persist));
+	Check(authored->CopyAuthoredMarkup(&before, &source));
+	Check(FindField(dom, L"list", &events));
+	Check(FindField(dom, L"leaf", &leaf));
+	Check(FindField(dom, L"modal", &modal));
+	point.Attach(__new CActivationSink);
+	CheckAlloc(point);
+	Check(ActivationPoint(document, dom, window, L"leaf", point));
+	a = point->point;
+	Check(ActivationPoint(document, dom, window, L"other", point));
+	b = point->point;
+	Check(ActivationPoint(document, dom, window, L"words", point));
+	words = point->point;
+	Check(ActivationPoint(document, dom, window, L"cmd", point));
+	button = point->point;
+	sink.Attach(__new CDoubleClickSink);
+	CheckAlloc(sink);
+	Check(events->AddEventListener(TritonEventClick, sink, TritonIncludeSynthetic));
+	ActivationPress(window, a);
+	sink->Second(window, a);
+	VerifyShell(sink->Expect(L"CC") && HostFocus(document, L"row"));
+	Check(events->AddEventListener(TritonEventPointerDown, sink, 0));
+	Check(events->AddEventListener(TritonEventPointerUp, sink, 0));
+	Check(events->AddEventListener(TritonEventDoubleClick, sink, TritonCapture));
+	Check(events->AddEventListener(TritonEventDoubleClick, sink, 0));
+	VerifyShell(S_FALSE == events->AddEventListener(TritonEventDoubleClick, sink, TritonOnce));
+	sink->highlight = true;
+	ActivationPress(window, a);
+	VerifyShell(!sink->highlight && sink->Expect(L"DUC") && HostFocus(document, L"row"));
+	SendMessageW(window, WM_PAINT, 0, 0);
+	sink->cancel = TritonEventDoubleClick;
+	sink->Second(window, a + 1, MK_SHIFT | MK_RBUTTON);
+	VerifyShell(sink->Expect(L"DUCBb") && HostFocus(document, L"row"));
+	sink->cancel = 0;
+	sink->Second(window, a);
+	VerifyShell(sink->Expect(L"DUC"));
+	ActivationPress(window, a);
+	ActivationPress(window, a);
+	VerifyShell(sink->Expect(L"DUCDUC"));
+	sink->target = L"other";
+	sink->Second(window, b);
+	VerifyShell(sink->Expect(L"DUC"));
+	ActivationPress(window, b);
+	sink->Second(window, b);
+	VerifyShell(sink->Expect(L"DUCDUCBb"));
+	wprintf(L"PASS double click sequence, immediate clicks, nested focus, capture, cancellation and release details\n");
+
+	sink->target = L"leaf";
+	Check(leaf->click());
+	Check(leaf->click());
+	sink->Second(window, a);
+	VerifyShell(sink->Expect(L"SSDUC"));
+	ActivationPress(window, a);
+	sink->cancel = TritonEventPointerDown;
+	sink->Second(window, a);
+	VerifyShell(sink->Expect(L"DUCD"));
+	sink->cancel = 0;
+	ActivationPress(window, a);
+	sink->cancel = TritonEventPointerUp;
+	sink->Second(window, a);
+	VerifyShell(sink->Expect(L"DUCDU"));
+	ActivationPress(window, a);
+	sink->cancel = 0;
+	sink->Second(window, a);
+	VerifyShell(sink->Expect(L"DUDUC"));
+	ActivationPress(window, a);
+	SendMessageW(window, WM_LBUTTONDBLCLK, MK_LBUTTON, a);
+	VerifyShell(window == GetCapture() && ReleaseCapture());
+	SendMessageW(window, WM_LBUTTONUP, 0, a);
+	VerifyShell(sink->Expect(L"DUCD"));
+	ActivationPress(window, a);
+	SendMessageW(window, WM_CANCELMODE, 0, 0);
+	sink->Second(window, a);
+	VerifyShell(sink->Expect(L"DUCDUC"));
+	ActivationPress(window, a);
+	SendMessageW(window, WM_LBUTTONDBLCLK, MK_LBUTTON, a);
+	SendMessageW(window, WM_MOUSEMOVE, MK_LBUTTON, a + 40);
+	SendMessageW(window, WM_LBUTTONUP, 0, a);
+	VerifyShell(sink->Expect(L"DUCD"));
+	wprintf(L"PASS double click synthetic and interrupted presses, drag, canceled down and up, capture loss\n");
+
+	sink->target = L"words";
+	ActivationPress(window, words);
+	sink->Second(window, words);
+	VerifyShell(sink->Expect(L"DUCDUCBb"));
+	Check(document->get_selection(&selection));
+	Check(selection->createRange(&selected));
+	Check(selected.QueryInterface(&range));
+	Check(range->get_text(&text));
+	VerifyShell(text && !lstrcmpW(text, L"Select"));
+	sink->target = L"cmd";
+	ActivationPress(window, button);
+	sink->Second(window, button);
+	VerifyShell(sink->Expect(L"DUCDUC"));
+	wprintf(L"PASS double click preserves word selection and specialized button activation\n");
+
+	sink->target = L"leaf";
+	Check(events->RemoveEventListener(TritonEventDoubleClick, sink, TritonCapture));
+	VerifyShell(S_FALSE == events->RemoveEventListener(TritonEventDoubleClick, sink, TritonCapture));
+	Check(events->RemoveEventListener(TritonEventDoubleClick, sink, 0));
+	Check(events->AddEventListener(TritonEventDoubleClick, sink, TritonOnce));
+	ActivationPress(window, a);
+	sink->Second(window, a);
+	ActivationPress(window, a);
+	sink->Second(window, a);
+	VerifyShell(sink->Expect(L"DUCDUCbDUCDUC"));
+	Check(events->AddEventListener(TritonEventDoubleClick, sink, 0));
+	ActivationPress(window, a);
+	Check(modal->ShowModal());
+	Check(modal->Close(NULL));
+	SendMessageW(window, WM_PAINT, 0, 0);
+	sink->Second(window, a);
+	VerifyShell(sink->Expect(L"DUCDUC"));
+	sink->replace = true;
+	ActivationPress(window, a);
+	SendMessageW(window, WM_PAINT, 0, 0);
+	sink->Second(window, a);
+	VerifyShell(!sink->replace && sink->Expect(L"DUCDUC"));
+	ActivationPress(window, a);
+	sink->replace = true;
+	sink->Second(window, a);
+	VerifyShell(!sink->replace && sink->Expect(L"DUCDUC"));
+	SendMessageW(window, WM_PAINT, 0, 0);
+	ActivationPress(window, a);
+	sink->Second(window, a);
+	VerifyShell(sink->Expect(L"DUCDUCb"));
+	Check(authored->CopyAuthoredMarkup(&after, &saved));
+	VerifyShell(!lstrcmpW(before, after) && !lstrcmpW(source, saved));
+	VerifyShell(S_FALSE == persist->IsDirty() && !GetModuleHandleW(L"chakra.dll"));
+	VerifyShell(S_OK == document->queryCommandEnabled(CStackBSTR(L"Undo"), &enabled) && !enabled);
+	VerifyShell(S_OK == document->queryCommandEnabled(CStackBSTR(L"Redo"), &enabled) && !enabled);
+	wprintf(L"PASS double click once, removal, modal change, same-ID replacement during either click and editor history\n");
+
+	ActivationPress(window, a);
+	VerifyShell(sink->Expect(L"DUC"));
+	Check(loader->LoadHtml(SLP(html), L"about:blank"));
+	PumpHostEvents();
+	VerifyShell(FAILED(events->AddEventListener(TritonEventDoubleClick, sink, 0)));
+	dispatch.Release();
+	dom.Release();
+	events.Release();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&dom));
+	Check(FindField(dom, L"list", &events));
+	Check(events->AddEventListener(TritonEventClick, sink, 0));
+	Check(events->AddEventListener(TritonEventDoubleClick, sink, 0));
+	sink->Second(window, a);
+	VerifyShell(sink->Expect(L"C"));
+	wprintf(L"PASS double click reload retires pending candidate and previous listeners\n");
+
+Cleanup:
+	return hr;
+}
+
 static HRESULT TestClassList (IHTMLDocument3* dom, IHTMLElement* tile, ITritonClassList* classes)
 {
 	HRESULT hr;
@@ -5746,6 +6046,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	Check(TestElementPress(srObject, hwndChild));
 	Check(TestPointerMotion(srObject, hwndChild, false));
 	Check(TestPointerMotion(srObject, hwndChild, true));
+	Check(TestDoubleClick(srObject, hwndChild));
 	Check(TestNativeStyle(srObject));
 	Check(TestCustomValidity(srObject, hwndChild));
 	Check(TestSelectSize(srObject, hwndChild));

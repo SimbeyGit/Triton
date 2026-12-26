@@ -221,6 +221,28 @@ private:
 	ULONG m_disclosurePress;
 	ULONG m_disclosureSpace;
 	ULONG m_elementPress;
+
+	// Windows recognizes the gesture. We also require the same live hit.
+	struct ElementClicks
+	{
+		ULONG first;
+		ULONG_PTR load;
+		ULONG generation;
+		ULONG serial;
+		bool second;
+
+		ElementClicks () : first(0), load(0), generation(0), serial(0), second(false)
+		{
+		}
+
+		VOID Reset ()
+		{
+			++serial;
+			first = 0;
+			second = false;
+		}
+	} m_clicks;
+
 	ULONG m_simplePress;
 	ULONG m_simplePressControl;
 	ULONG m_simpleSpace;
@@ -236,6 +258,7 @@ private:
 	bool IsCurrentPress (CTritonDocument* document, HWND hwnd, ULONG_PTR load, ULONG generation) const;
 	bool BeginElementPress (LPARAM point, WPARAM state, ULONG& pressed);
 	VOID ReleaseElementPress (LPARAM point, WPARAM state);
+	VOID DispatchElementRelease (CTritonDocument* document, ULONG pressed, const ElementClicks& clicks, LPARAM point, WPARAM state);
 	bool PressSimpleForm (LPARAM point, WPARAM state, bool selectLabel);
 	VOID ReleaseSimpleForm (LPARAM point, WPARAM state);
 	VOID CloseFormPicker ();

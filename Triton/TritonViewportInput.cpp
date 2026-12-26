@@ -862,6 +862,19 @@ bool CTritonControl::RouteViewInput (HWND hwnd, UINT message, WPARAM keys, LPARA
 	TStackRef<CTritonControl> self(this);
 	CTritonControl* target = this;
 	POINT point = {GET_X_LPARAM(position), GET_Y_LPARAM(position)};
+	// Consume the previous click before any picker, scrollbar or frame can
+	// take the next press. A second double-click message cannot reuse it.
+	if(WM_LBUTTONDOWN == message || WM_LBUTTONDBLCLK == message)
+	{
+		const ULONG first = WM_LBUTTONDBLCLK == message && !m_clicks.second ? m_clicks.first : 0;
+		m_clicks.Reset();
+		m_clicks.first = first;
+		m_clicks.second = WM_LBUTTONDBLCLK == message;
+	}
+	else if(WM_CANCELMODE == message || WM_CAPTURECHANGED == message)
+	{
+		m_clicks.Reset();
+	}
 	const bool wheel = WM_MOUSEWHEEL == message || WM_MOUSEHWHEEL == message;
 	const bool menu = WM_CONTEXTMENU == message && reinterpret_cast<HWND>(keys) == hwnd;
 	const bool pointer = WM_LBUTTONDOWN == message || WM_LBUTTONDBLCLK == message || WM_MOUSEMOVE == message || WM_LBUTTONUP == message;

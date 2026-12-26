@@ -863,6 +863,7 @@ HRESULT CTritonControl::DeactivateInPlace ()
 HRESULT CTritonControl::DeactivateUI ()
 {
 	HRESULT hr = S_OK;
+	m_clicks.Reset();
 	if(m_srDocument)
 	{
 		m_srDocument->m_pointerListeners.ResetTarget();
@@ -1301,9 +1302,11 @@ bool CTritonControl::BeginElementPress (LPARAM point, WPARAM state, ULONG& press
 	const ULONG_PTR load = m_nDocumentLoad;
 	const ULONG generation = document->m_domGeneration;
 	const ULONG identity = document->GetTextContent()->GetElement(hit).editId;
+	const ULONG serial = m_clicks.serial;
 	CTritonDomEvent down(L"pointerdown", TritonEventPointer, true, true);
 	down.CapturePointer(point, state);
-	if(S_OK != document->DispatchDomEvent(hit, down) || !IsCurrentPress(document, hwnd, load, generation))
+	if(S_OK != document->DispatchDomEvent(hit, down) || serial != m_clicks.serial ||
+		!IsCurrentPress(document, hwnd, load, generation))
 	{
 		return false;
 	}
@@ -1318,7 +1321,8 @@ bool CTritonControl::BeginElementPress (LPARAM point, WPARAM state, ULONG& press
 		focus = document->GetTextContent()->GetElement(focus).iParent;
 	}
 	document->FocusDomElement(focus, TritonEventPointer);
-	if(!IsCurrentPress(document, hwnd, load, generation) || !document->IsOrdinaryTarget(document->FindDomIdentity(identity)))
+	if(serial != m_clicks.serial || !IsCurrentPress(document, hwnd, load, generation) ||
+		!document->IsOrdinaryTarget(document->FindDomIdentity(identity)))
 	{
 		return false;
 	}
@@ -1343,32 +1347,71 @@ VOID CTritonControl::ReleaseElementPress (LPARAM point, WPARAM state)
 	{
 		SelectAtPoint(point, m_fSelecting);
 	}
+	// Releasing our own capture synchronously sends WM_CAPTURECHANGED.
+	// Preserve the pair locally, then guard against new input from callbacks.
 	const bool current = pressed == m_elementPress && HasViewCapture();
+	const ElementClicks clicks = m_clicks;
 	CancelSelectionDrag();
 	if(!current || !IsCurrentPress(document, hwnd, load, generation))
 	{
 		return;
 	}
-	bool text;
-	sysint hit = m_renderer.ElementAtPoint(document->GetTextContent(), GET_X_LPARAM(point), GET_Y_LPARAM(point), &text);
-	if(document->IsOrdinaryTarget(hit) && hit == document->FindDomIdentity(pressed))
-	{
-		CTritonDomEvent up(L"pointerup", TritonEventPointer, true, true);
-		up.CapturePointer(point, state);
-		if(S_OK == document->DispatchDomEvent(hit, up) && IsCurrentPress(document, hwnd, load, generation))
-		{
-			hit = document->FindDomIdentity(pressed);
-			if(document->IsOrdinaryTarget(hit))
-			{
-				CTritonDomEvent click(L"click", TritonEventPointer, true, true);
-				click.mouse = up.mouse;
-				document->DispatchDomEvent(hit, click);
-			}
-		}
-	}
+	DispatchElementRelease(document, pressed, clicks, point, state);
 	if(selecting && IsCurrentPress(document, hwnd, load, generation))
 	{
 		document->NotifySelectionChanged();
+	}
+}
+
+VOID CTritonControl::DispatchElementRelease (CTritonDocument* document, ULONG pressed, const ElementClicks& clicks,
+	LPARAM point, WPARAM state)
+{
+	const HWND hwnd = PresentationWindow();
+	const ULONG_PTR load = m_nDocumentLoad;
+	const ULONG generation = document->m_domGeneration;
+	const ULONG serial = m_clicks.serial;
+	bool text;
+	sysint hit = m_renderer.ElementAtPoint(document->GetTextContent(), GET_X_LPARAM(point), GET_Y_LPARAM(point), &text);
+	if(!document->IsOrdinaryTarget(hit) || hit != document->FindDomIdentity(pressed))
+	{
+		return;
+	}
+	CTritonDomEvent up(L"pointerup", TritonEventPointer, true, true);
+	up.CapturePointer(point, state);
+	if(S_OK != document->DispatchDomEvent(hit, up) || serial != m_clicks.serial ||
+		!IsCurrentPress(document, hwnd, load, generation))
+	{
+		return;
+	}
+	hit = document->FindDomIdentity(pressed);
+	if(!document->IsOrdinaryTarget(hit))
+	{
+		return;
+	}
+	// Canceling a click affects its default, not the completed press.
+	CTritonDomEvent click(L"click", TritonEventPointer, true, true);
+	click.mouse = up.mouse;
+	if(FAILED(document->DispatchDomEvent(hit, click)) || serial != m_clicks.serial ||
+		!IsCurrentPress(document, hwnd, load, generation))
+	{
+		return;
+	}
+	hit = document->FindDomIdentity(pressed);
+	if(!document->IsOrdinaryTarget(hit))
+	{
+		return;
+	}
+	if(!clicks.second)
+	{
+		m_clicks.first = pressed;
+		m_clicks.load = load;
+		m_clicks.generation = generation;
+	}
+	else if(pressed == clicks.first && load == clicks.load && generation == clicks.generation)
+	{
+		CTritonDomEvent twice(L"dblclick", TritonEventPointer, true, true);
+		twice.mouse = up.mouse;
+		document->DispatchDomEvent(hit, twice);
 	}
 }
 
@@ -1983,7 +2026,7 @@ LRESULT CTritonControl::HandleViewInput (CTritonControl* pControl, HWND hwnd, UI
 						}
 						return 0;
 					}
-					if(WM_LBUTTONDOWN == uMsg && !pControl->BeginElementPress(lParam, wParam, pressed))
+					if(!pControl->BeginElementPress(lParam, wParam, pressed))
 					{
 						return 0;
 					}
@@ -1999,6 +2042,13 @@ LRESULT CTritonControl::HandleViewInput (CTritonControl* pControl, HWND hwnd, UI
 				if(WM_LBUTTONDBLCLK == uMsg && !(wParam & (MK_SHIFT | MK_CONTROL)) && pControl->SelectWordAtPoint(lParam))
 				{
 					pControl->CancelSelectionDrag();
+					// Track the release without starting a drag that would
+					// collapse the word selected on the second press.
+					if(pressed && pControl->CaptureView())
+					{
+						pControl->m_labelDownPoint = lParam;
+						pControl->m_elementPress = pressed;
+					}
 					if(pControl->m_srDocument)
 					{
 						pControl->m_srDocument->NotifySelectionChanged();
@@ -2211,6 +2261,7 @@ LRESULT CTritonControl::HandleViewInput (CTritonControl* pControl, HWND hwnd, UI
 			}
 			else
 			{
+				pControl->m_clicks.Reset();
 				pControl->BlurView();
 				pControl->CloseFormPicker();
 				pControl->CancelSelectionDrag();
