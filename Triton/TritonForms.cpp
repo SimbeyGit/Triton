@@ -288,6 +288,45 @@ sysint TritonFormControl::SelectedOption () const
 	return -1;
 }
 
+// Called after all surviving and incoming options have transferred their
+// state. An explicitly selected incoming option wins in a single-select.
+VOID TritonFormControl::ReconcileChoices (const TritonFormControl& previous, sysint retained)
+{
+	sysint first = -1;
+	sysint chosen = -1;
+	for(sysint i = 0; i < choices.Length(); ++i)
+	{
+		TritonFormOption& option = *choices[i];
+		if(first < 0 && !option.fDisabled)
+		{
+			first = i;
+		}
+		if(option.fSelected && (chosen < 0 || option.element != retained))
+		{
+			chosen = i;
+		}
+		option.fSelected = false;
+	}
+	if(chosen < 0 && rows == 1)
+	{
+		// Fall back after losing a selection or gaining the first enabled
+		// option. Preserve an explicitly cleared selection.
+		sysint enabled = 0;
+		while(enabled < previous.choices.Length() && previous.choices[enabled]->fDisabled)
+		{
+			++enabled;
+		}
+		if(previous.SelectedOption() >= 0 || enabled == previous.choices.Length())
+		{
+			chosen = first;
+		}
+	}
+	if(chosen >= 0)
+	{
+		choices[chosen]->fSelected = true;
+	}
+}
+
 sysint TritonFormControl::RowForOption (sysint option) const
 {
 	for(sysint i = 0; i < choiceRows.Length(); i++)
@@ -373,6 +412,48 @@ Cleanup:
 	return hr;
 }
 
+HRESULT TritonFormOption::Read (const GumboNode* node, bool disabled)
+{
+	HRESULT hr;
+	pSource = node;
+	element = -1;
+	grouped = false;
+	fDisabled = disabled || NULL != AttributeText(node, "disabled");
+	fDefaultSelected = NULL != AttributeText(node, "selected");
+	fDefaultSelectedOverride = false;
+	fSelected = fDefaultSelected;
+	Check(ReadContent(node, label, true));
+	Check(ReadAttribute(node, "value", value));
+	if(!value)
+	{
+		value.Attach(SysAllocStringLen(label, label.Length()));
+		CheckAlloc(value);
+	}
+	Check(ReadAttribute(node, "label", label));
+
+Cleanup:
+	return hr;
+}
+
+HRESULT TritonFormOption::Text (const GumboNode* node, BSTR* text) const
+{
+	HRESULT hr;
+	CStackBSTR content;
+	CheckIf(!text, E_POINTER);
+	*text = NULL;
+	// An explicit label may differ from the text in the DOM.
+	Check(ReadContent(node, content, true));
+	*text = content.Detach();
+
+Cleanup:
+	return hr;
+}
+
+SIZE_T TritonFormOption::Payload () const
+{
+	return sizeof(*this) + SysStringByteLen(value) + SysStringByteLen(label) + SysStringByteLen(group);
+}
+
 static HRESULT ReadChoices (const GumboNode* pNode, TritonFormControl& field, bool fDisabled, bool grouped = false)
 {
 	HRESULT hr = S_OK;
@@ -387,19 +468,7 @@ static HRESULT ReadChoices (const GumboNode* pNode, TritonFormControl& field, bo
 			CheckIf(field.choices.Length() >= 4096, HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
 			pChoice = __new TritonFormOption;
 			CheckAlloc(pChoice);
-			pChoice->pSource = node;
-			pChoice->element = -1;
-			Check(ReadContent(node, pChoice->label, true));
-			Check(ReadAttribute(node, "value", pChoice->value));
-			if(!pChoice->value)
-			{
-				pChoice->value.Attach(SysAllocStringLen(pChoice->label, pChoice->label.Length()));
-				CheckAlloc(pChoice->value);
-			}
-			Check(ReadAttribute(node, "label", pChoice->label));
-			pChoice->fDisabled = fDisabled || NULL != AttributeText(node, "disabled");
-			pChoice->fDefaultSelected = NULL != AttributeText(node, "selected");
-			pChoice->fSelected = pChoice->fDefaultSelected;
+			Check(pChoice->Read(node, fDisabled));
 			pChoice->grouped = grouped;
 			const sysint index = field.choices.Length();
 			if(heading)

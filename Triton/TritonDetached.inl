@@ -129,10 +129,33 @@ Cleanup:
 
 // One splice for moves, removals, fragment expansion and literal text replacement.
 // No parser, resource fetch, event or JS entry between changing links and commit.
+static bool ChoiceTag (const GumboNode* node, GumboTag tag)
+{
+	return node && IsElement(node) && node->v.element.tag_namespace == GUMBO_NAMESPACE_HTML &&
+		node->v.element.tag == tag;
+}
+
+static const GumboNode* OwningSelect (const GumboNode* parent)
+{
+	while(ChoiceTag(parent, GUMBO_TAG_OPTGROUP))
+	{
+		parent = parent->parent;
+	}
+	return ChoiceTag(parent, GUMBO_TAG_SELECT) ? parent : NULL;
+}
+
+static bool ChoiceContainer (const GumboNode* parent)
+{
+	const GumboNode* select = OwningSelect(parent);
+	return select && LiveContainer(select->parent);
+}
+
 HRESULT EditTritonNode (TritonLiveBatch& batch, CTritonDomBinding* target, CTritonDomBinding* added,
-	CTritonDomBinding* removed, CTritonDomBinding* reference, bool replaceText, BSTR value, bool native)
+	CTritonDomBinding* removed, CTritonDomBinding* reference, bool replaceText, BSTR value, TritonNodeEdit edit)
 {
 	HRESULT hr = S_OK;
+	const bool native = edit != ScriptNodeEdit;
+	const bool choice = edit == NativeOptionEdit;
 	TStackRef<CTritonDomArena> destination;
 	TStackRef<CTritonDomArena> origin;
 	CTritonDomMoves moves;
@@ -194,11 +217,28 @@ HRESULT EditTritonNode (TritonLiveBatch& batch, CTritonDomBinding* target, CTrit
 			(from->Detached() && !from->Basic()), E_ACCESSDENIED);
 	}
 	CheckIf((before && before->parent != parent) || (remove && remove->parent != parent), E_INVALIDARG);
+	// Only the typed option operations can cross the select boundary.
+	// Generic DOM and script edits still use the ordinary container rules.
+	if(choice)
+	{
+		const GumboNode* option = replaceText ? parent : add ? add : remove;
+		CheckIf(!ChoiceTag(option, GUMBO_TAG_OPTION), E_INVALIDARG);
+		CheckIf(connected && !ChoiceContainer(replaceText ? parent->parent : parent), E_ACCESSDENIED);
+		if(add)
+		{
+			CheckIf(!from->Detached() && !ChoiceContainer(donor), E_ACCESSDENIED);
+			const GumboVector& children = add->v.element.children;
+			for(UINT i = 0; i < children.length; ++i)
+			{
+				CheckIf(IsElement(DomChildAt(&children, i)), E_ACCESSDENIED);
+			}
+		}
+	}
 	if(live)
 	{
-		CheckIf(connected && !LiveContainer(DomChildren(parent) ? parent : parent->parent), E_ACCESSDENIED);
+		CheckIf(!choice && connected && !LiveContainer(DomChildren(parent) ? parent : parent->parent), E_ACCESSDENIED);
 		CheckIf(add && (!LiveBranch(arena, add, joining || returning) ||
-			(!returning && !from->Detached() && !LiveContainer(donor))), E_ACCESSDENIED);
+			(!choice && !returning && !from->Detached() && !LiveContainer(donor))), E_ACCESSDENIED);
 		CheckIf(remove && !LiveBranch(arena, remove, false), E_ACCESSDENIED);
 		if(replaceText && connected && DomChildren(parent))
 		{
@@ -247,7 +287,7 @@ HRESULT EditTritonNode (TritonLiveBatch& batch, CTritonDomBinding* target, CTrit
 		hr = RelinkNode(batch, arena, from, parent, add, before, staging ? target : NULL);
 		goto Cleanup;
 	}
-	if(connected && replaceText && !fragment)
+	if(!native && connected && replaceText && !fragment)
 	{
 		const GumboVector* current = DomChildren(parent);
 		GumboNode* child = DomChildAt(current, 0);

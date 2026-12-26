@@ -703,6 +703,22 @@ private:
 		return hr;
 	}
 
+	HRESULT EditChoice (CTritonDomBinding* added, GumboNode* option);
+
+	HRESULT CheckChoiceWrite () const
+	{
+		HRESULT hr = S_OK;
+		CheckIf(!m_arena->owner || m_arena->owner->thread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
+		CTritonDocument* document = m_arena->owner->document;
+		CheckIf(!document, OLE_E_NOCONNECTION);
+		CheckIf(!m_arena->Detached() && (AttachedDocument(m_arena, m_node) != document ||
+			document->GetTextContent() != static_cast<CTritonTextContent*>(m_srContent)), OLE_E_NOCONNECTION);
+		CheckIf(!document->CanWriteNativeDom(), E_ACCESSDENIED);
+
+	Cleanup:
+		return hr;
+	}
+
 	HRESULT ElementRects (bool layout, TArray<RECT>& rects);
 	sysint OffsetParent ();
 	HRESULT InvokeGeometry (DISPID id, WORD flags, DISPPARAMS* args, VARIANT* result);
@@ -726,7 +742,7 @@ private:
 
 	TritonFormOption& Option () const
 	{
-		return *Field().choices[Entry().iOption];
+		return m_srContent->Option(m_iElement);
 	}
 
 public:
@@ -832,10 +848,11 @@ public:
 			case GUMBO_TAG_BUTTON:
 				UNK_INTERFACE_PATH(IHTMLButtonElement, CTritonHTMLButtonElementBase)
 				break;
-			case GUMBO_TAG_OPTION:
-				UNK_INTERFACE_PATH(IHTMLOptionElement, CTritonHTMLOptionElementBase)
-				break;
 			}
+		}
+		if(Entry().iOption >= 0)
+		{
+			UNK_INTERFACE_PATH(IHTMLOptionElement, CTritonHTMLOptionElementBase)
 		}
 		*ppvObj = NULL;
 	END_UNK_MAP
@@ -1294,7 +1311,7 @@ public:
 		TStackRef<IHTMLElement> srElement;
 		CheckIf(!ppForm, E_POINTER);
 		*ppForm = NULL;
-		if(Field().form >= 0)
+		if(Entry().iField >= 0 && Field().form >= 0)
 		{
 			Check(CreateTritonElement(m_srContent, m_srContent->Forms()->Form(Field().form).element, &srElement));
 			hr = srElement.QueryInterface(ppForm);
@@ -1399,6 +1416,20 @@ public:
 		return Field().defaultValue.SetOverride(value);
 	}
 
+	IFACEMETHOD(add)(IHTMLElement* element, VARIANT before);
+	IFACEMETHOD(remove)(LONG index);
+	IFACEMETHOD(put_text)(BSTR value);
+
+	IFACEMETHODIMP get_multiple (VARIANT_BOOL* value)
+	{
+		if(!value)
+		{
+			return E_POINTER;
+		}
+		*value = Field().fMultiple ? VARIANT_TRUE : VARIANT_FALSE;
+		return S_OK;
+	}
+
 	IFACEMETHODIMP get_selectedIndex (LONG* value)
 	{
 		if(!value)
@@ -1434,12 +1465,45 @@ public:
 
 	IFACEMETHODIMP put_selected (VARIANT_BOOL value)
 	{
-		return m_srContent->Forms()->SetOptionSelected(Entry().iField, Entry().iOption, VARIANT_FALSE != value);
+		HRESULT hr;
+		if(Entry().iField < 0)
+		{
+			Check(CheckChoiceWrite());
+			Option().fSelected = VARIANT_FALSE != value;
+		}
+		else
+		{
+			hr = m_srContent->Forms()->SetOptionSelected(Entry().iField, Entry().iOption, VARIANT_FALSE != value);
+		}
+
+	Cleanup:
+		return hr;
+	}
+
+	IFACEMETHODIMP get_defaultSelected (VARIANT_BOOL* value)
+	{
+		if(!value)
+		{
+			return E_POINTER;
+		}
+		*value = Option().fDefaultSelected ? VARIANT_TRUE : VARIANT_FALSE;
+		return S_OK;
+	}
+
+	IFACEMETHODIMP put_defaultSelected (VARIANT_BOOL value)
+	{
+		HRESULT hr;
+		Check(CheckChoiceWrite());
+		Option().fDefaultSelected = VARIANT_FALSE != value;
+		Option().fDefaultSelectedOverride = true;
+
+	Cleanup:
+		return hr;
 	}
 
 	IFACEMETHODIMP get_text (BSTR* value)
 	{
-		return CopyElementString(Option().label, value);
+		return Option().Text(m_node, value);
 	}
 
 	IFACEMETHODIMP get_index (LONG* value)
@@ -1448,7 +1512,7 @@ public:
 		{
 			return E_POINTER;
 		}
-		*value = static_cast<LONG>(Entry().iOption);
+		*value = Entry().iField < 0 ? 0 : static_cast<LONG>(Entry().iOption);
 		return S_OK;
 	}
 
@@ -2122,7 +2186,7 @@ HRESULT CTritonDomBinding::ChangeChildren (IHTMLDOMNode* add, IHTMLDOMNode* remo
 		(child && child->Identity().kind == 11))
 	{
 		TritonLiveBatch batch = {0};
-		hr = EditTritonNode(batch, this, child, oldChild, anchor, false, NULL, true);
+		hr = EditTritonNode(batch, this, child, oldChild, anchor, false, NULL, NativeNodeEdit);
 		goto Cleanup;
 	}
 	hr = MutateDomChildren(arena, parent, child ? child->Node() : NULL, oldChild ? oldChild->Node() : NULL,
@@ -3225,6 +3289,119 @@ static HRESULT CheckInertBranch (CTritonDomArena* arena, const GumboNode* node, 
 #include "TritonDetached.inl"
 #include "TritonInertMarkup.inl"
 
+IFACEMETHODIMP CTritonHtmlElement::put_text (BSTR value)
+{
+	HRESULT hr;
+	TStackRef<CTritonHtmlElement> self(this);
+	TritonLiveBatch batch = {0};
+	Check(CheckChoiceWrite());
+	CheckIf(SysStringLen(value) > TRITON_MAX_INPUT_BYTES, HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
+	hr = EditTritonNode(batch, this, NULL, NULL, NULL, true, value, NativeOptionEdit);
+
+Cleanup:
+	return hr;
+}
+
+// Select indices are flattened across optgroups. Insert next to the actual
+// option so the group, disabled inheritance and tree order stay in sync.
+HRESULT CTritonHtmlElement::EditChoice (CTritonDomBinding* added, GumboNode* option)
+{
+	HRESULT hr;
+	TStackRef<IHTMLDOMNode> container;
+	TStackRef<IHTMLDOMNode> node;
+	TStackRef<ITritonDomBinding> parent;
+	TStackRef<ITritonDomBinding> position;
+	CTritonDomBinding* target = this;
+	CTritonDomBinding* anchor = NULL;
+	TritonLiveBatch batch = {0};
+	if(option)
+	{
+		CheckIf(!ChoiceTag(option, GUMBO_TAG_OPTION) || OwningSelect(option->parent) != m_node, E_INVALIDARG);
+		Check(CreateBoundNode(m_arena, option, &node));
+		Check(node.QueryInterface(&position));
+		anchor = position->GetBinding();
+		if(option->parent != m_node)
+		{
+			Check(CreateBoundNode(m_arena, option->parent, &container));
+			Check(container.QueryInterface(&parent));
+			target = parent->GetBinding();
+		}
+	}
+	Check(EditTritonNode(batch, target, added, added ? NULL : anchor, added ? anchor : NULL,
+		false, NULL, NativeOptionEdit));
+	// The live projection computes :checked before it transfers selection.
+	// Refresh form styling and accessibility after publishing the new order.
+	m_srContent->Forms()->Changed(Entry().iField);
+
+Cleanup:
+	return hr;
+}
+
+IFACEMETHODIMP CTritonHtmlElement::add (IHTMLElement* element, VARIANT before)
+{
+	HRESULT hr;
+	TStackRef<CTritonHtmlElement> self(this);
+	TStackRef<ITritonDomBinding> child;
+	TStackRef<ITritonDomBinding> reference;
+	GumboNode* option = NULL;
+	LONG index = -1;
+	Check(CheckChoiceWrite());
+	CheckIf(!element, E_INVALIDARG);
+	Check(element->QueryInterface(&child));
+	switch(before.vt)
+	{
+	case VT_EMPTY:
+	case VT_NULL:
+		break;
+	case VT_ERROR:
+		CheckIf(before.scode != DISP_E_PARAMNOTFOUND, DISP_E_TYPEMISMATCH);
+		break;
+	case VT_I2:
+	case VT_I4:
+		index = before.vt == VT_I2 ? before.iVal : before.lVal;
+		break;
+	case VT_DISPATCH:
+	case VT_UNKNOWN:
+		{
+			IUnknown* object = before.vt == VT_DISPATCH ? before.pdispVal : before.punkVal;
+			if(object)
+			{
+				Check(object->QueryInterface(&reference));
+			}
+		}
+		break;
+	default:
+		Check(DISP_E_TYPEMISMATCH);
+	}
+	// QueryInterface on host-provided arguments may reenter the document.
+	Check(CheckChoiceWrite());
+	if(reference)
+	{
+		CheckIf(reference->GetBinding()->Arena() != static_cast<CTritonDomArena*>(m_arena), E_INVALIDARG);
+		option = reference->GetBinding()->Node();
+	}
+	else if(index >= 0 && index < Field().choices.Length())
+	{
+		option = m_srContent->GetElement(Field().choices[index]->element).node;
+	}
+	hr = EditChoice(child->GetBinding(), option);
+
+Cleanup:
+	return hr;
+}
+
+IFACEMETHODIMP CTritonHtmlElement::remove (LONG index)
+{
+	HRESULT hr;
+	TStackRef<CTritonHtmlElement> self(this);
+	Check(CheckChoiceWrite());
+	CheckIfIgnore(index < 0 || index >= Field().choices.Length(), S_FALSE);
+	hr = EditChoice(NULL, m_srContent->GetElement(Field().choices[index]->element).node);
+
+Cleanup:
+	return hr;
+}
+
 static HRESULT AttributeName (BSTR name, LONG flags, CHAR (&utf8)[4096])
 {
 	HRESULT hr;
@@ -3783,6 +3960,7 @@ VOID CTritonTextContent::CommitEdit (CTritonTextContent& next, const TArray<sysi
 	m_boundaries.Swap(next.m_boundaries);
 	SwapPresentation(next);
 	m_frames.Swap(next.m_frames);
+	m_freeOptions.Swap(next.m_freeOptions);
 	TStackRef<CTritonForms> previous;
 	previous.Attach(m_srForms.Detach());
 	m_srForms.Attach(next.m_srForms.Detach());
@@ -3842,6 +4020,7 @@ Cleanup:
 class CTritonFormCollection : public CBaseUnknown, public IHTMLElementCollection
 {
 	TStackRef<CTritonTextContent> m_srContent;
+	TStackRef<CTritonHtmlElement> m_select;
 	TStackRef<CTritonDomOwner> m_srDocument;
 	ULONG m_revision;
 	TArray<IHTMLElement*> m_elements;
@@ -3903,10 +4082,28 @@ class CTritonFormCollection : public CBaseUnknown, public IHTMLElementCollection
 
 	HRESULT Refresh ()
 	{
+		HRESULT hr = S_OK;
+		if(m_select && (static_cast<CTritonTextContent*>(m_select->m_srContent) != m_srContent ||
+			(m_srContent->Document() && m_srContent->Document()->Revision() != m_revision)))
+		{
+			// Rebuild a retained options collection only after publication.
+			TStackRef<CTritonFormCollection> updated;
+			updated.Attach(__new CTritonFormCollection(m_select->m_srContent));
+			CheckAlloc(updated);
+			Check(updated->Initialize(-1, m_select->Entry().iField));
+			m_elements.Swap(updated->m_elements);
+			m_srContent.Set(m_select->m_srContent);
+			m_revision = updated->m_revision;
+		}
 		CTritonDocument* document = m_srDocument ? m_srDocument->document : NULL;
 		CTritonTextContent* content = document ? document->GetTextContent() : NULL;
-		return content && (content != m_srContent || document->Revision() != m_revision) ?
-			ReadDocumentElements(content, document->Revision()) : S_OK;
+		if(content && (content != m_srContent || document->Revision() != m_revision))
+		{
+			hr = ReadDocumentElements(content, document->Revision());
+		}
+
+	Cleanup:
+		return hr;
 	}
 
 	HRESULT AppendElement (sysint index)
@@ -3947,6 +4144,10 @@ public:
 		CTritonForms* pForms = m_srContent->Forms();
 		if(pForms && select >= 0)
 		{
+			TStackRef<IHTMLElement> element;
+			Check(CreateTritonElement(m_srContent, pForms->Control(select).element, &element));
+			m_select.Set(static_cast<CTritonHtmlElement*>(static_cast<CTritonHtmlElementBase*>(static_cast<IHTMLElement*>(element))));
+			m_revision = m_srContent->Document() ? m_srContent->Document()->Revision() : 0;
 			const TArray<TritonFormOption*>& choices = pForms->Control(select).choices;
 			for(sysint i = 0; i < choices.Length(); i++)
 			{
@@ -4928,6 +5129,10 @@ REFGUID CTritonHtmlElement::AutomationType () const
 	{
 		return __uuidof(DispHTMLFormElement);
 	}
+	if(Entry().iOption >= 0)
+	{
+		return __uuidof(DispHTMLOptionElement);
+	}
 	if(Entry().iField >= 0)
 	{
 		switch(Entry().tag)
@@ -4940,8 +5145,6 @@ REFGUID CTritonHtmlElement::AutomationType () const
 			return __uuidof(DispHTMLSelectElement);
 		case GUMBO_TAG_BUTTON:
 			return __uuidof(DispHTMLButtonElement);
-		case GUMBO_TAG_OPTION:
-			return __uuidof(DispHTMLOptionElement);
 		}
 	}
 	return __uuidof(DispHTMLGenericElement);

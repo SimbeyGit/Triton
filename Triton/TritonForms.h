@@ -85,7 +85,12 @@ struct TritonFormOption
 	bool grouped;
 	bool fDisabled;
 	bool fDefaultSelected;
+	bool fDefaultSelectedOverride;
 	bool fSelected;
+
+	HRESULT Read (const GumboInternalNode* node, bool disabled);
+	HRESULT Text (const GumboInternalNode* node, BSTR* text) const;
+	SIZE_T Payload () const;
 };
 
 struct TritonForm
@@ -161,6 +166,7 @@ struct TritonFormControl
 	bool IsListBox () const;
 	bool IsNumber () const;
 	sysint SelectedOption () const;
+	VOID ReconcileChoices (const TritonFormControl& previous, sysint retained);
 	sysint RowForOption (sysint option) const;
 	sysint FirstChoiceRow (sysint visible) const;
 	bool ValidDate (BSTR value) const;

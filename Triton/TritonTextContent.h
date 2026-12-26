@@ -209,6 +209,8 @@ private:
 	TArray<TritonGradientStop> m_aStops;
 	TStackRef<CTritonResources> m_srResources;
 	TStackRef<CTritonForms> m_srForms;
+	// Options created on their own or retained across removal have no select.
+	TArray<TritonFormOption*> m_freeOptions;
 	TArray<TritonInlineFrame*> m_frames;
 	CStackBSTR m_baseTarget;
 	TArray<TritonResource*> m_aInlineImages;
@@ -339,6 +341,7 @@ public:
 	CTritonResources* Resources () const;
 	const TritonResource& Image (sysint index) const;
 	CTritonForms* Forms () const;
+	TritonFormOption& Option (sysint element) const;
 	sysint FrameCount () const;
 	TritonInlineFrame& Frame (sysint index) const;
 	PCWSTR BaseTarget () const;

@@ -706,6 +706,309 @@ Cleanup:
 	return hr;
 }
 
+// Create a full select in one edit. The next insertion must fail atomically.
+static HRESULT TestChoiceLimit (IHTMLDocument2* document, IHTMLElement* output)
+{
+	static const WCHAR start[] = L"<select>";
+	static const WCHAR item[] = L"<option>x</option>";
+	static const WCHAR end[] = L"</select>";
+	HRESULT hr;
+	TStackRef<IHTMLDOMNode> parent;
+	TStackRef<IHTMLDOMNode> child;
+	TStackRef<IHTMLDOMNode> owner;
+	TStackRef<IHTMLSelectElement> select;
+	TStackRef<IHTMLElement> extra;
+	TStackRef<IHTMLOptionElement> option;
+	CStackBSTR markup;
+	CStackBSTR value;
+	VARIANT empty = {0};
+	LONG n;
+	markup.Attach(SysAllocStringLen(NULL, StaticLength(start) + 4096 * StaticLength(item) + StaticLength(end)));
+	CheckAlloc(markup);
+	PWSTR cursor = markup;
+	CopyMemory(cursor, start, sizeof(start) - sizeof(WCHAR));
+	cursor += StaticLength(start);
+	for(UINT i = 0; i < 4096; ++i)
+	{
+		CopyMemory(cursor, item, sizeof(item) - sizeof(WCHAR));
+		cursor += StaticLength(item);
+	}
+	CopyMemory(cursor, end, sizeof(end));
+	Check(output->put_innerHTML(markup));
+	Check(output->QueryInterface(&parent));
+	Check(parent->get_firstChild(&child));
+	VerifyShell(child);
+	Check(child.QueryInterface(&select));
+	Check(select->put_selectedIndex(13));
+	Check(document->createElement(CStackBSTR(L"option"), &extra));
+	Check(extra.QueryInterface(&option));
+	Check(option->put_text(CStackBSTR(L"Extra")));
+	VerifyShell(HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE) == select->add(extra, empty));
+	VerifyShell(S_OK == select->get_length(&n) && n == 4096);
+	VerifyShell(S_OK == select->get_selectedIndex(&n) && n == 13);
+	child.Release();
+	Check(extra.QueryInterface(&child));
+	Check(child->get_parentNode(&owner));
+	VerifyShell(!owner);
+	Check(option->get_text(&value));
+	VerifyShell(!lstrcmpW(value, L"Extra"));
+	Check(select->remove(4095));
+	Check(select->add(extra, empty));
+	VerifyShell(S_OK == option->get_index(&n) && n == 4095);
+	Check(output->put_innerText(NULL));
+	wprintf(L"PASS select option limit, atomic rejection and retry\n");
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT TestDetachedChoices (IHTMLDocument2* document, IHTMLElement* output)
+{
+	HRESULT hr;
+	TStackRef<IHTMLElement> element;
+	TStackRef<IHTMLSelectElement> select;
+	TStackRef<IHTMLElement> first;
+	TStackRef<IHTMLElement> second;
+	TStackRef<IHTMLOptionElement> city;
+	TStackRef<IHTMLDOMNode> parent;
+	TStackRef<IHTMLDOMNode> child;
+	TStackRef<IHTMLDOMNode> moved;
+	VARIANT empty = {0};
+	LONG n;
+	Check(document->createElement(CStackBSTR(L"select"), &element));
+	Check(element.QueryInterface(&select));
+	Check(document->createElement(CStackBSTR(L"option"), &first));
+	Check(first.QueryInterface(&city));
+	Check(city->put_text(CStackBSTR(L"Oslo")));
+	Check(select->add(first, empty));
+	VerifyShell(S_OK == select->get_selectedIndex(&n) && !n);
+	Check(document->createElement(CStackBSTR(L"option"), &second));
+	city.Release();
+	Check(second.QueryInterface(&city));
+	Check(city->put_text(CStackBSTR(L"Bergen")));
+	Check(city->put_selected(VARIANT_TRUE));
+	Check(select->add(second, empty));
+	VerifyShell(S_OK == select->get_selectedIndex(&n) && 1 == n);
+	Check(output->QueryInterface(&parent));
+	Check(element.QueryInterface(&child));
+	Check(parent->appendChild(child, &moved));
+	VerifyShell(S_OK == select->get_selectedIndex(&n) && 1 == n);
+	Check(select->remove(1));
+	VerifyShell(S_OK == select->get_selectedIndex(&n) && !n);
+	Check(city->put_selected(VARIANT_TRUE));
+	Check(select->add(second, empty));
+	VerifyShell(S_OK == select->get_selectedIndex(&n) && 1 == n);
+	wprintf(L"PASS detached select construction and selected option reinsertion\n");
+
+Cleanup:
+	return hr;
+}
+
+// A command on the country control refreshes the existing city list.
+class CChoiceSink : public CBaseUnknown, public ITritonElementEventSink
+{
+public:
+	TStackRef<IHTMLSelectElement> cities;
+	TStackRef<IHTMLElement> city;
+	HRESULT result;
+	UINT calls;
+
+	CChoiceSink () : result(E_FAIL), calls(0)
+	{
+	}
+
+	IMP_BASE_UNKNOWN
+	BEGIN_UNK_MAP
+		UNK_INTERFACE(ITritonElementEventSink)
+	END_UNK_MAP
+
+	IFACEMETHODIMP OnElementEvent (const TritonElementEvent* info, DWORD* actions)
+	{
+		if(TritonEventClick != info->kind)
+		{
+			return E_UNEXPECTED;
+		}
+		++calls;
+		*actions = TritonPreventDefault;
+		if(1 == calls)
+		{
+			VARIANT index = {0};
+			index.vt = VT_I4;
+			result = cities->add(city, index);
+		}
+		return S_OK;
+	}
+};
+
+static DWORD WINAPI WrongThreadChoice (void* data)
+{
+	return static_cast<IHTMLSelectElement*>(data)->remove(0);
+}
+
+static HRESULT TestChoiceEdits (IHTMLDocument2* document, IHTMLDocument3* dom, IHTMLElement* output)
+{
+	HRESULT hr;
+	TStackRef<CChoiceSink> sink;
+	TStackRef<IHTMLFormElement> form;
+	TStackRef<IHTMLElement> country;
+	TStackRef<ITritonElementEvents> trigger;
+	TStackRef<ITritonElementEvents> listener;
+	TStackRef<IHTMLElement> select;
+	TStackRef<IHTMLElement2> focus;
+	TStackRef<IHTMLElement> active;
+	TStackRef<IHTMLOptionElement> added;
+	TStackRef<IHTMLOptionElement> original;
+	TStackRef<IHTMLOptionElement> lookup;
+	TStackRef<IDispatch> dispatch;
+	TStackRef<IHTMLElementCollection> options;
+	TStackRef<IHTMLSelectElement> multi;
+	TStackRef<IHTMLOptionElement> first;
+	TStackRef<IHTMLOptionElement> last;
+	TStackRef<IHTMLElement> grouped;
+	TStackRef<IHTMLElement> bad;
+	TStackRef<IHTMLDOMNode> parent;
+	TStackRef<IHTMLDOMNode> child;
+	TStackRef<IHTMLDOMNode> moved;
+	CStackBSTR value;
+	CStackBSTR literal(L"Rome <a> & Co");
+	VARIANT empty = {0};
+	VARIANT index = {0};
+	VARIANT_BOOL state;
+	LONG n;
+	HANDLE worker = NULL;
+	DWORD result;
+	sink.Attach(__new CChoiceSink);
+	CheckAlloc(sink);
+	Check(FindField(dom, L"locations", &form));
+	Check(FindField(dom, L"country", &country));
+	Check(FindField(dom, L"cities", &select));
+	Check(select.QueryInterface(&sink->cities));
+	worker = CreateThread(NULL, 0, WrongThreadChoice, static_cast<IHTMLSelectElement*>(sink->cities), 0, NULL);
+	CheckIfGetLastError(!worker);
+	VerifyShell(WAIT_OBJECT_0 == WaitForSingleObject(worker, INFINITE));
+	VerifyShell(GetExitCodeThread(worker, &result) && static_cast<HRESULT>(result) == RPC_E_WRONG_THREAD);
+	Check(select.QueryInterface(&focus));
+	Check(select.QueryInterface(&listener));
+	Check(country.QueryInterface(&trigger));
+	Check(FindField(dom, L"originalCity", &original));
+	Check(sink->cities->get_options(&dispatch));
+	Check(dispatch.QueryInterface(&options));
+	dispatch.Release();
+	Check(document->createElement(CStackBSTR(L"option"), &sink->city));
+	Check(sink->city->put_innerText(CStackBSTR(L"Rome")));
+	Check(select.QueryInterface(&parent));
+	Check(sink->city.QueryInterface(&child));
+	VerifyShell(E_ACCESSDENIED == parent->appendChild(child, &moved));
+	VerifyShell(S_OK == trigger->AddEventListener(TritonEventClick, sink, TritonIncludeSynthetic | TritonOnce));
+	VerifyShell(S_OK == listener->AddEventListener(TritonEventClick, sink, TritonIncludeSynthetic));
+	Check(focus->focus());
+	Check(country->click());
+	VerifyShell(1 == sink->calls && S_OK == sink->result);
+	Check(document->get_activeElement(&active));
+	VerifyShell(active == static_cast<IHTMLElement*>(select));
+	VerifyShell(S_OK == options->get_length(&n) && 4 == n);
+	VerifyShell(S_OK == sink->cities->get_selectedIndex(&n) && 1 == n);
+	VerifyShell(S_OK == original->get_index(&n) && 1 == n);
+	index.vt = VT_I4;
+	Check(options->item(index, empty, &dispatch));
+	VerifyShell(dispatch);
+	Check(dispatch.QueryInterface(&lookup));
+	Check(sink->city.QueryInterface(&added));
+	VerifyShell(lookup == static_cast<IHTMLOptionElement*>(added));
+	VerifyShell(S_OK == added->put_text(literal));
+	Check(added->get_text(&value));
+	VerifyShell(!lstrcmpW(value, literal));
+	value.Clear();
+	Check(added->get_value(&value));
+	VerifyShell(!lstrcmpW(value, literal));
+	value.Clear();
+	Check(sink->city->get_innerHTML(&value));
+	VerifyShell(wcsstr(value, L"&lt;a") && wcsstr(value, L"&amp;") && !wcsstr(value, L"<a>"));
+	VerifyShell(E_ACCESSDENIED == sink->city->put_innerText(literal));
+	Check(added->put_value(CStackBSTR(L"IT")));
+	Check(added->put_text(CStackBSTR(L"Roma")));
+	Check(original->put_defaultSelected(VARIANT_FALSE));
+	Check(added->put_defaultSelected(VARIANT_TRUE));
+	Check(output->put_innerText(CStackBSTR(L"Cities updated")));
+	VerifyShell(S_OK == added->get_defaultSelected(&state) && state);
+	VerifyShell(S_OK == original->get_defaultSelected(&state) && !state);
+	VerifyShell(S_OK == original->get_selected(&state) && state);
+	Check(form->reset());
+	value.Clear();
+	Check(sink->cities->get_value(&value));
+	VerifyShell(!lstrcmpW(value, L"IT"));
+	Check(select->click());
+	VerifyShell(2 == sink->calls);
+	VerifyShell(S_OK == listener->RemoveEventListener(TritonEventClick, sink, 0));
+	VerifyShell(S_OK == sink->cities->remove(0));
+	VerifyShell(S_OK == sink->cities->get_selectedIndex(&n) && 0 == n);
+	VerifyShell(S_OK == options->get_length(&n) && 3 == n);
+	value.Clear();
+	Check(added->get_value(&value));
+	VerifyShell(!lstrcmpW(value, L"IT"));
+	Check(added->put_selected(VARIANT_FALSE));
+	Check(added->put_text(CStackBSTR(L"Milano")));
+	Check(sink->cities->add(sink->city, empty));
+	VerifyShell(S_OK == added->get_index(&n) && 3 == n);
+	VerifyShell(S_OK == added->get_defaultSelected(&state) && state);
+	VerifyShell(S_OK == sink->cities->remove(0));
+	// The first remaining option belongs to a disabled group.
+	VerifyShell(S_OK == sink->cities->get_selectedIndex(&n) && 1 == n);
+	Check(form->reset());
+	VerifyShell(S_OK == sink->cities->get_selectedIndex(&n) && 2 == n);
+	VerifyShell(S_OK == options->get_length(&n) && 3 == n);
+
+	Check(FindField(dom, L"multi", &multi));
+	VerifyShell(S_OK == multi->get_multiple(&state) && state);
+	Check(FindField(dom, L"firstChoice", &first));
+	Check(FindField(dom, L"lastChoice", &last));
+	Check(document->createElement(CStackBSTR(L"option"), &bad));
+	Check(bad->put_innerHTML(CStackBSTR(L"<b>nested</b>")));
+	VerifyShell(FAILED(multi->add(bad, empty)));
+	VerifyShell(FAILED(multi->add(country, empty)));
+	VerifyShell(S_OK == multi->get_length(&n) && 2 == n);
+	index.lVal = 1;
+	Check(multi->add(sink->city, index));
+	VerifyShell(S_OK == first->get_selected(&state) && state);
+	VerifyShell(S_OK == last->get_selected(&state) && state);
+	VerifyShell(S_OK == added->get_selected(&state) && state);
+	VerifyShell(S_OK == multi->remove(1));
+	VerifyShell(S_OK == last->get_index(&n) && 1 == n);
+	VerifyShell(S_OK == first->get_selected(&state) && state);
+	VerifyShell(S_OK == last->get_selected(&state) && state);
+	VerifyShell(S_OK == options->get_length(&n) && 2 == n);
+
+	// Reuse the removed option and address a grouped option by object.
+	Check(FindField(dom, L"grouped", &grouped));
+	index.vt = VT_DISPATCH;
+	index.pdispVal = grouped;
+	VerifyShell(E_INVALIDARG == multi->add(sink->city, index));
+	Check(sink->cities->put_selectedIndex(-1));
+	Check(added->put_selected(VARIANT_FALSE));
+	Check(sink->cities->add(sink->city, index));
+	VerifyShell(S_OK == added->get_index(&n) && !n);
+	VerifyShell(S_OK == sink->cities->get_selectedIndex(&n) && -1 == n);
+	VerifyShell(S_OK == sink->cities->remove(0));
+	VerifyShell(S_FALSE == sink->cities->remove(99));
+	VerifyShell(S_OK == options->get_length(&n) && 2 == n);
+	Check(added->put_text(NULL));
+	value.Clear();
+	Check(added->get_text(&value));
+	VerifyShell(!SysStringLen(value));
+	wprintf(L"PASS live option insertion, text, defaults, focus, listener, removal, move and multi-selection\n");
+
+Cleanup:
+	if(worker)
+	{
+		CloseHandle(worker);
+	}
+	if(listener && sink)
+	{
+		listener->RemoveEventListener(TritonEventClick, sink, 0);
+	}
+	return hr;
+}
+
 // A live update must preserve explicit properties without turning them into
 // markup or attaching them to a different element that reuses the same ID.
 static HRESULT TestFormProperties (IHTMLDocument3* dom, IHTMLElement* output)
@@ -905,6 +1208,11 @@ static HRESULT TestNativeText (IOleObject* control, HWND child)
 		L"<fieldset disabled><button id='inherited'>Disabled</button></fieldset>"
 		L"<select id='list'><option value='first' selected>A</option><option id='option' value='b'>B</option>"
 		L"<option id='empty' value='c'>C</option></select></form>"
+		L"<form id='locations'><button type='button' id='country'>Country</button>"
+		L"<select id='cities'><option id='originalCity' selected>London</option>"
+		L"<optgroup disabled label='Unavailable'><option id='grouped'>York</option></optgroup><option>Paris</option></select>"
+		L"<select multiple id='multi'><option id='firstChoice' selected>One</option>"
+		L"<option id='lastChoice' selected>Two</option></select></form>"
 		L"<dialog id='prompt'><form id='dialogForm'><button type='submit'>OK</button></form></dialog>";
 	HRESULT hr;
 	TStackRef<ITritonDocumentLoader> loader;
@@ -988,6 +1296,9 @@ static HRESULT TestNativeText (IOleObject* control, HWND child)
 	Check(fields->reset());
 	Check(TestFormOverrides(dom, false, true));
 	Check(TestFormProperties(dom, sink->output));
+	Check(TestChoiceEdits(mode, dom, sink->output));
+	Check(TestDetachedChoices(mode, sink->output));
+	Check(TestChoiceLimit(mode, sink->output));
 	VerifyShell(S_FALSE == persist->IsDirty());
 	wprintf(L"PASS form overrides, option values, selection, fieldset inheritance and reset after live edits\n");
 	VerifyShell(S_OK == events->RemoveEventListener(TritonEventClick, sink, 0));
@@ -1006,6 +1317,16 @@ static HRESULT TestNativeText (IOleObject* control, HWND child)
 	// Entering the editor restores the original source. The same setter now
 	// creates an authored change with a real undo record.
 	Check(mode->put_designMode(CStackBSTR(L"On")));
+	{
+		TStackRef<IHTMLSelectElement> restored;
+		TStackRef<IHTMLOptionElement> original;
+		LONG length;
+		Check(FindField(dom, L"cities", &restored));
+		Check(FindField(dom, L"originalCity", &original));
+		VerifyShell(S_OK == restored->get_length(&length) && 3 == length);
+		VerifyShell(E_ACCESSDENIED == restored->remove(0));
+		VerifyShell(E_ACCESSDENIED == original->put_text(NULL));
+	}
 	Check(FindField(dom, L"output", &edited));
 	text.Clear();
 	Check(edited->get_innerText(&text));

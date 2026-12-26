@@ -110,6 +110,10 @@ CTritonTextContent::CTritonTextContent (TritonCssMedia media) :
 
 CTritonTextContent::~CTritonTextContent ()
 {
+	for(sysint i = 0; i < m_freeOptions.Length(); ++i)
+	{
+		__delete m_freeOptions[i];
+	}
 	for(sysint i = 0; i < m_frames.Length(); i++)
 	{
 		__delete m_frames[i];
@@ -220,6 +224,10 @@ SIZE_T CTritonTextContent::ProjectionPayload () const
 		sizeof(TritonTextSpan) * m_aStyles.Length() + sizeof(TritonFlowItem) * m_aFlow.Length() +
 		sizeof(TritonComputedStyle) * m_aAnonymousStyles.Length() + sizeof(TextOrigin) * m_aOrigins.Length() +
 		sizeof(TritonBoundaryNode) * m_boundaries.Count() + m_cssStorage.Size();
+	for(sysint i = 0; i < m_freeOptions.Length(); ++i)
+	{
+		bytes += m_freeOptions[i]->Payload();
+	}
 	if(m_srForms)
 	{
 		for(sysint i = 0; i < m_srForms->ControlCount(); ++i)
@@ -228,7 +236,7 @@ SIZE_T CTritonTextContent::ProjectionPayload () const
 			bytes += sizeof(field) + SysStringByteLen(field.value) + SysStringByteLen(field.defaultValue) + field.name.OverrideBytes();
 			for(sysint j = 0; j < field.choices.Length(); ++j)
 			{
-				bytes += field.choices[j]->value.OverrideBytes();
+				bytes += field.choices[j]->Payload();
 			}
 		}
 		for(sysint i = 0; i < m_srForms->FormCount(); ++i)
@@ -402,10 +410,16 @@ VOID CTritonTextContent::SetEditId (sysint index, ULONG id)
 	m_aElements[index].editId = id;
 }
 
+TritonFormOption& CTritonTextContent::Option (sysint element) const
+{
+	const TritonStyledElement& entry = m_aElements[element];
+	return entry.iField < 0 ? *m_freeOptions[entry.iOption] : *m_srForms->Control(entry.iField).choices[entry.iOption];
+}
+
 HRESULT CTritonTextContent::CopyLiveFormState (CTritonTextContent& next, const TArray<sysint>& mapping, bool forPrint) const
 {
 	HRESULT hr = S_OK;
-	if(m_srForms && next.m_srForms)
+	if((m_srForms || m_freeOptions.Length()) && (next.m_srForms || next.m_freeOptions.Length()))
 	{
 		for(sysint i = 0; i < mapping.Length(); i++)
 		{
@@ -425,9 +439,42 @@ HRESULT CTritonTextContent::CopyLiveControl (CTritonTextContent& next, sysint i,
 {
 	HRESULT hr = S_OK;
 	const bool forPrint = PrintValues == mode;
-	CheckIfIgnore(!m_srForms || !next.m_srForms || index < 0, S_OK);
+	CheckIfIgnore(index < 0, S_OK);
 	const TritonStyledElement& before = m_aElements[i];
 	const TritonStyledElement& after = next.m_aElements[index];
+	if(before.iOption >= 0 && after.iOption >= 0)
+	{
+		const TritonFormOption& original = Option(i);
+		TritonFormOption& option = next.Option(index);
+		option.fSelected = original.fSelected;
+		if(PreserveIdentity == mode && before.iField >= 0 && after.iField >= 0)
+		{
+			const TritonFormControl& old = m_srForms->Control(before.iField);
+			TritonFormControl& field = next.m_srForms->Control(after.iField);
+			if(m_aElements[old.element].node == next.m_aElements[field.element].node)
+			{
+				if(old.choiceCursor == before.iOption)
+				{
+					field.choiceCursor = after.iOption;
+				}
+				if(old.choiceAnchor == before.iOption)
+				{
+					field.choiceAnchor = after.iOption;
+				}
+			}
+		}
+		if(!forPrint)
+		{
+			Check(option.value.CopyOverride(original.value));
+		}
+		if(PreserveIdentity == mode && original.fDefaultSelectedOverride)
+		{
+			option.fDefaultSelectedOverride = true;
+			option.fDefaultSelected = original.fDefaultSelected;
+		}
+		goto Cleanup;
+	}
+	CheckIfIgnore(!m_srForms || !next.m_srForms, S_OK);
 	if(PreserveIdentity == mode && before.iForm >= 0 && after.iForm >= 0)
 	{
 		Check(next.m_srForms->CopyFormOverrides(after.iForm, m_srForms->Form(before.iForm)));
@@ -438,18 +485,6 @@ HRESULT CTritonTextContent::CopyLiveControl (CTritonTextContent& next, sysint i,
 	}
 	const TritonFormControl& oldField = m_srForms->Control(before.iField);
 	TritonFormControl& field = next.m_srForms->Control(after.iField);
-	if(before.iOption >= 0 && after.iOption >= 0)
-	{
-		const TritonFormOption& original = *oldField.choices[before.iOption];
-		TritonFormOption& option = *field.choices[after.iOption];
-		option.fSelected = original.fSelected;
-		if(!forPrint)
-		{
-			Check(option.value.CopyOverride(original.value));
-		}
-		goto Cleanup;
-	}
-
 	// Recompute inherited disabled state in the new tree. Only explicit
 	// property writes should take precedence over newly parsed attributes.
 	if(!forPrint && before.iOption < 0 && after.iOption < 0)
@@ -691,6 +726,21 @@ HRESULT CTritonTextContent::ReadStyles (const GumboNode* pNode, sysint iParent)
 					break;
 				}
 			}
+		}
+		if(GUMBO_NAMESPACE_HTML == element.tag_namespace && GUMBO_TAG_OPTION == element.tag &&
+			m_aElements[iElement].iField < 0)
+		{
+			TritonFormOption* option = __new TritonFormOption;
+			CheckAlloc(option);
+			hr = m_freeOptions.Append(option);
+			if(FAILED(hr))
+			{
+				__delete option;
+				goto Cleanup;
+			}
+			Check(option->Read(pNode, false));
+			option->element = iElement;
+			m_aElements[iElement].iOption = m_freeOptions.Length() - 1;
 		}
 		if(iParent == 0 && (GUMBO_TAG_BODY == element.tag || GUMBO_TAG_FRAMESET == element.tag))
 		{

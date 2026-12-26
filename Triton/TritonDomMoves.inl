@@ -370,12 +370,46 @@ HRESULT CTritonDomMoves::Prepare (CTritonTextContent* content)
 			}
 		}
 	}
-	// Staging charged the parsed controls. A retained name or default can
-	// make the detached projection larger once the overrides are in place.
+	// A select constructed off-document has no live projection mapping.
+	// Pair recorded its children in tree order, including unpinned options.
+	for(sysint i = 0; i < m_moves.Length(); ++i)
+	{
+		const Move& move = *m_moves[i];
+		if(!move.group || move.field < 0 || move.index < 0 || !IsElement(move.node) ||
+			move.node->v.element.tag != GUMBO_TAG_SELECT)
+		{
+			continue;
+		}
+		CTritonTextContent* next = move.group->projection;
+		const sysint source = move.fields->GetElement(move.field).iField;
+		if(source < 0 || next->GetElement(move.index).iField < 0)
+		{
+			continue;
+		}
+		const TritonFormControl& old = move.fields->Forms()->Control(source);
+		TritonFormControl& field = next->Forms()->Control(next->GetElement(move.index).iField);
+		if(!field.fMultiple && field.choices.Length() != old.choices.Length())
+		{
+			sysint retained = -1;
+			const sysint selected = old.SelectedOption();
+			for(sysint j = i + 1; selected >= 0 && j < m_moves.Length(); ++j)
+			{
+				const Move& option = *m_moves[j];
+				if(option.group == move.group && option.fields == static_cast<CTritonTextContent*>(move.fields) &&
+					option.field == old.choices[selected]->element)
+				{
+					retained = option.index;
+					break;
+				}
+			}
+			field.ReconcileChoices(old, retained);
+		}
+	}
+	// Include retained overrides, even for an option detached from its select.
 	for(sysint i = 0; i < m_groups.Length(); ++i)
 	{
 		Group* group = m_groups[i];
-		if(group->projectionBytes && group->projection->Forms())
+		if(group->projectionBytes)
 		{
 			Check(group->ChargeProjection());
 		}

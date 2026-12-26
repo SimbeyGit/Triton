@@ -234,7 +234,7 @@ static HRESULT InsertNativeMarkup (CTritonDomArena* arena, GumboNode* parent, Gu
 	}
 	CTritonDomBinding* position = anchor ? anchor->GetBinding() : NULL;
 	hr = EditTritonNode(batch, target->GetBinding(), added->GetBinding(), replace ? position : NULL,
-		position, inner, NULL, true);
+		position, inner, NULL, NativeNodeEdit);
 
 Cleanup:
 	return hr;

@@ -336,8 +336,10 @@ struct TritonLiveBatch
 HRESULT ParseTritonInert (CTritonDomArena* arena, const GumboInternalNode* context, BSTR text, IHTMLDOMNode** result);
 HRESULT ReadTritonMarkup (CTritonDomBinding* target, bool outer, BSTR* result, UINT limit);
 
+enum TritonNodeEdit { ScriptNodeEdit, NativeNodeEdit, NativeOptionEdit };
+
 HRESULT EditTritonNode (TritonLiveBatch& batch, CTritonDomBinding* target, CTritonDomBinding* add,
-	CTritonDomBinding* remove, CTritonDomBinding* before, bool replaceText, BSTR value, bool native = false);
+	CTritonDomBinding* remove, CTritonDomBinding* before, bool replaceText, BSTR value, TritonNodeEdit edit = ScriptNodeEdit);
 
 class CTritonDomMoves
 {
