@@ -18,6 +18,8 @@ struct GumboInternalOutput;
 struct GumboInternalNode;
 class CTritonDomArena;
 
+HRESULT TritonStoredAttributeName (const GumboInternalNode* node, UINT index, BSTR* name, UINT maxBytes = MAXDWORD);
+
 enum { TritonMaxInlineDepth = 8, TritonMaxInlineFrames = 128 };
 
 // A live edit restores surviving and moved controls on the staged tree

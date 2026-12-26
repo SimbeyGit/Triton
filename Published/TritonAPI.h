@@ -50,6 +50,29 @@ interface __declspec(uuid("E35F1745-FA90-4807-9F7B-52731D8379BC")) ITritonElemen
 
 extern __declspec(selectany) const IID IID_ITritonElementMatcher = __uuidof(ITritonElementMatcher);
 
+// Snapshot of stored HTML attribute names in DOM order. Read on the creating
+// STA, even after edits or reload. item returns a caller-owned BSTR, empty
+// for an index outside the zero-based range. Free it with SysFreeString.
+interface __declspec(uuid("32334161-BA14-43C5-85BD-0A11E090A5B7")) ITritonAttributeNameSnapshot : IUnknown
+{
+	IFACEMETHOD(get_length)(LONG* count) = 0;
+	IFACEMETHOD(item)(LONG index, BSTR* name) = 0;
+};
+
+extern __declspec(selectany) const IID IID_ITritonAttributeNameSnapshot = __uuidof(ITritonAttributeNameSnapshot);
+
+// Query an HTML element in active Normal mode on its owning STA. Captures
+// names only, without aliases or synthesized state such as a dialog's open
+// property. Named reads and writes retain their own rules. Over 4096 names
+// or 8 MiB of UTF-16 text returns HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA)
+// with no partial snapshot.
+interface __declspec(uuid("EBEC94AC-8557-4735-B083-A14D22B253F5")) ITritonAttributeSource : IUnknown
+{
+	IFACEMETHOD(GetAttributeNames)(ITritonAttributeNameSnapshot** names) = 0;
+};
+
+extern __declspec(selectany) const IID IID_ITritonAttributeSource = __uuidof(ITritonAttributeSource);
+
 // Query an HTML element in a live Normal mode document. Class tokens are
 // literal, case-sensitive strings. Empty tokens, ASCII whitespace and embedded
 // NULs are invalid. Add and Remove are idempotent. Pass NULL to invert, or a

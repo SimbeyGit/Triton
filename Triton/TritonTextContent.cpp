@@ -19,7 +19,7 @@ static bool IsStyledElement (const GumboNode* pNode)
 	return GUMBO_NODE_ELEMENT == pNode->type || GUMBO_NODE_TEMPLATE == pNode->type;
 }
 
-HRESULT TritonUtf8ToBstr (PCSTR pcsz, UINT cb, BSTR* pbstr)
+static HRESULT TritonUtf8ToBstr (PCSTR pcsz, UINT cb, BSTR* pbstr, UINT maxBytes)
 {
 	HRESULT hr;
 	INT cch = 0;
@@ -29,6 +29,7 @@ HRESULT TritonUtf8ToBstr (PCSTR pcsz, UINT cb, BSTR* pbstr)
 		cch = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, pcsz, cb, NULL, 0);
 		CheckIfGetLastError(!cch);
 	}
+	CheckIf(static_cast<UINT>(cch) > maxBytes / sizeof(WCHAR), HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA));
 	*pbstr = SysAllocStringLen(NULL, cch);
 	CheckAlloc(*pbstr);
 	if(cch)
@@ -39,6 +40,24 @@ HRESULT TritonUtf8ToBstr (PCSTR pcsz, UINT cb, BSTR* pbstr)
 
 Cleanup:
 	return hr;
+}
+
+HRESULT TritonUtf8ToBstr (PCSTR pcsz, UINT cb, BSTR* pbstr)
+{
+	return TritonUtf8ToBstr(pcsz, cb, pbstr, MAXDWORD);
+}
+
+// Both native snapshots and the script bridge enumerate the stored keys.
+// Named reads may additionally resolve aliases or effective presentation state.
+HRESULT TritonStoredAttributeName (const GumboNode* node, UINT index, BSTR* name, UINT maxBytes)
+{
+	*name = NULL;
+	if(!IsStyledElement(node) || index >= node->v.element.attributes.length)
+	{
+		return S_FALSE;
+	}
+	PCSTR key = static_cast<const GumboAttribute*>(node->v.element.attributes.data[index])->name;
+	return TritonUtf8ToBstr(key, TStrLenChecked(key), name, maxBytes);
 }
 
 static HRESULT ReadAttribute (const GumboElement& element, PCSTR name, BSTR* pbstr)

@@ -651,7 +651,7 @@ static HRESULT ReplaceDomMarkup (CTritonDomArena* arena, GumboNode* node, PCWSTR
 
 class CTritonHtmlElement : public CBaseUnknown, public CTritonHtmlElementBase, public CTritonHtmlElement2Base, public CTritonDomBinding,
 	public CTritonHtmlControlElementBase, public CTritonHtmlElement3Base, public IElementSelector,
-	public ITritonElementMatcher, public ITritonTextControl, public ITritonControlValidity,
+	public ITritonElementMatcher, public ITritonAttributeSource, public ITritonTextControl, public ITritonControlValidity,
 	public ITritonControlConstraints, public ITritonCustomValidity,
 	public CTritonFrameBase, public CTritonFrameBase2, public CTritonIFrameElementBase, public CTritonIFrameElement2Base,
 	public CTritonIFrameElement3Base,
@@ -927,6 +927,7 @@ public:
 		UNK_INTERFACE(ITritonElementMatcher)
 		if(GUMBO_NAMESPACE_HTML == Entry().nameSpace)
 		{
+			UNK_INTERFACE(ITritonAttributeSource)
 			UNK_EXPOSE_OBJECT(IID_ITritonClassList, static_cast<ITritonClassList*>(&m_classes))
 			UNK_EXPOSE_OBJECT(IID_ITritonClassList2, static_cast<ITritonClassList2*>(&m_classes))
 		}
@@ -1056,6 +1057,8 @@ public:
 	{
 		return DialogCommand(CTritonDocument::RequestDialogClose, result);
 	}
+
+	IFACEMETHOD(GetAttributeNames)(ITritonAttributeNameSnapshot** names);
 
 	IFACEMETHODIMP getAttribute (BSTR name, LONG flags, VARIANT* value)
 	{
@@ -3635,6 +3638,101 @@ IFACEMETHODIMP CTritonDocument::querySelectorAll (BSTR selector, IHTMLDOMChildre
 	}
 	*result = NULL;
 	return QueryElements(m_srTextContent, -1, selector, NULL, result);
+}
+
+// A retained snapshot owns just the copied names. It never reads the
+// element again, even if the document changes mode or navigates.
+class CTritonAttributeNameSnapshot : public CBaseUnknown, public ITritonAttributeNameSnapshot
+{
+	TArray<BSTR> m_names;
+	DWORD m_thread;
+
+public:
+	CTritonAttributeNameSnapshot () : m_thread(GetCurrentThreadId())
+	{
+	}
+
+	~CTritonAttributeNameSnapshot ()
+	{
+		for(sysint i = 0; i < m_names.Length(); ++i)
+		{
+			SysFreeString(m_names[i]);
+		}
+	}
+
+	IMP_BASE_UNKNOWN
+	BEGIN_UNK_MAP
+		UNK_INTERFACE(ITritonAttributeNameSnapshot)
+		*ppvObj = NULL;
+	END_UNK_MAP
+
+	HRESULT Capture (const GumboNode* node)
+	{
+		HRESULT hr = S_OK;
+		const UINT count = node->v.element.attributes.length;
+		UINT remaining = TRITON_MAX_INPUT_BYTES;
+		CheckIf(count > 4096, HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA));
+		if(count)
+		{
+			Check(m_names.Reserve(count));
+		}
+		for(UINT i = 0; i < count; ++i)
+		{
+			CStackBSTR name;
+			Check(TritonStoredAttributeName(node, i, &name, remaining));
+			CheckIf(!name, E_UNEXPECTED);
+			remaining -= SysStringByteLen(name);
+			Check(m_names.Append(name));
+			name.Detach();
+		}
+
+	Cleanup:
+		return hr;
+	}
+
+	IFACEMETHODIMP get_length (LONG* count)
+	{
+		HRESULT hr = S_OK;
+		CheckIf(!count, E_POINTER);
+		*count = 0;
+		CheckIf(m_thread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
+		*count = static_cast<LONG>(m_names.Length());
+
+	Cleanup:
+		return hr;
+	}
+
+	IFACEMETHODIMP item (LONG index, BSTR* name)
+	{
+		HRESULT hr = S_OK;
+		BSTR stored;
+		CheckIf(!name, E_POINTER);
+		*name = NULL;
+		CheckIf(m_thread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
+		stored = index >= 0 && index < m_names.Length() ? m_names[index] : NULL;
+		*name = SysAllocStringLen(stored, SysStringLen(stored));
+		CheckAlloc(*name);
+
+	Cleanup:
+		return hr;
+	}
+};
+
+IFACEMETHODIMP CTritonHtmlElement::GetAttributeNames (ITritonAttributeNameSnapshot** names)
+{
+	HRESULT hr;
+	TStackRef<CTritonAttributeNameSnapshot> snapshot;
+	CheckIf(!names, E_POINTER);
+	*names = NULL;
+	Check(CheckQueryAccess());
+	CheckIf(GUMBO_NAMESPACE_HTML != m_node->v.element.tag_namespace, E_ACCESSDENIED);
+	snapshot.Attach(__new CTritonAttributeNameSnapshot);
+	CheckAlloc(snapshot);
+	Check(snapshot->Capture(m_node));
+	*names = snapshot.Detach();
+
+Cleanup:
+	return hr;
 }
 
 static bool ClassTokenSpace (WCHAR ch)

@@ -70,6 +70,58 @@ static void VerifyAttributes (View& view)
 	wprintf(L"PASS DOM class layout, ID identity, attribute reflection and policy\n");
 }
 
+static void CaptureAttributes (CSink* sink, const TritonElementEvent* info)
+{
+	TStackRef<ITritonAttributeSource> source;
+	REQUIRE(S_OK == info->currentTarget->QueryInterface(&source));
+	REQUIRE(S_OK == source->GetAttributeNames(static_cast<ITritonAttributeNameSnapshot**>(sink->context)));
+}
+
+static void VerifyAttributeNames (View& view, bool mixed)
+{
+	Element row(view.dom, L"metadata");
+	TStackRef<CSink> sink;
+	TStackRef<ITritonAttributeSource> source;
+	TStackRef<ITritonAttributeNameSnapshot> saved;
+	TStackRef<ITritonAttributeNameSnapshot> current;
+	CStackBSTR order(L"");
+	LONG count;
+	sink.Attach(__new CSink);
+	sink->during = CaptureAttributes;
+	sink->context = &saved;
+	row.Add(TritonEventClick, sink, TritonCapture | TritonIncludeSynthetic);
+	REQUIRE(S_OK == row.html->click() && 1 == sink->count && saved);
+	row.Remove(TritonEventClick, sink, TritonCapture);
+	REQUIRE(S_OK == saved->get_length(&count) && count == 4);
+	for(LONG i = 0; i < count; ++i)
+	{
+		CStackBSTR name;
+		REQUIRE(S_OK == saved->item(i, &name));
+		if(i)
+		{
+			REQUIRE(S_OK == order.Append(SLP(L",")));
+		}
+		REQUIRE(S_OK == order.AppendBSTR(name));
+	}
+	REQUIRE(!lstrcmpW(order, L"id,data-flag,aria-label,data-@"));
+	REQUIRE(S_OK == row.html.QueryInterface(&source));
+	REQUIRE(S_OK == source->GetAttributeNames(&current));
+	REQUIRE(S_OK == current->get_length(&count) && count == (mixed ? 5 : 4));
+	if(mixed)
+	{
+		CStackBSTR appended;
+		view.CheckValue(order);
+		REQUIRE(S_OK == current->item(4, &appended) && !lstrcmpW(appended, L"data-after"));
+		REQUIRE(S_OK == view.text->put_value(CStackBSTR(L"initial")));
+	}
+	else
+	{
+		view.CheckValue(L"initial");
+		view.CheckDenied(1);
+	}
+	wprintf(L"PASS attribute names native capture, script authorization and stored order\n");
+}
+
 static void ReplaceClass (CSink* sink, const TritonElementEvent*)
 {
 	ITritonClassList2* list = static_cast<ITritonClassList2*>(sink->context);
@@ -727,6 +779,11 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	TStackRef<ITritonClassList2> list;
 	REQUIRE(S_OK == output.html.QueryInterface(&classes));
 	REQUIRE(S_OK == classes.QueryInterface(&list));
+	TStackRef<ITritonAttributeSource> attributes;
+	TStackRef<ITritonAttributeNameSnapshot> savedNames;
+	TStackRef<ITritonAttributeNameSnapshot> blockedNames;
+	REQUIRE(S_OK == output.html.QueryInterface(&attributes));
+	REQUIRE(S_OK == attributes->GetAttributeNames(&savedNames));
 	REQUIRE(S_OK == style.QueryInterface(&declarations));
 	REQUIRE(S_OK == foreign.dom->createTextNode(value, &outsider));
 	REQUIRE(E_INVALIDARG == parent->appendChild(outsider, &result) && !result);
@@ -803,6 +860,13 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	REQUIRE(FAILED(declarations->setProperty(CStackBSTR(L"display"), CStackBSTR(L"none"), NULL)));
 	REQUIRE(FAILED(text->put_data(NULL)));
 	Element restored(owner.dom, L"output");
+	REQUIRE(FAILED(attributes->GetAttributeNames(&blockedNames)) && !blockedNames);
+	attributes.Release();
+	REQUIRE(S_OK == restored.html.QueryInterface(&attributes));
+	REQUIRE(FAILED(attributes->GetAttributeNames(&blockedNames)) && !blockedNames);
+	CStackBSTR tabName;
+	REQUIRE(S_OK == savedNames->get_length(&entries) && 2 == entries);
+	REQUIRE(S_OK == savedNames->item(1, &tabName) && !lstrcmpW(tabName, L"tabindex"));
 	REQUIRE(FAILED(output.html->click()) && FAILED(restored.html->click()));
 	REQUIRE(FAILED(focus->put_tabIndex(5)));
 	focus.Release();
@@ -828,6 +892,7 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 static void NativeDom (IClassFactory* factory, bool mixed)
 {
 	static const char markup[] = FORM
+		"<div id='metadata' DATA-flag='' aria-label='row' data-@></div>"
 		"<div id='tokens' class='a old b next c'></div><div id='peer' class='a next b old c'></div>"
 		"<div id='motion' style='width:80px;height:24px;background:teal'></div>"
 		"<div id='markup'></div><table><tbody id='rows'></tbody></table>"
@@ -843,6 +908,10 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 		"document.getElementById('text').value=e.defaultPrevented?'native':'script';e.preventDefault();}});"
 		"document.addEventListener('click',function(e){if(!e.isTrusted&&e.target===document.getElementById('motion')){"
 		"document.getElementById('text').value='seen';e.preventDefault();}});"
+		"var metadata=document.getElementById('metadata');"
+		"metadata.addEventListener('click',function(){"
+		"document.getElementById('text').value=metadata.getAttributeNames().join(',');"
+		"metadata.setAttribute('data-after','1');});"
 		"var tokens=document.getElementById('tokens'),peer=document.getElementById('peer');"
 		"tokens.addEventListener('click',function(){var c=tokens.classList;"
 		"peer.classList.replace('old','next');"
@@ -888,6 +957,7 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 	REQUIRE(S_OK == view.dom.QueryInterface(&authored));
 	REQUIRE(S_OK == view.dom.QueryInterface(&persist));
 	REQUIRE(S_OK == authored->CopyAuthoredMarkup(&root, &source));
+	VerifyAttributeNames(view, mixed);
 	VerifyClassList(view, mixed);
 	VerifyPageKeys(view, mixed);
 	VerifyNativeMotion(view, mixed);

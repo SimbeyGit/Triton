@@ -3831,6 +3831,241 @@ Cleanup:
 	return hr;
 }
 
+static bool AttributeNamesMatch (ITritonAttributeNameSnapshot* snapshot, const PCWSTR* names, LONG count)
+{
+	LONG length;
+	if(S_OK != snapshot->get_length(&length) || length != count)
+	{
+		return false;
+	}
+	for(LONG i = 0; i < count; ++i)
+	{
+		CStackBSTR name;
+		if(S_OK != snapshot->item(i, &name) || !name || lstrcmpW(name, names[i]))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+struct AttributeThreadCheck
+{
+	ITritonAttributeSource* source;
+	ITritonAttributeNameSnapshot* saved;
+};
+
+static DWORD WINAPI WrongThreadAttributes (void* data)
+{
+	AttributeThreadCheck& test = *static_cast<AttributeThreadCheck*>(data);
+	ITritonAttributeNameSnapshot* result = test.saved;
+	BSTR name = reinterpret_cast<BSTR>(data);
+	LONG count = 1;
+	return RPC_E_WRONG_THREAD == test.source->GetAttributeNames(&result) && !result &&
+		RPC_E_WRONG_THREAD == test.saved->get_length(&count) && !count &&
+		RPC_E_WRONG_THREAD == test.saved->item(0, &name) && !name;
+}
+
+static HRESULT CheckAttributeLimit (ITritonDocumentLoader* loader, IWebBrowser2* browser, bool bytes)
+{
+	// The id contributes one name and two UTF-16 units. A valueless
+	// attribute with a long name exercises the byte limit independently.
+	static const WCHAR prefix[] = L"<!doctype html><div id='limit'";
+	const UINT units = 4 * 1024 * 1024 - StaticLength(L"id");
+	const LONG expected = bytes ? 2 : 4096;
+	HRESULT hr;
+	CStackBSTR html;
+	CStackBSTR last;
+	TStackRef<IDispatch> document;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<IHTMLElement> element;
+	TStackRef<ITritonAttributeSource> source;
+	TStackRef<ITritonAttributeNameSnapshot> exact;
+	TStackRef<ITritonAttributeNameSnapshot> retry;
+	VARIANT_BOOL removed;
+	LONG count;
+	UINT pos = StaticLength(prefix);
+	html.Attach(SysAllocStringLen(NULL, StaticLength(prefix) + (bytes ? 1 + units : 4095 * 2) + 1));
+	CheckAlloc(html);
+	CopyMemory(html, prefix, StaticLength(prefix) * sizeof(WCHAR));
+	if(bytes)
+	{
+		html[pos++] = L' ';
+		for(UINT i = 0; i < units; ++i)
+		{
+			html[pos++] = L'x';
+		}
+	}
+	else
+	{
+		for(UINT i = 0; i < 4095; ++i)
+		{
+			html[pos++] = L' ';
+			html[pos++] = static_cast<WCHAR>(0x4e00 + i);
+		}
+	}
+	html[pos++] = L'>';
+	Check(loader->LoadHtml(html, pos, L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&document));
+	Check(document.QueryInterface(&dom));
+	Check(FindField(dom, L"limit", &element));
+	Check(element.QueryInterface(&source));
+	Check(source->GetAttributeNames(&exact));
+	VerifyShell(S_OK == exact->get_length(&count) && expected == count);
+	Check(exact->item(count - 1, &last));
+	VerifyShell(bytes ? units == last.Length() : !lstrcmpW(last, L"\x5dfe"));
+	Check(element->put_title(CStackBSTR(L"extra")));
+	VerifyShell(HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA) == source->GetAttributeNames(&retry) && !retry);
+	VerifyShell(S_OK == exact->get_length(&count) && expected == count);
+	VerifyShell(S_OK == element->removeAttribute(CStackBSTR(L"title"), 0, &removed) && removed);
+	Check(source->GetAttributeNames(&retry));
+	VerifyShell(S_OK == retry->get_length(&count) && expected == count);
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT TestAttributeNames (IOleObject* control)
+{
+	static const WCHAR html[] = L"<!doctype html><div id='row' DATA-id='42' aria-label='' class='row' "
+		L"classname='literal' data-@='opaque' data-\x2603></div><dialog id='notice'>Hello</dialog>"
+		L"<svg id='vector' width='2' height='2'></svg>";
+	static const PCWSTR initial[] = {L"id", L"data-id", L"aria-label", L"class", L"classname", L"data-@", L"data-\x2603"};
+	static const PCWSTR edited[] = {L"id", L"aria-label", L"class", L"classname", L"data-@", L"data-\x2603", L"title"};
+	static const PCWSTR id[] = {L"id"};
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> document;
+	TStackRef<IHTMLDocument2> mode;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<ITritonAuthoredMarkup> authored;
+	TStackRef<IPersistStreamInit> persist;
+	TStackRef<IHTMLElement> row;
+	TStackRef<IHTMLElement> vector;
+	TStackRef<IHTMLElement> detached;
+	TStackRef<IHTMLElement> notice;
+	TStackRef<ITritonHtmlDialogElement> dialog;
+	TStackRef<ITritonAttributeSource> source;
+	TStackRef<ITritonAttributeSource> other;
+	TStackRef<ITritonAttributeNameSnapshot> saved;
+	TStackRef<ITritonAttributeNameSnapshot> current;
+	TStackRef<IUnknown> first;
+	TStackRef<IUnknown> second;
+	CStackBSTR before;
+	CStackBSTR original;
+	CStackBSTR after;
+	CStackBSTR markup;
+	CStackBSTR copy;
+	VARIANT value = {0};
+	VARIANT_BOOL state;
+	AttributeThreadCheck test;
+	HANDLE worker = NULL;
+	DWORD code;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(html), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&document));
+	Check(document.QueryInterface(&mode));
+	Check(document.QueryInterface(&dom));
+	Check(document.QueryInterface(&authored));
+	Check(document.QueryInterface(&persist));
+	Check(authored->CopyAuthoredMarkup(&before, &original));
+	Check(FindField(dom, L"row", &row));
+	Check(FindField(dom, L"vector", &vector));
+	VerifyShell(E_NOINTERFACE == vector.QueryInterface(&other));
+	Check(row.QueryInterface(&source));
+	Check(row.QueryInterface(&first));
+	Check(source.QueryInterface(&second));
+	VerifyShell(static_cast<IUnknown*>(first) == static_cast<IUnknown*>(second));
+	VerifyShell(E_NOINTERFACE == row.QueryInterface(&current));
+	VerifyShell(E_POINTER == source->GetAttributeNames(NULL));
+	Check(source->GetAttributeNames(&saved));
+	VerifyShell(E_POINTER == saved->get_length(NULL) && E_POINTER == saved->item(0, NULL));
+	VerifyShell(S_OK == saved->item(-1, &copy) && copy && !copy.Length());
+	copy.Clear();
+	VerifyShell(S_OK == saved->item(ARRAYSIZE(initial), &copy) && copy && !copy.Length());
+	copy.Clear();
+	Check(saved->item(1, &copy));
+	copy[0] = L'X';
+	VerifyShell(AttributeNamesMatch(saved, initial, ARRAYSIZE(initial)));
+	test.source = source;
+	test.saved = saved;
+	worker = CreateThread(NULL, 0, WrongThreadAttributes, &test, 0, NULL);
+	VerifyShell(worker && WAIT_OBJECT_0 == WaitForSingleObject(worker, INFINITE));
+	VerifyShell(GetExitCodeThread(worker, &code) && 1 == code);
+
+	Check(row->put_className(CStackBSTR(L"changed")));
+	VerifyShell(S_OK == row->removeAttribute(CStackBSTR(L"data-id"), 0, &state) && state);
+	Check(row->put_title(CStackBSTR(L"new")));
+	Check(source->GetAttributeNames(&current));
+	VerifyShell(AttributeNamesMatch(current, edited, ARRAYSIZE(edited)));
+	current.Release();
+	VerifyShell(AttributeNamesMatch(saved, initial, ARRAYSIZE(initial)));
+	Check(row->getAttribute(CStackBSTR(L"classname"), 0, &value));
+	VerifyShell(VT_BSTR == value.vt && !lstrcmpW(value.bstrVal, L"changed"));
+	VariantClear(&value);
+	Check(row->getAttribute(CStackBSTR(L"classname"), 1, &value));
+	VerifyShell(VT_BSTR == value.vt && !lstrcmpW(value.bstrVal, L"literal"));
+	VariantClear(&value);
+	VerifyShell(E_INVALIDARG == row->getAttribute(CStackBSTR(L"data-@"), 1, &value));
+	VerifyShell(E_ACCESSDENIED == row->removeAttribute(CStackBSTR(L"onclick"), 0, &state));
+
+	Check(mode->createElement(CStackBSTR(L"span"), &detached));
+	Check(detached.QueryInterface(&other));
+	Check(other->GetAttributeNames(&current));
+	VerifyShell(AttributeNamesMatch(current, NULL, 0));
+	current.Release();
+	Check(detached->put_id(CStackBSTR(L"later")));
+	Check(other->GetAttributeNames(&current));
+	VerifyShell(AttributeNamesMatch(current, id, ARRAYSIZE(id)));
+	current.Release();
+	other.Release();
+
+	// A shown dialog has an effective open value without a stored key.
+	Check(FindField(dom, L"notice", &notice));
+	Check(notice.QueryInterface(&dialog));
+	Check(notice.QueryInterface(&other));
+	Check(dialog->Show());
+	Check(notice->getAttribute(CStackBSTR(L"open"), 0, &value));
+	VerifyShell(VT_BSTR == value.vt && !SysStringLen(value.bstrVal));
+	VariantClear(&value);
+	Check(other->GetAttributeNames(&current));
+	VerifyShell(AttributeNamesMatch(current, id, ARRAYSIZE(id)));
+	current.Release();
+	Check(dialog->Close(NULL));
+	Check(notice->getAttribute(CStackBSTR(L"open"), 0, &value));
+	VerifyShell(VT_NULL == value.vt);
+	Check(other->GetAttributeNames(&current));
+	VerifyShell(AttributeNamesMatch(current, id, ARRAYSIZE(id)));
+	current.Release();
+	Check(authored->CopyAuthoredMarkup(&after, &markup));
+	VerifyShell(!lstrcmpW(before, after) && !lstrcmpW(original, markup));
+	VerifyShell(S_FALSE == persist->IsDirty() && !GetModuleHandleW(L"chakra.dll"));
+	VerifyShell(S_OK == mode->queryCommandEnabled(CStackBSTR(L"Undo"), &state) && !state);
+	VerifyShell(S_OK == mode->queryCommandEnabled(CStackBSTR(L"Redo"), &state) && !state);
+	wprintf(L"PASS attribute names order, ownership, literal keys, detached elements, effective open and history\n");
+
+	Check(CheckAttributeLimit(loader, browser, false));
+	Check(CheckAttributeLimit(loader, browser, true));
+	VerifyShell(FAILED(source->GetAttributeNames(&current)) && !current);
+	other.Release();
+	Check(detached.QueryInterface(&other));
+	VerifyShell(FAILED(other->GetAttributeNames(&current)) && !current);
+	VerifyShell(AttributeNamesMatch(saved, initial, ARRAYSIZE(initial)));
+	wprintf(L"PASS attribute names exact count and UTF-16 budgets, atomic failure, retry, thread and reload\n");
+
+Cleanup:
+	VariantClear(&value);
+	if(worker)
+	{
+		CloseHandle(worker);
+	}
+	return hr;
+}
+
 static bool ClassItem (ITritonClassList2* list, LONG index, PCWSTR expected)
 {
 	CStackBSTR token;
@@ -6789,6 +7024,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	Check(TestDocumentEvents(srObject, hwndChild));
 	Check(TestBodyKeys(srObject, hwndChild));
 	Check(TestNativeStyle(srObject));
+	Check(TestAttributeNames(srObject));
 	Check(TestCustomValidity(srObject, hwndChild));
 	Check(TestSelectSize(srObject, hwndChild));
 	Check(TestNativeSnapshots(srObject));

@@ -216,12 +216,10 @@ JsRef CTritonScript::Attribute (CTritonDomBinding* pin, JsRef* args, UINT count)
 	if(pin && count == 5 && args[3] == m.undefined)
 	{
 		int index;
-		const GumboVector& attributes = pin->Node()->v.element.attributes;
-		if(Engine(JsNumberToInt(args[4], &index)) && static_cast<UINT>(index) < attributes.length)
+		if(Engine(JsNumberToInt(args[4], &index)) &&
+			Native(TritonStoredAttributeName(pin->Node(), static_cast<UINT>(index), &name)) && name)
 		{
-			PCSTR key = static_cast<GumboAttribute*>(attributes.data[index])->name;
-			if(Native(TritonUtf8ToBstr(key, TStrLenChecked(key), &name)))
-				return String(name);
+			return String(name);
 		}
 		return m.undefined;
 	}
