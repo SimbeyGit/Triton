@@ -1,6 +1,7 @@
 #include <windows.h>
 #include "TritonGrapheme.h"
 #include <float.h>
+#include <limits.h>
 #include <math.h>
 #include <shlwapi.h>
 #include <strsafe.h>
@@ -153,14 +154,20 @@ static INT IntegerAttribute (const GumboNode* pNode, PCSTR name, INT fallback, I
 	{
 		return fallback;
 	}
-	SHORT value = 0;
+	INT value = 0;
+	const INT limit = fNegative ? -SHRT_MIN : SHRT_MAX;
 	while(*text >= '0' && *text <= '9')
 	{
 		INT digit = *text++ - '0';
-		value = static_cast<SHORT>(min(32767, 10 * value + digit));
+		value = min(limit, 10 * value + digit);
 	}
 	INT number = fNegative ? -value : value;
 	return number < minimum ? fallback : min(number, maximum);
+}
+
+SHORT TritonTabIndex (const GumboNode* node, SHORT fallback)
+{
+	return static_cast<SHORT>(IntegerAttribute(node, "tabindex", fallback, SHRT_MIN, SHRT_MAX));
 }
 
 static HRESULT ReadOptions (const GumboNode* pNode, TritonFormOptions& options, bool fOverride)
@@ -534,7 +541,7 @@ HRESULT CTritonForms::AddControl (const GumboNode* pNode, sysint element, sysint
 	Check(ReadAttribute(pNode, "name", pNew->name));
 	Check(ReadAttribute(pNode, "form", pNew->formId));
 	Check(ReadAttribute(pNode, "placeholder", pNew->placeholder));
-	pNew->tabIndex = IntegerAttribute(pNode, "tabindex", 0, -32767, 32767);
+	pNew->tabIndex = TritonTabIndex(pNode, 0);
 	pNew->maxLength = IntegerAttribute(pNode, "maxlength", c_maxFieldLength, 0, c_maxFieldLength);
 	pNew->minLength = IntegerAttribute(pNode, "minlength", 0, 0, c_maxFieldLength);
 	pNew->fFieldsetDisabled = DisabledByFieldset(pNode);

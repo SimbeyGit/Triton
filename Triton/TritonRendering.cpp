@@ -103,7 +103,11 @@ VOID CTritonDisplayList::Clear ()
 	m_aText.Clear();
 	for(sysint i = 0; i < m_aControlText.Length(); ++i)
 	{
-		m_aControlText[i].layout->Release();
+		// Empty picker labels still occupy a row but have no text layout.
+		if(m_aControlText[i].layout)
+		{
+			m_aControlText[i].layout->Release();
+		}
 	}
 	m_aControlText.Clear();
 	m_aTextOrder.Clear();

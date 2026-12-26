@@ -370,6 +370,12 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	owner.Load(SLP(FORM "<div id='output'>authored</div>"));
 	foreign.Load(SLP(FORM));
 	Element output(owner.dom, L"output");
+	Element foreignField(foreign.dom, L"text");
+	VARIANT_BOOL hit;
+	TStackRef<IHTMLElement2> focus;
+	REQUIRE(S_OK == output.html->contains(foreignField.html, &hit) && !hit);
+	REQUIRE(S_OK == output.html.QueryInterface(&focus));
+	REQUIRE(S_OK == focus->put_tabIndex(4));
 	TStackRef<IHTMLDOMNode> parent;
 	TStackRef<IHTMLDOMNode> child;
 	TStackRef<IHTMLDOMNode> outsider;
@@ -410,6 +416,13 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	REQUIRE(FAILED(style->put_display(CStackBSTR(L"none"))));
 	REQUIRE(FAILED(text->put_data(NULL)));
 	Element restored(owner.dom, L"output");
+	REQUIRE(FAILED(focus->put_tabIndex(5)));
+	focus.Release();
+	REQUIRE(S_OK == restored.html.QueryInterface(&focus));
+	REQUIRE(FAILED(focus->put_tabIndex(5)));
+	VARIANT tab = {0};
+	REQUIRE(S_OK == restored.html->getAttribute(CStackBSTR(L"tabindex"), 0, &tab) && VT_NULL == tab.vt);
+	VariantClear(&tab);
 	after.Clear();
 	REQUIRE(S_OK == restored.html->get_innerText(&after) && !lstrcmpW(after, L"authored"));
 	REQUIRE(S_OK == restored.html->put_className(value));

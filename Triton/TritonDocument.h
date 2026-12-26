@@ -529,8 +529,10 @@ public:
 	IFACEMETHOD(get_frames)(IHTMLFramesCollection2** ppFrames);
 	IFACEMETHOD(get_selection)(IHTMLSelectionObject** ppSelection);
 	IFACEMETHOD(get_documentElement)(IHTMLElement** ppRoot);
+	enum ElementQuery { QueryDescendants, QuerySelf, QueryClosest };
+	HRESULT CheckSelectorAccess (CTritonTextContent* content) const;
 	HRESULT QueryElements (CTritonTextContent* content, sysint root, BSTR selector,
-		IHTMLElement** first, IHTMLDOMChildrenCollection** all);
+		IHTMLElement** first, IHTMLDOMChildrenCollection** all, ElementQuery mode = QueryDescendants);
 	IFACEMETHOD(querySelector)(BSTR selector, IHTMLElement** result);
 	IFACEMETHOD(querySelectorAll)(BSTR selector, IHTMLDOMChildrenCollection** result);
 	IFACEMETHOD(getElementById)(BSTR bstrId, IHTMLElement** ppElement);

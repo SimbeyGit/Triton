@@ -208,7 +208,7 @@ HRESULT EditTritonNode (TritonLiveBatch& batch, CTritonDomBinding* target, CTrit
 		CheckIf(!from->Detached() && add && AttachedDocument(from, add) != live, OLE_E_NOCONNECTION);
 		if(joining)
 		{
-			Check(CheckInertBranch(from, add, false, 1));
+			Check(CheckInertBranch(from, add, NativeSubtree, 1));
 		}
 	}
 	else

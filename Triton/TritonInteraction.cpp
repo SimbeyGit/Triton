@@ -301,14 +301,13 @@ bool CTritonDocument::CanFocusDomElement (sysint index, bool tab) const
 		return field.CanFocus() && (!tab || field.tabIndex >= 0);
 	}
 	const GumboAttribute* tabindex = gumbo_get_attribute(&entry.node->v.element.attributes, "tabindex");
-	return (entry.iFrame >= 0 || IsDisclosureLabel(index) || (entry.dialogMode && !tab) || entry.bstrHref || tabindex) && (!tab || !tabindex || atoi(tabindex->value) >= 0);
+	return (entry.iFrame >= 0 || IsDisclosureLabel(index) || (entry.dialogMode && !tab) || entry.bstrHref || tabindex) && (!tab || !tabindex || TritonTabIndex(entry.node, 0) >= 0);
 }
 
 INT CTritonDocument::DomTabOrder (sysint index) const
 {
 	const TritonStyledElement& entry = m_srTextContent->GetElement(index);
-	const GumboAttribute* tab = gumbo_get_attribute(&entry.node->v.element.attributes, "tabindex");
-	INT order = tab ? atoi(tab->value) : 0;
+	const INT order = TritonTabIndex(entry.node, 0);
 	return order > 0 ? order : INT_MAX;
 }
 

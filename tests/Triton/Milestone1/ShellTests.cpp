@@ -2032,7 +2032,310 @@ Cleanup:
 	return hr;
 }
 
-static HRESULT TestNativeDiscovery (IOleObject* control)
+// One listener survives replacement of the rows. Another handles the toolbar
+// using only the published target, currentTarget and extended key information.
+class CNavigationSink : public CBaseUnknown, public ITritonElementEventSink2
+{
+public:
+	UINT clicks;
+	UINT downs;
+	UINT ups;
+	bool veto;
+	bool failed;
+
+	CNavigationSink () : clicks(0), downs(0), ups(0), veto(false), failed(false)
+	{
+	}
+
+	IMP_BASE_UNKNOWN
+	BEGIN_UNK_MAP
+		UNK_INTERFACE(ITritonElementEventSink)
+		UNK_INTERFACE(ITritonElementEventSink2)
+	END_UNK_MAP
+
+	IFACEMETHODIMP OnElementEvent (const TritonElementEvent*, DWORD*)
+	{
+		failed = true;
+		return E_UNEXPECTED;
+	}
+
+	IFACEMETHODIMP OnElementEvent2 (const TritonElementEvent* info, const TritonElementEventDetails* data, DWORD* actions)
+	{
+		HRESULT hr = S_OK;
+		VerifyShell(TritonPhaseBubble == info->phase);
+		if(TritonEventClick == info->kind)
+		{
+			TStackRef<ITritonElementMatcher> target;
+			TStackRef<IHTMLElement> row;
+			VARIANT_BOOL hit;
+			Check(info->target->QueryInterface(&target));
+			VerifyShell(S_OK == target->Matches(CStackBSTR(L"button.action"), &hit) && hit);
+			Check(target->Closest(CStackBSTR(L"[data-row]"), &row));
+			VerifyShell(HostElementId(row, L"row"));
+			VerifyShell(S_OK == info->currentTarget->contains(row, &hit) && hit);
+			++clicks;
+		}
+		else
+		{
+			VerifyShell((data->available & TritonHasKey) && TritonOriginKeyboard == info->origin);
+			if(TritonEventKeyUp == info->kind)
+			{
+				++ups;
+			}
+			else
+			{
+				++downs;
+				if(veto)
+				{
+					*actions = TritonPreventDefault;
+				}
+				else if(VK_RIGHT == data->virtualKey || VK_LEFT == data->virtualKey)
+				{
+					TStackRef<IElementSelector> toolbar;
+					TStackRef<IHTMLElement> next;
+					TStackRef<IHTMLElement2> from;
+					TStackRef<IHTMLElement2> to;
+					const bool right = VK_RIGHT == data->virtualKey;
+					VerifyShell(HostElementId(info->target, right ? L"toolA" : L"toolB"));
+					Check(info->currentTarget->QueryInterface(&toolbar));
+					Check(toolbar->querySelector(CStackBSTR(right ? L"#toolB" : L"#toolA"), &next));
+					VerifyShell(next);
+					Check(info->target->QueryInterface(&from));
+					Check(next.QueryInterface(&to));
+					Check(from->put_tabIndex(-1));
+					Check(to->put_tabIndex(0));
+					Check(to->focus());
+					*actions = TritonPreventDefault;
+				}
+			}
+		}
+
+	Cleanup:
+		if(FAILED(hr))
+		{
+			failed = true;
+		}
+		return hr;
+	}
+};
+
+struct NavigationThreadCheck
+{
+	IHTMLElement* element;
+	IHTMLElement2* focus;
+	ITritonElementMatcher* matcher;
+};
+
+static DWORD WINAPI WrongThreadNavigation (void* data)
+{
+	NavigationThreadCheck& check = *static_cast<NavigationThreadCheck*>(data);
+	VARIANT_BOOL hit;
+	short index;
+	TStackRef<IHTMLElement> match;
+	CStackBSTR selector(L"div");
+	return RPC_E_WRONG_THREAD == check.element->contains(check.element, &hit) &&
+		RPC_E_WRONG_THREAD == check.focus->get_tabIndex(&index) &&
+		RPC_E_WRONG_THREAD == check.focus->put_tabIndex(3) &&
+		RPC_E_WRONG_THREAD == check.matcher->Matches(selector, &hit) &&
+		RPC_E_WRONG_THREAD == check.matcher->Closest(selector, &match);
+}
+
+static HRESULT TestDelegation (IHTMLDocument3* dom)
+{
+	HRESULT hr;
+	TStackRef<CNavigationSink> sink;
+	TStackRef<ITritonElementEvents> events;
+	TStackRef<IHTMLElement> list;
+	TStackRef<IHTMLElement> row;
+	TStackRef<IHTMLElement> button;
+	TStackRef<IHTMLElement> found;
+	TStackRef<ITritonElementMatcher> matcher;
+	TStackRef<IHTMLDOMNode> branch;
+	TStackRef<IHTMLDOMNode> parent;
+	TStackRef<IHTMLDOMNode> moved;
+	VARIANT_BOOL hit;
+	sink.Attach(__new CNavigationSink);
+	CheckAlloc(sink);
+	Check(FindField(dom, L"rows", &list));
+	Check(list.QueryInterface(&events));
+	Check(events->AddEventListener(TritonEventClick, sink, TritonIncludeSynthetic));
+	Check(list->put_innerHTML(CStackBSTR(L"<div data-row='outer'><div id='row' data-row='inner'>"
+		L"<button type='button' class='action' id='action'>Open</button></div></div>")));
+	Check(FindField(dom, L"action", &button));
+	Check(FindField(dom, L"row", &row));
+	Check(button.QueryInterface(&matcher));
+	Check(button->click());
+	VerifyShell(1 == sink->clicks && !sink->failed);
+	VerifyShell(S_OK == list->contains(list, &hit) && hit);
+	VerifyShell(S_OK == list->contains(NULL, &hit) && !hit);
+	VerifyShell(S_OK == button->contains(list, &hit) && !hit);
+	VerifyShell(S_OK == matcher->Matches(CStackBSTR(L":scope.action"), &hit) && hit);
+	VerifyShell(S_OK == matcher->Matches(CStackBSTR(L"[data-row]"), &hit) && !hit);
+	Check(matcher->Closest(CStackBSTR(L":scope"), &found));
+	VerifyShell(found == static_cast<IHTMLElement*>(button));
+	found.Release();
+	VerifyShell(S_OK == matcher->Closest(CStackBSTR(L"div:scope"), &found) && !found);
+	VerifyShell(E_INVALIDARG == matcher->Matches(CStackBSTR(L"["), &hit) && !hit);
+	VerifyShell(E_INVALIDARG == matcher->Closest(NULL, &found) && !found);
+	Check(row.QueryInterface(&branch));
+	Check(branch->removeNode(VARIANT_TRUE, &moved));
+	{
+		TStackRef<IHTMLElement2> detached;
+		short index;
+		Check(row.QueryInterface(&detached));
+		Check(detached->put_tabIndex(-2));
+		VerifyShell(S_OK == detached->get_tabIndex(&index) && -2 == index);
+	}
+	VerifyShell(S_OK == list->contains(button, &hit) && !hit);
+	VerifyShell(S_OK == row->contains(button, &hit) && hit);
+	Check(matcher->Closest(CStackBSTR(L"[data-row]"), &found));
+	VerifyShell(found == static_cast<IHTMLElement*>(row));
+	found.Release();
+	VerifyShell(S_OK == matcher->Closest(CStackBSTR(L"#rows"), &found) && !found);
+	moved.Release();
+	Check(list.QueryInterface(&parent));
+	Check(parent->appendChild(branch, &moved));
+	Check(matcher->Closest(CStackBSTR(L"[tabindex='-2']"), &found));
+	VerifyShell(found == static_cast<IHTMLElement*>(row));
+	VerifyShell(S_OK == list->contains(button, &hit) && hit);
+	Check(button->click());
+	VerifyShell(2 == sink->clicks && !sink->failed);
+	Check(events->RemoveEventListener(TritonEventClick, sink, 0));
+	Check(button->click());
+	VerifyShell(2 == sink->clicks);
+	wprintf(L"PASS delegated click, self and nearest ancestor, scope, detached subtree and reattachment\n");
+
+Cleanup:
+	return hr;
+}
+
+static VOID NavigationKey (HWND child, UINT key)
+{
+	LPARAM scan = 1 | (MapVirtualKeyW(key, MAPVK_VK_TO_VSC) << 16);
+	SendMessageW(child, WM_KEYDOWN, key, scan);
+	SendMessageW(child, WM_KEYUP, key, scan | 0xc0000000);
+}
+
+static HRESULT TestTabOrder (IHTMLDocument2* document, IHTMLDocument3* dom, HWND child)
+{
+	HRESULT hr;
+	TStackRef<IHTMLElement> tool;
+	TStackRef<IHTMLElement2> first;
+	TStackRef<IHTMLElement2> second;
+	TStackRef<IHTMLElement2> before;
+	TStackRef<IHTMLElement2> after;
+	TStackRef<ITritonElementMatcher> matcher;
+	TStackRef<ITritonElementEvents> panel;
+	TStackRef<ITritonHtmlDialogElement> dialog;
+	TStackRef<CNavigationSink> sink;
+	VARIANT_BOOL hit;
+	short index;
+	BYTE keys[256];
+	BYTE saved[256];
+	bool restore = false;
+	HANDLE worker = NULL;
+	DWORD code;
+	NavigationThreadCheck test;
+	VARIANT value = {VT_I2};
+	Check(FindField(dom, L"toolA", &tool));
+	Check(tool.QueryInterface(&first));
+	Check(tool.QueryInterface(&matcher));
+	Check(FindField(dom, L"toolB", &second));
+	Check(FindField(dom, L"prior", &before));
+	Check(FindField(dom, L"next", &after));
+	Check(FindField(dom, L"panel", &panel));
+	Check(FindField(dom, L"modal", &dialog));
+	test.element = tool;
+	test.focus = first;
+	test.matcher = matcher;
+	worker = CreateThread(NULL, 0, WrongThreadNavigation, &test, 0, NULL);
+	VerifyShell(worker && WAIT_OBJECT_0 == WaitForSingleObject(worker, INFINITE));
+	VerifyShell(GetExitCodeThread(worker, &code) && 1 == code);
+	VerifyShell(S_OK == before->get_tabIndex(&index) && 0 == index);
+	VerifyShell(S_OK == first->get_tabIndex(&index) && -1 == index);
+	VerifyShell(S_OK == second->get_tabIndex(&index) && -1 == index);
+	value.iVal = 2;
+	VerifyShell(E_ACCESSDENIED == tool->setAttribute(CStackBSTR(L"tabindex"), value, 0));
+	Check(first->put_tabIndex(-32768));
+	VerifyShell(S_OK == first->get_tabIndex(&index) && -32768 == index);
+	Check(first->put_tabIndex(0));
+	VerifyShell(S_OK == matcher->Matches(CStackBSTR(L"[tabindex='0']"), &hit) && hit);
+	Check(before->put_tabIndex(2));
+	Check(after->put_tabIndex(1));
+	VerifyShell(S_OK == after->get_tabIndex(&index) && 1 == index);
+	VerifyShell(GetKeyboardState(saved));
+	restore = true;
+	CopyMemory(keys, saved, sizeof(keys));
+	keys[VK_CONTROL] = 0;
+	keys[VK_MENU] = 0;
+	keys[VK_SHIFT] = 0;
+	VerifyShell(SetKeyboardState(keys));
+	Check(after->focus());
+	VerifyShell(HostFocus(document, L"next"));
+	NavigationKey(child, VK_TAB);
+	VerifyShell(HostFocus(document, L"prior"));
+	// Focusing a form control laid out the blank options from TestSelectConfiguration.
+	// Rebuilding that display list must also handle rows without a text layout.
+	Check(before->put_tabIndex(0));
+	Check(after->put_tabIndex(0));
+	NavigationKey(child, VK_TAB);
+	VerifyShell(HostFocus(document, L"toolA"));
+
+	sink.Attach(__new CNavigationSink);
+	CheckAlloc(sink);
+	Check(panel->AddEventListener(TritonEventKeyDown, sink, 0));
+	Check(panel->AddEventListener(TritonEventKeyUp, sink, 0));
+	NavigationKey(child, VK_RIGHT);
+	VerifyShell(HostFocus(document, L"toolB") && 1 == sink->downs && 1 == sink->ups && !sink->failed);
+	VerifyShell(S_OK == first->get_tabIndex(&index) && -1 == index);
+	VerifyShell(S_OK == second->get_tabIndex(&index) && 0 == index);
+	NavigationKey(child, VK_LEFT);
+	VerifyShell(HostFocus(document, L"toolA") && 2 == sink->downs && 2 == sink->ups && !sink->failed);
+	sink->veto = true;
+	NavigationKey(child, VK_TAB);
+	VerifyShell(HostFocus(document, L"toolA") && 3 == sink->downs && 3 == sink->ups);
+	sink->veto = false;
+	// Hidden, disabled and negative tab stops are skipped in both directions.
+	NavigationKey(child, VK_TAB);
+	VerifyShell(HostFocus(document, L"next"));
+	keys[VK_SHIFT] = 0x80;
+	VerifyShell(SetKeyboardState(keys));
+	NavigationKey(child, VK_TAB);
+	VerifyShell(HostFocus(document, L"toolA") && 5 == sink->downs && 5 == sink->ups);
+	keys[VK_SHIFT] = 0;
+	VerifyShell(SetKeyboardState(keys));
+	Check(second->focus());
+	VerifyShell(HostFocus(document, L"toolB"));
+	wprintf(L"PASS live tabIndex, roving focus, positive order, hidden and disabled skips, canceled Tab and Shift+Tab\n");
+
+	Check(dialog->ShowModal());
+	VerifyShell(HostFocus(document, L"inside"));
+	VerifyShell(FAILED(first->focus()) && HostFocus(document, L"inside"));
+	NavigationKey(child, VK_TAB);
+	VerifyShell(HostFocus(document, L"inside"));
+	sink->veto = true;
+	NavigationKey(child, VK_ESCAPE);
+	VerifyShell(S_OK == dialog->get_open(&hit) && hit && 7 == sink->downs && 7 == sink->ups);
+	sink->veto = false;
+	NavigationKey(child, VK_ESCAPE);
+	VerifyShell(S_OK == dialog->get_open(&hit) && !hit && 8 == sink->downs && 8 == sink->ups && !sink->failed);
+	Check(panel->RemoveEventListener(TritonEventKeyDown, sink, 0));
+	Check(panel->RemoveEventListener(TritonEventKeyUp, sink, 0));
+	wprintf(L"PASS focused key delivery once, modal confinement, Escape cancellation and STA checks\n");
+
+Cleanup:
+	if(worker)
+	{
+		CloseHandle(worker);
+	}
+	if(restore)
+	{
+		SetKeyboardState(saved);
+	}
+	return hr;
+}
+
+static HRESULT TestNativeDiscovery (IOleObject* control, HWND child)
 {
 	static const WCHAR html[] = L"<!doctype html><style id='css'>span{color:teal}</style>"
 		L"<span class='match' id='outside'>Outside</span><div id='group'>"
@@ -2042,7 +2345,17 @@ static HRESULT TestNativeDiscovery (IOleObject* control)
 		L"<div id='holder'><span id='target'><i>old</i></span></div>"
 		L"<form id='settings'><select id='list'><option id='one' selected>One</option>"
 		L"<optgroup label='Active'><option id='two'>Two</option></optgroup>"
-		L"<optgroup disabled><option id='three'>Three</option></optgroup><option>Four</option></select></form>";
+		L"<optgroup disabled><option id='three'>Three</option></optgroup><option>Four</option></select></form>"
+		L"<div id='rows'><div>old</div></div>"
+		L"<div id='panel'><button id='prior' type='button'>Before</button>"
+		L"<div id='toolA'>First tool</div><div id='toolB' tabindex='-1'>Second tool</div>"
+		L"<span tabindex='0' hidden>Hidden</span><input disabled tabindex='0'>"
+		L"<button id='next' type='button'>After</button>"
+		L"<dialog id='modal'><div tabindex='0' id='inside'>Inside</div></dialog></div>"
+		L"<div hidden><div><div><div><div><div><div><div><div><div>"
+		L"<div><div><div><div><div><div><div><div><div><div id='deep'>Deep"
+		L"</div></div></div></div></div></div></div></div></div></div>"
+		L"</div></div></div></div></div></div></div></div></div></div>";
 	HRESULT hr;
 	TStackRef<ITritonDocumentLoader> loader;
 	TStackRef<IWebBrowser2> browser;
@@ -2055,6 +2368,9 @@ static HRESULT TestNativeDiscovery (IOleObject* control)
 	TStackRef<IElementSelector> group;
 	TStackRef<IHTMLSelectElement> list;
 	TStackRef<ITritonTextControl> range;
+	TStackRef<ITritonElementMatcher> matcher;
+	TStackRef<IHTMLElement2> focus;
+	TStackRef<IHTMLElement> tool;
 	TStackRef<IHTMLElement> found;
 	CStackBSTR before;
 	CStackBSTR source;
@@ -2077,6 +2393,20 @@ static HRESULT TestNativeDiscovery (IOleObject* control)
 	Check(TestHostRange(dom, L"area"));
 	Check(TestLiteralEdits(dom));
 	Check(TestSelectConfiguration(mode, dom, query));
+	Check(TestDelegation(dom));
+	Check(TestTabOrder(mode, dom, child));
+	Check(FindField(dom, L"deep", &matcher));
+	{
+		CStackBSTR expensive(L".missing div div div div div div div div div div");
+		VerifyShell(HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA) == matcher->Matches(expensive, &enabled) && !enabled);
+		VerifyShell(HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA) == matcher->Closest(expensive, &found) && !found);
+	}
+	matcher.Release();
+	Check(FindField(dom, L"box", &matcher));
+	VerifyShell(S_OK == matcher->Matches(CStackBSTR(L"input:checked"), &enabled) && enabled);
+	Check(FindField(dom, L"toolA", &tool));
+	Check(tool.QueryInterface(&focus));
+	wprintf(L"PASS matching limits, live checked state and empty failure results\n");
 	Check(authored->CopyAuthoredMarkup(&after, &saved));
 	VerifyShell(!lstrcmpW(before, after) && !lstrcmpW(source, saved));
 	VerifyShell(S_FALSE == persist->IsDirty() && !GetModuleHandleW(L"chakra.dll"));
@@ -2090,6 +2420,17 @@ static HRESULT TestNativeDiscovery (IOleObject* control)
 	PumpHostEvents();
 	VerifyShell(FAILED(group->querySelector(CStackBSTR(L"*"), &found)) && !found);
 	VerifyShell(FAILED(range->setSelectionRange(0, 1, NULL)));
+	short index;
+	VerifyShell(FAILED(matcher->Matches(CStackBSTR(L"input"), &enabled)) && !enabled);
+	VerifyShell(FAILED(matcher->Closest(CStackBSTR(L"body"), &found)) && !found);
+	VerifyShell(FAILED(tool->contains(tool, &enabled)) && !enabled);
+	VerifyShell(FAILED(focus->put_tabIndex(0)) && FAILED(focus->get_tabIndex(&index)));
+	dom.Release();
+	document.Release();
+	Check(browser->get_Document(&document));
+	Check(document.QueryInterface(&dom));
+	Check(FindField(dom, L"group", &found));
+	VerifyShell(S_OK == found->contains(tool, &enabled) && !enabled);
 	VerifyShell(FAILED(list->put_length(3)) && FAILED(list->put_multiple(VARIANT_TRUE)));
 	wprintf(L"PASS discovery and compatibility operations preserve authored state and reject obsolete bindings\n");
 
@@ -2778,7 +3119,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	VerifyShell(srObject->DoVerb(OLEIVERB_INPLACEACTIVATE, NULL, srSite.StaticCast<IOleClientSite>(), 0, NULL, NULL) == S_OK);
 	VerifyShell(srObject->DoVerb(OLEIVERB_UIACTIVATE, NULL, NULL, 0, NULL, NULL) == S_OK);
 	Check(srWindow->GetWindow(&hwndChild));
-	Check(TestNativeDiscovery(srObject));
+	Check(TestNativeDiscovery(srObject, hwndChild));
 	Check(TestNativeUI(srObject, hwndChild));
 	Check(TestNativeText(srObject, hwndChild));
 	Check(TestAutoMargins(srObject, srInPlace, hwndChild));

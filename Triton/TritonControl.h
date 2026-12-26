@@ -229,6 +229,7 @@ private:
 	UINT m_textWordEnd;
 	LPARAM m_selectionPoint;
 	bool m_selectionTimer;
+	bool CancelFocusedKeyDefault (UINT message, WPARAM key, LPARAM flags);
 	bool HandleDisclosureKey (UINT message, WPARAM key, LPARAM flags);
 	bool HandleSimpleFormKey (UINT message, WPARAM key, LPARAM flags);
 	bool PressSimpleForm (LPARAM point, WPARAM state, bool selectLabel);
@@ -263,7 +264,6 @@ private:
 	VOID FormControlChanged (sysint field);
 	VOID FormSelectionChanged (sysint field);
 	bool FormTextKey (UINT message, WPARAM key);
-	bool CancelFormKeyDefault (UINT message, WPARAM key, LPARAM flags);
 	bool FormTextChar (WPARAM key, LPARAM flags);
 	bool PressFormText (LPARAM point, WPARAM state, bool word, bool extend);
 	VOID DragFormText (UINT message, LPARAM point, WPARAM state);

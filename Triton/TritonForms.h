@@ -104,6 +104,8 @@ struct TritonForm
 	bool submitting;
 };
 
+SHORT TritonTabIndex (const GumboInternalNode* node, SHORT fallback);
+
 struct TritonFormControl
 {
 	enum Kind { Text, Password, TextArea, Hidden, Checkbox, Radio, Select, Submit, Reset, Button, File, Date };

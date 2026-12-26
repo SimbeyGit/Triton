@@ -116,7 +116,7 @@ static bool ConstructionAttribute (GumboTag tag, PCSTR key, PCSTR value)
 	return (tag == GUMBO_TAG_SELECT || tag == GUMBO_TAG_TEXTAREA) && !strcmp(key, "disabled");
 }
 
-static HRESULT CheckInertBranch (CTritonDomArena* arena, const GumboNode* node, bool document, UINT depth)
+static HRESULT CheckInertBranch (CTritonDomArena* arena, const GumboNode* node, InertSource source, UINT depth)
 {
 	HRESULT hr = S_OK;
 	CheckIf(depth > 256 || !arena->Permitted(), E_ACCESSDENIED);
@@ -125,7 +125,7 @@ static HRESULT CheckInertBranch (CTritonDomArena* arena, const GumboNode* node, 
 		const GumboVector& children = node->v.document.children;
 		for(UINT i = 0; i < children.length; ++i)
 		{
-			Check(CheckInertBranch(arena, DomChildAt(&children, i), document, depth));
+			Check(CheckInertBranch(arena, DomChildAt(&children, i), source, depth));
 		}
 	}
 	else if(IsElement(node))
@@ -133,7 +133,7 @@ static HRESULT CheckInertBranch (CTritonDomArena* arena, const GumboNode* node, 
 		const GumboElement& e = node->v.element;
 		CheckIf(e.tag_namespace != GUMBO_NAMESPACE_HTML, E_ACCESSDENIED);
 		CheckIf(!LiveTag(node) && e.tag != GUMBO_TAG_FORM && e.tag != GUMBO_TAG_A &&
-			!(document && (e.tag == GUMBO_TAG_HTML || e.tag == GUMBO_TAG_HEAD ||
+			!(DocumentMarkup == source && (e.tag == GUMBO_TAG_HTML || e.tag == GUMBO_TAG_HEAD ||
 			e.tag == GUMBO_TAG_TITLE || e.tag == GUMBO_TAG_BODY)), E_ACCESSDENIED);
 		for(UINT i = 0; i < e.attributes.length; ++i)
 		{
@@ -145,6 +145,14 @@ static HRESULT CheckInertBranch (CTritonDomArena* arena, const GumboNode* node, 
 				UINT index = 0;
 				Check(sheet.Inline(InlineReplace, "", "", attr->value, false, index, safe));
 			}
+			else if(NativeSubtree == source && !strcmp(attr->name, "tabindex"))
+			{
+				// Allow a numeric tab stop to travel with its element. The markup
+				// parser and script attribute policy remain unchanged.
+				PSTR end;
+				LONG value = strtol(attr->value, &end, 10);
+				CheckIf(end == attr->value || *end || value < SHRT_MIN || value > SHRT_MAX, E_ACCESSDENIED);
+			}
 			else
 			{
 				// A detached select configured by a native host may rejoin the tree.
@@ -155,7 +163,7 @@ static HRESULT CheckInertBranch (CTritonDomArena* arena, const GumboNode* node, 
 		}
 		for(UINT i = 0; i < e.children.length; ++i)
 		{
-			Check(CheckInertBranch(arena, DomChildAt(&e.children, i), document, depth + 1));
+			Check(CheckInertBranch(arena, DomChildAt(&e.children, i), source, depth + 1));
 		}
 	}
 
@@ -198,7 +206,7 @@ static HRESULT ParseInertFragment (CTritonDomArena* arena, const GumboNode* cont
 		CheckAlloc(list.data);
 		for(sysint i = 0; i < children.Length(); ++i)
 		{
-			Check(CheckInertBranch(storage, children[i], !context, 1));
+			Check(CheckInertBranch(storage, children[i], context ? FragmentMarkup : DocumentMarkup, 1));
 			list.data[list.length++] = children[i];
 		}
 		BindDomChildren(root, list);

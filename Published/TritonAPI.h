@@ -37,6 +37,23 @@ public:
 extern __declspec(selectany) const IID IID_IElementSelector = __uuidof(IElementSelector);
 #endif
 
+// Query an element for ITritonElementMatcher. Both methods start at the
+// element itself. Closest walks toward the root and returns S_OK with NULL
+// on a miss. Selector syntax and limits follow IElementSelector. The scope
+// for :scope stays on the original element throughout the search.
+// IHTMLElement::contains includes self. NULL and unrelated trees give false.
+interface __declspec(uuid("E35F1745-FA90-4807-9F7B-52731D8379BC")) ITritonElementMatcher : IUnknown
+{
+	IFACEMETHOD(Matches)(BSTR selector, VARIANT_BOOL* result) = 0;
+	IFACEMETHOD(Closest)(BSTR selector, IHTMLElement** result) = 0;
+};
+
+extern __declspec(selectany) const IID IID_ITritonElementMatcher = __uuidof(ITritonElementMatcher);
+
+// IHTMLElement2::put_tabIndex changes live tab order. Negative values allow
+// programmatic focus but skip Tab. Eligible focused elements deliver key
+// events through ITritonElementEvents before the default action.
+
 // Query a text input or textarea. Offsets are UTF-16 code units. The
 // direction is "forward" or "backward". NULL and "none" use forward.
 // Options expose their own disabled flag and effective isDisabled through

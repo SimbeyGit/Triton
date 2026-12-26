@@ -1253,6 +1253,47 @@ sysint CTritonControl::DisclosureAtPoint (LPARAM point) const
 	return m_srDocument->DisclosureAt(hit, text);
 }
 
+// Send one key event to the focused element before any specialized default.
+// A listener can move focus, rebuild the presentation or retire this load.
+bool CTritonControl::CancelFocusedKeyDefault (UINT message, WPARAM key, LPARAM flags)
+{
+	TStackRef<CTritonDocument> document(m_srDocument);
+	const sysint element = document ? document->FocusedDomElement() : -1;
+	if(element < 0 || document->IsDesignMode() || !document->DomEvents().HasListeners() ||
+		!document->CanFocusDomElement(element, false))
+	{
+		return false;
+	}
+	const ULONG focus = document->m_focusRevision;
+	const ULONG generation = document->m_domGeneration;
+	const ULONG_PTR load = m_nDocumentLoad;
+	TStackRef<CTritonForms> forms(document->GetTextContent()->GetElement(element).iField >= 0 ?
+		document->GetTextContent()->Forms() : NULL);
+	const bool down = WM_KEYDOWN == message || WM_SYSKEYDOWN == message;
+	CTritonDomEvent event(down ? L"keydown" : L"keyup", TritonEventKeyboard, true, true);
+	event.CaptureKey(key, flags, IsComposing(), down);
+	HRESULT hr = document->DispatchDomEvent(element, event);
+	if(document != static_cast<CTritonDocument*>(m_srDocument) || load != m_nDocumentLoad ||
+		generation != document->m_domGeneration)
+	{
+		return true;
+	}
+	const bool canceled = S_OK != hr || document->m_focusRevision != focus ||
+		(forms && forms != document->GetTextContent()->Forms()) || document->FocusedDomElement() != element ||
+		!document->CanFocusDomElement(element, false);
+	if(canceled && !down && VK_SPACE == key)
+	{
+		m_disclosureSpace = 0;
+		if(m_simpleSpace && document->m_pointerState.active == m_simpleSpace)
+		{
+			document->m_pointerState.active = 0;
+			InvalidatePresentation();
+		}
+		m_simpleSpace = 0;
+	}
+	return canceled;
+}
+
 bool CTritonControl::HandleDisclosureKey (UINT message, WPARAM key, LPARAM flags)
 {
 	TStackRef<CTritonDocument> document(m_srDocument);
@@ -1270,30 +1311,22 @@ bool CTritonControl::HandleDisclosureKey (UINT message, WPARAM key, LPARAM flags
 	const ULONG identity = document->GetTextContent()->GetElement(target).editId;
 	if(WM_KEYDOWN == message && !(flags & 0x40000000))
 	{
-		CTritonDomEvent event(L"keydown", TritonEventKeyboard, true, true);
-		event.CaptureKey(key, flags, IsComposing(), true);
-		if(S_OK == document->DispatchDomEvent(target, event) && document == static_cast<CTritonDocument*>(m_srDocument))
+		if(VK_SPACE == key)
 		{
-			if(VK_SPACE == key)
-			{
-				m_disclosureSpace = identity;
-			}
-			else
-			{
-				document->ActivateDisclosure(document->FindDomIdentity(identity), TritonEventKeyboard);
-			}
+			m_disclosureSpace = identity;
+		}
+		else
+		{
+			document->ActivateDisclosure(target, TritonEventKeyboard);
 		}
 	}
 	else if(WM_KEYUP == message)
 	{
 		const ULONG pressed = m_disclosureSpace;
 		m_disclosureSpace = 0;
-		CTritonDomEvent event(L"keyup", TritonEventKeyboard, true, true);
-		event.CaptureKey(key, flags, IsComposing(), false);
-		if(S_OK == document->DispatchDomEvent(target, event) && document == static_cast<CTritonDocument*>(m_srDocument) &&
-			VK_SPACE == key && pressed == identity && target == document->FocusedDomElement())
+		if(VK_SPACE == key && pressed == identity)
 		{
-			document->ActivateDisclosure(document->FindDomIdentity(identity), TritonEventKeyboard);
+			document->ActivateDisclosure(target, TritonEventKeyboard);
 		}
 	}
 	return true;
@@ -2126,7 +2159,7 @@ LRESULT CTritonControl::HandleViewInput (CTritonControl* pControl, HWND hwnd, UI
 	else if(WM_SYSKEYDOWN == uMsg || WM_SYSKEYUP == uMsg)
 	{
 		TStackRef<CTritonControl> self(pControl);
-		if(pControl && (pControl->CancelFormKeyDefault(uMsg, wParam, lParam) ||
+		if(pControl && (pControl->CancelFocusedKeyDefault(uMsg, wParam, lParam) ||
 			((VK_DOWN == wParam || VK_UP == wParam) && pControl->HandleFormPickerKey(uMsg, wParam))))
 		{
 			return 0;
@@ -2145,7 +2178,7 @@ LRESULT CTritonControl::HandleViewInput (CTritonControl* pControl, HWND hwnd, UI
 					pControl->m_srDocument->NotifyDialogUserActivation();
 				}
 			}
-			if(pControl->CancelFormKeyDefault(uMsg, wParam, lParam))
+			if(pControl->CancelFocusedKeyDefault(uMsg, wParam, lParam))
 			{
 				if(WM_KEYDOWN == uMsg)
 				{

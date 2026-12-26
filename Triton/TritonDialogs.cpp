@@ -572,16 +572,20 @@ bool CTritonDocument::HandleDialogEscape (LPARAM flags)
 	if(dialog >= 0 && !(flags & 0x40000000L))
 	{
 		const ULONG identity = m_srTextContent->GetElement(dialog).editId;
-		const sysint focus = FocusedDomElement();
-		CTritonDomEvent key(L"keydown", TritonEventKeyboard, true, true);
-		key.CaptureKey(VK_ESCAPE, flags, m_pControl && m_pControl->IsComposing(), true);
-		if((focus >= 0 && m_srTextContent->GetElement(focus).iField >= 0) ||
-			S_OK == DispatchDomEvent(focus >= 0 ? focus : dialog, key))
+		// The focused element already received keydown before default handling.
+		// Only use the dialog as a fallback when there was no focus target.
+		if(FocusedDomElement() < 0)
 		{
-			if(dialog == DismissibleDialog(false) && identity == m_srTextContent->GetElement(dialog).editId)
+			CTritonDomEvent key(L"keydown", TritonEventKeyboard, true, true);
+			key.CaptureKey(VK_ESCAPE, flags, m_pControl && m_pControl->IsComposing(), true);
+			if(S_OK != DispatchDomEvent(dialog, key))
 			{
-				return ProcessDialogCloseSignal();
+				return true;
 			}
+		}
+		if(dialog == DismissibleDialog(false) && identity == m_srTextContent->GetElement(dialog).editId)
+		{
+			return ProcessDialogCloseSignal();
 		}
 	}
 	return dialog >= 0;

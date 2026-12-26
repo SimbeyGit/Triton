@@ -455,32 +455,6 @@ static DWORD FormTextShortcut (WPARAM key, bool control, bool shift)
 	return 0;
 }
 
-bool CTritonControl::CancelFormKeyDefault (UINT message, WPARAM key, LPARAM flags)
-{
-	TStackRef<CTritonDocument> document(m_srDocument);
-	const sysint element = document ? document->FocusedDomElement() : -1;
-	if(element < 0 || !document->DomEvents().HasListeners() || document->GetTextContent()->GetElement(element).iField < 0)
-	{
-		return false;
-	}
-	const ULONG focus = document->m_focusRevision;
-	const bool down = WM_KEYDOWN == message || WM_SYSKEYDOWN == message;
-	CTritonDomEvent event(down ? L"keydown" : L"keyup", TritonEventKeyboard, true, true);
-	event.CaptureKey(key, flags, IsComposing(), down);
-	TStackRef<CTritonForms> forms(document->GetTextContent()->Forms());
-	const bool canceled = S_OK != DispatchFormEvent(*forms, element, event) || document->m_focusRevision != focus;
-	if(canceled && !down && VK_SPACE == key && m_simpleSpace && m_srDocument == static_cast<CTritonDocument*>(document))
-	{
-		if(document->m_pointerState.active == m_simpleSpace)
-		{
-			document->m_pointerState.active = 0;
-			InvalidatePresentation();
-		}
-		m_simpleSpace = 0;
-	}
-	return canceled;
-}
-
 bool CTritonControl::FormTextKey (UINT message, WPARAM key)
 {
 	TStackRef<CTritonDocument> document(m_srDocument);

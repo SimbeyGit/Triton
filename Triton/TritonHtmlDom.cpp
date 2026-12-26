@@ -7,6 +7,7 @@
 #include "Library\ActiveX\DLLServer.h"
 #include "Library\Core\MemoryStream.h"
 #include "Library\Util\TextHelpers.h"
+#include "Library\Util\Formatting.h"
 #include "Gumbo/gumbo.h"
 #include "TritonHtmlDom.h"
 #include "TritonFormInterfaces.h"
@@ -644,11 +645,12 @@ Cleanup:
 static CTritonDocument* AttachedDocument (CTritonDomArena* arena, const GumboNode* node);
 static HRESULT CreateBoundNode (CTritonDomArena* arena, GumboNode* node, IHTMLDOMNode** result);
 static HRESULT ReadDomAttribute (const GumboNode* node, BSTR name, LONG flags, VARIANT* value, const CTritonDocument* live);
-static HRESULT WriteDomAttribute (CTritonDomArena* arena, GumboNode* node, BSTR name, BSTR value, LONG flags, VARIANT_BOOL* removed, TritonLiveBatch* batch = NULL, bool inlineEdit = false);
+static HRESULT WriteDomAttribute (CTritonDomArena* arena, GumboNode* node, BSTR name, BSTR value, LONG flags, VARIANT_BOOL* removed, TritonLiveBatch* batch = NULL, bool typedEdit = false);
 static HRESULT ReplaceDomMarkup (CTritonDomArena* arena, GumboNode* node, PCWSTR placement, BSTR value, bool html);
 
 class CTritonHtmlElement : public CBaseUnknown, public CTritonHtmlElementBase, public CTritonHtmlElement2Base, public CTritonDomBinding,
-	public CTritonHtmlControlElementBase, public CTritonHtmlElement3Base, public IElementSelector, public ITritonTextControl,
+	public CTritonHtmlControlElementBase, public CTritonHtmlElement3Base, public IElementSelector,
+	public ITritonElementMatcher, public ITritonTextControl,
 	public CTritonFrameBase, public CTritonFrameBase2, public CTritonIFrameElementBase, public CTritonIFrameElement2Base,
 	public CTritonIFrameElement3Base,
 	public CTritonHTMLFormElementBase, public CTritonHTMLInputElementBase, public CTritonHTMLTextAreaElementBase,
@@ -676,6 +678,18 @@ private:
 	Cleanup:
 		return hr;
 	}
+
+	HRESULT CheckQueryAccess () const
+	{
+		if(!m_arena->owner || m_arena->owner->thread != GetCurrentThreadId())
+		{
+			return RPC_E_WRONG_THREAD;
+		}
+		CTritonDocument* document = m_arena->owner->document;
+		return document ? document->CheckSelectorAccess(m_srContent) : OLE_E_NOCONNECTION;
+	}
+
+	HRESULT FindBySelector (BSTR selector, IHTMLElement** result, CTritonDocument::ElementQuery mode);
 
 	HRESULT FormValidity (VARIANT_BOOL* valid, bool interactive)
 	{
@@ -825,6 +839,7 @@ public:
 		UNK_INTERFACE_PATH(IHTMLElement2, CTritonHtmlElement2Base)
 		UNK_INTERFACE(ITritonElementEvents)
 		UNK_INTERFACE(IElementSelector)
+		UNK_INTERFACE(ITritonElementMatcher)
 		if(Entry().iField >= 0 && Entry().iOption < 0 && Field().IsText())
 		{
 			UNK_INTERFACE(ITritonTextControl)
@@ -977,6 +992,11 @@ public:
 		return hr;
 	}
 
+	IFACEMETHOD(get_tabIndex)(short* value);
+	IFACEMETHOD(put_tabIndex)(short value);
+	IFACEMETHOD(contains)(IHTMLElement* other, VARIANT_BOOL* result);
+	IFACEMETHOD(Matches)(BSTR selector, VARIANT_BOOL* result);
+	IFACEMETHOD(Closest)(BSTR selector, IHTMLElement** result);
 	IFACEMETHOD(querySelector)(BSTR selector, IHTMLElement** result);
 	IFACEMETHOD(querySelectorAll)(BSTR selector, IHTMLDOMChildrenCollection** result);
 
@@ -3248,24 +3268,34 @@ public:
 	}
 };
 
+HRESULT CTritonDocument::CheckSelectorAccess (CTritonTextContent* content) const
+{
+	HRESULT hr = S_OK;
+	CheckIf(m_dwThread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
+	CheckIf(!content || !content->DomArena() || !m_srDomOwner || !m_srTextContent || m_fragment ||
+		content->DomArena()->owner != static_cast<CTritonDomOwner*>(m_srDomOwner) ||
+		m_srDomOwner->document != this, OLE_E_NOCONNECTION);
+	const bool attached = !content->DomArena()->Detached();
+	CheckIf(attached && content != static_cast<CTritonTextContent*>(m_srTextContent), OLE_E_NOCONNECTION);
+	CheckIf(!IsNativeDomActive() || m_srDomOwner->guard, E_ACCESSDENIED);
+
+Cleanup:
+	return hr;
+}
+
 // The projected elements form a preorder array. iAfter bounds a subtree
 // even when a descendant is hidden. Each match uses the same CSS engine,
 // live pseudo-class state and matching budget as the script query bridge.
 HRESULT CTritonDocument::QueryElements (CTritonTextContent* content, sysint root, BSTR selector,
-	IHTMLElement** first, IHTMLDOMChildrenCollection** all)
+	IHTMLElement** first, IHTMLDOMChildrenCollection** all, ElementQuery mode)
 {
 	HRESULT hr;
 	TStackRef<CTritonDomChildren> matches;
 	TritonCssFormStates states;
 	CHAR query[4097];
 	UINT budget = 65536;
-	CheckIf(m_dwThread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
-	CheckIf(!content || !content->DomArena() || !m_srDomOwner || !m_srTextContent || m_fragment ||
-		content->DomArena()->owner != static_cast<CTritonDomOwner*>(m_srDomOwner) ||
-		m_srDomOwner->document != this, OLE_E_NOCONNECTION);
-	bool attached = !content->DomArena()->Detached();
-	CheckIf(attached && content != static_cast<CTritonTextContent*>(m_srTextContent), OLE_E_NOCONNECTION);
-	CheckIf(!IsNativeDomActive() || m_srDomOwner->guard, E_ACCESSDENIED);
+	Check(CheckSelectorAccess(content));
+	const bool attached = !content->DomArena()->Detached();
 	UINT units = SysStringLen(selector);
 	CheckIf(!units || units > 4096, E_INVALIDARG);
 	int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, selector, units, query, 4096, NULL, NULL);
@@ -3295,7 +3325,10 @@ HRESULT CTritonDocument::QueryElements (CTritonTextContent* content, sysint root
 		}
 		const sysint end = root >= 0 ? content->GetElement(root).iAfter : content->ElementCount();
 		const GumboNode* scope = root >= 0 ? content->GetElement(root).node : content->DomTree()->root;
-		for(sysint i = root + 1; i < end; ++i)
+		// Descendants use preorder. Matches tests only the receiver and
+		// Closest follows parents with one shared budget and fixed scope.
+		sysint i = mode == QueryDescendants ? root + 1 : root;
+		while(i >= 0 && i < end)
 		{
 			bool found = sheet.QueryMatches(content->GetElement(i).node, scope, budget);
 			CheckIf(!budget, HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA));
@@ -3308,6 +3341,11 @@ HRESULT CTritonDocument::QueryElements (CTritonTextContent* content, sysint root
 				}
 				Check(matches->AddMatch(content, i));
 			}
+			if(mode == QuerySelf)
+			{
+				break;
+			}
+			i = mode == QueryClosest ? content->GetElement(i).iParent : i + 1;
 		}
 		if(all)
 		{
@@ -3340,7 +3378,63 @@ IFACEMETHODIMP CTritonDocument::querySelectorAll (BSTR selector, IHTMLDOMChildre
 	return QueryElements(m_srTextContent, -1, selector, NULL, result);
 }
 
+IFACEMETHODIMP CTritonHtmlElement::Matches (BSTR selector, VARIANT_BOOL* result)
+{
+	HRESULT hr;
+	TStackRef<IHTMLElement> match;
+	CheckIf(!result, E_POINTER);
+	*result = VARIANT_FALSE;
+	Check(FindBySelector(selector, &match, CTritonDocument::QuerySelf));
+	*result = match ? VARIANT_TRUE : VARIANT_FALSE;
+
+Cleanup:
+	return hr;
+}
+
+IFACEMETHODIMP CTritonHtmlElement::Closest (BSTR selector, IHTMLElement** result)
+{
+	return FindBySelector(selector, result, CTritonDocument::QueryClosest);
+}
+
+IFACEMETHODIMP CTritonHtmlElement::contains (IHTMLElement* other, VARIANT_BOOL* result)
+{
+	HRESULT hr;
+	TStackRef<CTritonHtmlElement> self(this);
+	TStackRef<ITritonDomBinding> binding;
+	CheckIf(!result, E_POINTER);
+	*result = VARIANT_FALSE;
+	Check(CheckQueryAccess());
+	if(other)
+	{
+		// QueryInterface may call back into the host and replace the document.
+		hr = other->QueryInterface(&binding);
+		CheckIfIgnore(E_NOINTERFACE == hr, S_OK);
+		Check(hr);
+		CTritonDomBinding* target = binding->GetBinding();
+		Check(CheckQueryAccess());
+		if(target && target->Arena() == static_cast<CTritonDomArena*>(m_arena))
+		{
+			for(const GumboNode* node = target->Node(); node; node = node->parent)
+			{
+				if(node == m_node)
+				{
+					*result = VARIANT_TRUE;
+					break;
+				}
+			}
+		}
+	}
+
+Cleanup:
+	return hr;
+}
+
 IFACEMETHODIMP CTritonHtmlElement::querySelector (BSTR selector, IHTMLElement** result)
+{
+	return FindBySelector(selector, result, CTritonDocument::QueryDescendants);
+}
+
+HRESULT CTritonHtmlElement::FindBySelector (BSTR selector, IHTMLElement** result, CTritonDocument::ElementQuery mode)
 {
 	if(!result)
 	{
@@ -3352,7 +3446,7 @@ IFACEMETHODIMP CTritonHtmlElement::querySelector (BSTR selector, IHTMLElement** 
 		return RPC_E_WRONG_THREAD;
 	}
 	CTritonDocument* document = m_arena->owner->document;
-	return document ? document->QueryElements(m_srContent, m_iElement, selector, result, NULL) : OLE_E_NOCONNECTION;
+	return document ? document->QueryElements(m_srContent, m_iElement, selector, result, NULL, mode) : OLE_E_NOCONNECTION;
 }
 
 IFACEMETHODIMP CTritonHtmlElement::querySelectorAll (BSTR selector, IHTMLDOMChildrenCollection** result)
@@ -3672,9 +3766,49 @@ Cleanup:
 }
 
 #include "TritonLiveTree.inl"
-static HRESULT CheckInertBranch (CTritonDomArena* arena, const GumboNode* node, bool document, UINT depth);
+enum InertSource { DocumentMarkup, FragmentMarkup, NativeSubtree };
+static HRESULT CheckInertBranch (CTritonDomArena* arena, const GumboNode* node, InertSource source, UINT depth);
 #include "TritonDetached.inl"
 #include "TritonInertMarkup.inl"
+
+IFACEMETHODIMP CTritonHtmlElement::get_tabIndex (short* value)
+{
+	HRESULT hr;
+	CheckIf(!value, E_POINTER);
+	*value = -1;
+	Check(CheckQueryAccess());
+	const bool natural = Entry().iFrame >= 0 || Entry().bstrHref ||
+		(Entry().iField >= 0 && Entry().iOption < 0 && Field().kind != TritonFormControl::Hidden) ||
+		(IsTritonSummary(m_node) && TritonSummary(m_node->parent) == m_node) ||
+		(IsTritonDetails(m_node) && !TritonSummary(m_node));
+	*value = TritonTabIndex(m_node, natural ? 0 : -1);
+
+Cleanup:
+	return hr;
+}
+
+IFACEMETHODIMP CTritonHtmlElement::put_tabIndex (short value)
+{
+	HRESULT hr;
+	TStackRef<CTritonHtmlElement> self(this);
+	WCHAR buffer[8];
+	INT length;
+	CStackBSTR name(SLP(L"tabindex"));
+	CStackBSTR text;
+	Check(CheckQueryAccess());
+	CheckIf(!m_arena->owner->document->CanWriteNativeDom() || m_arena->Basic(), E_ACCESSDENIED);
+	CheckIf(Entry().iOption >= 0 || (!LiveTag(m_node) && Entry().iField < 0 && !Entry().bstrHref &&
+		!IsTritonSummary(m_node) && !IsTritonDetails(m_node) && !IsTritonDialog(m_node)), E_ACCESSDENIED);
+	CheckAlloc(name);
+	Check(Formatting::TPrintF(buffer, ARRAYSIZE(buffer), &length, L"%d", static_cast<INT>(value)));
+	text.Attach(SysAllocStringLen(buffer, length));
+	CheckAlloc(text);
+	// Reproject the attribute, including CSS and form state, in one live edit.
+	hr = WriteDomAttribute(m_arena, m_node, name, text, 0, NULL, NULL, true);
+
+Cleanup:
+	return hr;
+}
 
 // Prepare all new bindings and form state before publishing a choice edit.
 // A detached select has a private projection and no live document to refresh.
@@ -4168,7 +4302,7 @@ Cleanup:
 }
 
 static HRESULT WriteDomAttribute (CTritonDomArena* arena, GumboNode* node, BSTR name, BSTR value, LONG flags,
-	VARIANT_BOOL* removed, TritonLiveBatch* batch, bool inlineEdit)
+	VARIANT_BOOL* removed, TritonLiveBatch* batch, bool typedEdit)
 {
 	HRESULT hr;
 	if(!arena->owner || arena->owner->thread != GetCurrentThreadId())
@@ -4200,7 +4334,7 @@ static HRESULT WriteDomAttribute (CTritonDomArena* arena, GumboNode* node, BSTR 
 			CheckIf(node->v.element.tag_namespace != GUMBO_NAMESPACE_HTML, E_ACCESSDENIED);
 			if(!strcmp(utf8, "style"))
 			{
-				if(!inlineEdit && !removed)
+				if(!typedEdit && !removed)
 				{
 					Check(TransformInline(InlineReplace, "", "", value, &validated));
 					value = validated;
@@ -4208,7 +4342,9 @@ static HRESULT WriteDomAttribute (CTritonDomArena* arena, GumboNode* node, BSTR 
 			}
 			else
 			{
-				CheckIf(!OrdinaryAttribute(node->v.element.tag, utf8), E_ACCESSDENIED);
+				// Only the typed setter supplies a checked, signed short.
+				CheckIf(!(typedEdit && !strcmp(utf8, "tabindex")) &&
+					!OrdinaryAttribute(node->v.element.tag, utf8), E_ACCESSDENIED);
 			}
 		}
 	}
