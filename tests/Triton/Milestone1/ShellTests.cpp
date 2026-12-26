@@ -1716,6 +1716,301 @@ static bool MatchAt (IHTMLDOMChildrenCollection* list, LONG index, IHTMLElement*
 	return S_OK == list->item(index, &item) && item && S_OK == item.QueryInterface(&element) && element == expected;
 }
 
+struct FragmentThreadCheck
+{
+	IDocumentSelector* query;
+	IHTMLDocument3* ids;
+};
+
+static DWORD WINAPI WrongThreadFragment (void* data)
+{
+	FragmentThreadCheck& test = *static_cast<FragmentThreadCheck*>(data);
+	CStackBSTR key(L"div");
+	IHTMLElement* first = reinterpret_cast<IHTMLElement*>(data);
+	IHTMLDOMChildrenCollection* all = reinterpret_cast<IHTMLDOMChildrenCollection*>(data);
+	if(RPC_E_WRONG_THREAD != test.query->querySelector(key, &first) || first ||
+		RPC_E_WRONG_THREAD != test.query->querySelectorAll(key, &all) || all)
+	{
+		return 0;
+	}
+	first = reinterpret_cast<IHTMLElement*>(data);
+	return RPC_E_WRONG_THREAD == test.ids->getElementById(key, &first) && !first;
+}
+
+static HRESULT CheckFragmentDispatch (IDispatch* fragment, IHTMLElement* first, IHTMLElement* nested, IHTMLElement* last)
+{
+	HRESULT hr = S_OK;
+	LPOLESTR names[] = {L"querySelector", L"querySelectorAll", L"getElementById"};
+	CStackBSTR selector(L".part, #nested");
+	CStackBSTR key(L"nested");
+	VARIANT arg = {VT_BSTR};
+	VARIANT result = {0};
+	DISPPARAMS args = {&arg, NULL, 1, 0};
+	for(UINT i = 0; i < ARRAYSIZE(names); ++i)
+	{
+		DISPID id;
+		Check(fragment->GetIDsOfNames(IID_NULL, &names[i], 1, LOCALE_USER_DEFAULT, &id));
+		arg.bstrVal = i == 2 ? static_cast<BSTR>(key) : static_cast<BSTR>(selector);
+		Check(fragment->Invoke(id, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_METHOD, &args, &result, NULL, NULL));
+		VerifyShell(VT_DISPATCH == result.vt && result.pdispVal);
+		if(i == 1)
+		{
+			LONG count;
+			TStackRef<IHTMLDOMChildrenCollection> matches;
+			Check(result.pdispVal->QueryInterface(&matches));
+			VerifyShell(S_OK == matches->get_length(&count) && count == 3);
+			VerifyShell(MatchAt(matches, 0, first) && MatchAt(matches, 1, nested) && MatchAt(matches, 2, last));
+		}
+		else
+		{
+			TStackRef<IHTMLElement> found;
+			Check(result.pdispVal->QueryInterface(&found));
+			VerifyShell(found == (i == 2 ? nested : first));
+		}
+		VariantClear(&result);
+	}
+
+Cleanup:
+	VariantClear(&result);
+	return hr;
+}
+
+static HRESULT CheckEmptyFragment (IDocumentSelector* query, IHTMLDocument3* ids)
+{
+	HRESULT hr;
+	TStackRef<IHTMLElement> found;
+	TStackRef<IHTMLDOMChildrenCollection> results;
+	CStackBSTR invalid(SLP(L"div\0span"));
+	LONG count;
+	VerifyShell(E_POINTER == query->querySelector(NULL, NULL));
+	VerifyShell(E_POINTER == query->querySelectorAll(NULL, NULL));
+	VerifyShell(E_POINTER == ids->getElementById(NULL, NULL));
+	VerifyShell(E_INVALIDARG == query->querySelector(invalid, &found) && !found);
+	VerifyShell(E_INVALIDARG == query->querySelectorAll(CStackBSTR(L"div, ["), &results) && !results);
+	VerifyShell(S_OK == query->querySelector(CStackBSTR(L"*"), &found) && !found);
+	VerifyShell(S_OK == ids->getElementById(CStackBSTR(L"nested"), &found) && !found);
+	Check(query->querySelectorAll(CStackBSTR(L":scope, *"), &results));
+	VerifyShell(results && S_OK == results->get_length(&count) && !count);
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT CheckFragmentLimits (IHTMLDocument3* dom, IDocumentSelector* other)
+{
+	// Clone a whole panel in one operation. The root and its children
+	// exceed the result limit for '*', but exactly 4096 children match 'i'.
+	static const WCHAR item[] = L"<i></i>";
+	HRESULT hr;
+	CStackBSTR markup;
+	CStackBSTR expensive(L".a,.b,.c,.d,.e,.f,.g,.h,.i,.j,.k,.l,.m,.n,.o,.p");
+	TStackRef<IHTMLDocument2> fragment;
+	TStackRef<IDocumentSelector> query;
+	TStackRef<IHTMLDOMNode> nodes;
+	TStackRef<IHTMLElement> panel;
+	TStackRef<IHTMLDOMNode> source;
+	TStackRef<IHTMLDOMNode> copy;
+	TStackRef<IHTMLDOMNode> result;
+	TStackRef<IHTMLElement> first;
+	TStackRef<IHTMLDOMChildrenCollection> matches;
+	LONG count;
+	markup.Attach(SysAllocStringLen(NULL, 4096 * StaticLength(item)));
+	CheckAlloc(markup);
+	for(UINT i = 0; i < 4096; ++i)
+	{
+		CopyMemory(static_cast<BSTR>(markup) + i * StaticLength(item), item, StaticLength(item) * sizeof(WCHAR));
+	}
+	Check(FindField(dom, L"many", &panel));
+	Check(panel->put_innerHTML(markup));
+	Check(panel.QueryInterface(&source));
+	Check(source->cloneNode(VARIANT_TRUE, &copy));
+	Check(dom->createDocumentFragment(&fragment));
+	Check(fragment.QueryInterface(&nodes));
+	Check(fragment.QueryInterface(&query));
+	Check(nodes->appendChild(copy, &result));
+	// The other fragment still contains #nested. Only this one contains i.
+	VerifyShell(S_OK == other->querySelector(CStackBSTR(L"i"), &first) && !first);
+	VerifyShell(S_OK == query->querySelector(CStackBSTR(L"#nested"), &first) && !first);
+	VerifyShell(HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA) == query->querySelectorAll(CStackBSTR(L"*"), &matches) && !matches);
+	VerifyShell(HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA) == query->querySelector(expensive, &first) && !first);
+	Check(query->querySelectorAll(CStackBSTR(L"i"), &matches));
+	VerifyShell(S_OK == matches->get_length(&count) && 4096 == count);
+	VerifyShell(S_OK == query->querySelector(CStackBSTR(L"i"), &first) && first && MatchAt(matches, 0, first));
+	wprintf(L"PASS fragment query work budget, result limit, no partial output and recovery\n");
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT TestFragmentQueries (IOleObject* control)
+{
+	static const WCHAR page[] = L"<!doctype html><div id='outside' class='part'></div><div id='dest'></div>"
+		L"<div id='first' class='part'><span id='nested' class='part' hidden data-key='k'>Hidden</span></div>"
+		L"<div id='many'></div>";
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> document;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<IHTMLDocument2> mode;
+	TStackRef<ITritonAuthoredMarkup> authored;
+	TStackRef<IPersistStreamInit> persist;
+	TStackRef<IHTMLDocument2> fragment;
+	TStackRef<IHTMLDocument3> ids;
+	TStackRef<IDocumentSelector> query;
+	TStackRef<ITritonDocumentEvents> events;
+	TStackRef<IUnknown> identity;
+	TStackRef<IUnknown> other;
+	TStackRef<IHTMLDOMNode> nodes;
+	TStackRef<IHTMLDOMNode> source;
+	TStackRef<IHTMLDOMNode> clone;
+	TStackRef<IHTMLDOMNode> child;
+	TStackRef<IHTMLDOMNode> text;
+	TStackRef<IHTMLDOMNode> result;
+	TStackRef<IHTMLDOMNode> dest;
+	TStackRef<IElementSelector> target;
+	TStackRef<IHTMLElement> first;
+	TStackRef<IHTMLElement> nested;
+	TStackRef<IHTMLElement> last;
+	TStackRef<IHTMLElement> duplicate;
+	TStackRef<IHTMLElement> found;
+	TStackRef<IHTMLDOMChildrenCollection> saved;
+	TStackRef<IHTMLDOMChildrenCollection> current;
+	TStackRef<ITritonAttributeSource> attributes;
+	TStackRef<ITritonAttributeNameSnapshot> names;
+	CStackBSTR before;
+	CStackBSTR original;
+	CStackBSTR after;
+	CStackBSTR markup;
+	CStackBSTR selector(L".part, #nested");
+	CStackBSTR literal(L"item.a:[b]");
+	FragmentThreadCheck test;
+	HANDLE worker = NULL;
+	DWORD code;
+	LONG count;
+	VARIANT_BOOL state;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&document));
+	Check(document.QueryInterface(&dom));
+	Check(document.QueryInterface(&mode));
+	Check(document.QueryInterface(&authored));
+	Check(document.QueryInterface(&persist));
+	Check(authored->CopyAuthoredMarkup(&before, &original));
+	Check(dom->createDocumentFragment(&fragment));
+	Check(fragment.QueryInterface(&nodes));
+	Check(fragment.QueryInterface(&ids));
+	Check(nodes.QueryInterface(&query));
+	Check(fragment.QueryInterface(&identity));
+	Check(query.QueryInterface(&other));
+	VerifyShell(static_cast<IUnknown*>(identity) == static_cast<IUnknown*>(other));
+	VerifyShell(E_NOINTERFACE == query.QueryInterface(&events));
+	Check(CheckEmptyFragment(query, ids));
+
+	// Search a clone with the same IDs as the page, plus a text sibling
+	// and a second root. Keep these interfaces through insertion and reuse.
+	Check(FindField(dom, L"first", &source));
+	Check(source->cloneNode(VARIANT_TRUE, &clone));
+	Check(clone.QueryInterface(&first));
+	Check(nodes->appendChild(clone, &result));
+	result.Release();
+	Check(dom->createTextNode(CStackBSTR(L"between"), &text));
+	Check(nodes->appendChild(text, &result));
+	result.Release();
+	Check(fragment->createElement(CStackBSTR(L"div"), &last));
+	Check(last->put_id(CStackBSTR(L"last")));
+	Check(last->put_className(CStackBSTR(L"part")));
+	Check(last.QueryInterface(&child));
+	Check(nodes->appendChild(child, &result));
+	result.Release();
+	child.Release();
+	Check(clone->get_firstChild(&child));
+	Check(child.QueryInterface(&nested));
+	VerifyShell(S_OK == ids->getElementById(CStackBSTR(L"first"), &found) && found == static_cast<IHTMLElement*>(first));
+	found.Release();
+	VerifyShell(S_OK == ids->getElementById(CStackBSTR(L"nested"), &found) && found == static_cast<IHTMLElement*>(nested));
+	Check(found.QueryInterface(&attributes));
+	Check(attributes->GetAttributeNames(&names));
+	VerifyShell(S_OK == names->get_length(&count) && 4 == count);
+	found.Release();
+	VerifyShell(S_OK == ids->getElementById(CStackBSTR(L"outside"), &found) && !found);
+	VerifyShell(S_OK == query->querySelector(CStackBSTR(L"#outside, :scope, :scope > .part"), &found) && !found);
+	Check(query->querySelector(CStackBSTR(L"div > span[hidden]"), &found));
+	VerifyShell(found == static_cast<IHTMLElement*>(nested));
+	found.Release();
+	Check(query->querySelector(selector, &found));
+	VerifyShell(found == static_cast<IHTMLElement*>(first));
+	found.Release();
+	Check(query->querySelectorAll(selector, &saved));
+	VerifyShell(S_OK == saved->get_length(&count) && 3 == count);
+	VerifyShell(MatchAt(saved, 0, first) && MatchAt(saved, 1, nested) && MatchAt(saved, 2, last));
+	Check(CheckFragmentDispatch(fragment, first, nested, last));
+	test.query = query;
+	test.ids = ids;
+	worker = CreateThread(NULL, 0, WrongThreadFragment, &test, 0, NULL);
+	VerifyShell(worker && WAIT_OBJECT_0 == WaitForSingleObject(worker, INFINITE));
+	VerifyShell(GetExitCodeThread(worker, &code) && 1 == code);
+	wprintf(L"PASS fragment query empty, hidden and multiple roots, identity, order, Automation and STA\n");
+
+	Check(FindField(dom, L"dest", &dest));
+	Check(dest.QueryInterface(&target));
+	Check(dest->appendChild(nodes, &result));
+	result.Release();
+	Check(CheckEmptyFragment(query, ids));
+	Check(target->querySelectorAll(selector, &current));
+	VerifyShell(S_OK == current->get_length(&count) && 3 == count);
+	VerifyShell(MatchAt(current, 0, first) && MatchAt(current, 1, nested) && MatchAt(current, 2, last));
+	current.Release();
+	child.Release();
+	for(int i = 0; i < 3; ++i)
+	{
+		TStackRef<IHTMLElement> item;
+		TStackRef<IHTMLDOMNode> node;
+		Check(fragment->createElement(CStackBSTR(L"div"), &item));
+		CStackBSTR name(i ? static_cast<PCWSTR>(literal) : L"nested");
+		Check(item->put_id(name));
+		Check(item.QueryInterface(&node));
+		Check(nodes->appendChild(node, &result));
+		if(i == 1)
+		{
+			duplicate.Set(item);
+		}
+		result.Release();
+	}
+	Check(ids->getElementById(CStackBSTR(L"nested"), &found));
+	VerifyShell(found && found != static_cast<IHTMLElement*>(nested));
+	found.Release();
+	Check(ids->getElementById(literal, &found));
+	VerifyShell(found == static_cast<IHTMLElement*>(duplicate));
+	found.Release();
+	VerifyShell(S_OK == ids->getElementById(CStackBSTR(L"Item.a:[b]"), &found) && !found);
+	Check(query->querySelectorAll(selector, &current));
+	VerifyShell(S_OK == current->get_length(&count) && 1 == count);
+	current.Release();
+	VerifyShell(MatchAt(saved, 0, first) && MatchAt(saved, 1, nested) && MatchAt(saved, 2, last));
+	Check(CheckFragmentLimits(dom, query));
+	Check(authored->CopyAuthoredMarkup(&after, &markup));
+	VerifyShell(!lstrcmpW(before, after) && !lstrcmpW(original, markup));
+	VerifyShell(S_FALSE == persist->IsDirty() && !GetModuleHandleW(L"chakra.dll"));
+	VerifyShell(S_OK == mode->queryCommandEnabled(CStackBSTR(L"Undo"), &state) && !state);
+	VerifyShell(S_OK == mode->queryCommandEnabled(CStackBSTR(L"Redo"), &state) && !state);
+	Check(loader->LoadHtml(SLP(L"<!doctype html><div id='nested'></div>"), L"about:blank"));
+	PumpHostEvents();
+	VerifyShell(FAILED(ids->getElementById(literal, &found)) && !found);
+	VerifyShell(FAILED(query->querySelector(selector, &found)) && !found);
+	VerifyShell(FAILED(query->querySelectorAll(selector, &current)) && !current);
+	wprintf(L"PASS fragment query insertion, static results, literal IDs, reuse, history and reload\n");
+
+Cleanup:
+	if(worker)
+	{
+		CloseHandle(worker);
+	}
+	return hr;
+}
+
 static HRESULT TestSelectors (IHTMLDocument3* dom, IDocumentSelector* document)
 {
 	HRESULT hr;
@@ -7025,6 +7320,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	Check(TestBodyKeys(srObject, hwndChild));
 	Check(TestNativeStyle(srObject));
 	Check(TestAttributeNames(srObject));
+	Check(TestFragmentQueries(srObject));
 	Check(TestCustomValidity(srObject, hwndChild));
 	Check(TestSelectSize(srObject, hwndChild));
 	Check(TestNativeSnapshots(srObject));

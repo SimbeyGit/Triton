@@ -172,6 +172,7 @@ private:
 	CTritonDomEvents m_domEvents;
 	friend class CNativeElementListener;
 	class CDocumentEvents;
+	HRESULT GetFragmentQueryContent (CTritonTextContent** content) const;
 	HRESULT QueryDocumentEvents (PVOID* result);
 	HRESULT ChangeNativeListener (CTritonDomBinding* binding, DWORD scope, DWORD kind, ITritonElementEventSink* elementSink,
 		ITritonDocumentEventSink* documentSink, DWORD options, bool add);
@@ -347,13 +348,10 @@ public:
 		UNK_INTERFACE_PATH(IHTMLDocument2, CTritonHtmlDocument)
 		UNK_INTERFACE_PATH(IHTMLDocument3, CTritonHtmlDocument3Base)
 		UNK_INTERFACE_PATH(IHTMLDocument5, CTritonHtmlDocument5Base)
-		if(!m_fragment)
+		UNK_INTERFACE(IDocumentSelector)
+		if(!m_fragment && IID_ITritonDocumentEvents == riid)
 		{
-			UNK_INTERFACE(IDocumentSelector)
-			if(IID_ITritonDocumentEvents == riid)
-			{
-				return QueryDocumentEvents(ppvObj);
-			}
+			return QueryDocumentEvents(ppvObj);
 		}
 		UNK_INTERFACE(ITritonDocument)
 		UNK_INTERFACE(ITritonScriptSession)

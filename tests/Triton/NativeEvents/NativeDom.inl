@@ -262,6 +262,47 @@ static void VerifyStructure (View& view, bool mixed)
 	wprintf(L"PASS DOM moves, cycle rejection, replace, removal, surviving identity, retained form value\n");
 }
 
+static void VerifyFragmentQueries (View& view, bool mixed)
+{
+	Element line(view.dom, L"line");
+	TStackRef<IHTMLDocument2> fragment;
+	TStackRef<IHTMLDocument3> ids;
+	TStackRef<IDocumentSelector> query;
+	TStackRef<IHTMLDOMNode> nodes;
+	TStackRef<IHTMLDOMNode> original;
+	TStackRef<IHTMLDOMNode> copy;
+	TStackRef<IHTMLDOMNode> result;
+	TStackRef<IHTMLElement> staged;
+	TStackRef<IHTMLElement> found;
+	TStackRef<IHTMLDOMChildrenCollection> all;
+	LONG count;
+	REQUIRE(S_OK == view.dom->createDocumentFragment(&fragment));
+	REQUIRE(S_OK == fragment.QueryInterface(&ids));
+	REQUIRE(S_OK == fragment.QueryInterface(&query));
+	REQUIRE(S_OK == fragment.QueryInterface(&nodes));
+	REQUIRE(S_OK == line.html.QueryInterface(&original));
+	REQUIRE(S_OK == original->cloneNode(VARIANT_TRUE, &copy));
+	REQUIRE(S_OK == copy.QueryInterface(&staged));
+	REQUIRE(S_OK == nodes->appendChild(copy, &result));
+	REQUIRE(S_OK == ids->getElementById(CStackBSTR(L"line"), &found) && found == static_cast<IHTMLElement*>(staged));
+	found.Release();
+	REQUIRE(S_OK == query->querySelector(CStackBSTR(L":scope, :scope > div, #text"), &found) && !found);
+	REQUIRE(S_OK == query->querySelectorAll(CStackBSTR(L"#line, div > b, i"), &all));
+	REQUIRE(S_OK == all->get_length(&count) && 3 == count);
+	if(mixed)
+	{
+		Command(view, L"fragment");
+		view.CheckValue(L"scoped");
+		REQUIRE(S_OK == view.text->put_value(CStackBSTR(L"initial")));
+	}
+	else
+	{
+		view.CheckValue(L"initial");
+		view.CheckDenied(1);
+	}
+	wprintf(L"PASS fragment query clone scope, script denial and authorized JS agreement\n");
+}
+
 static void VerifyFragment (View& view)
 {
 	TStackRef<IHTMLDocument2> fragment;
@@ -825,7 +866,19 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	LONG rows;
 	REQUIRE(S_OK == sizes.html.QueryInterface(&select));
 	REQUIRE(S_OK == select->put_size(3));
+	TStackRef<IHTMLDocument2> fragment;
+	TStackRef<IHTMLDocument3> fragmentIds;
+	TStackRef<IDocumentSelector> fragmentQuery;
+	TStackRef<IHTMLElement> match;
+	TStackRef<IHTMLDOMChildrenCollection> matches;
+	REQUIRE(S_OK == owner.dom->createDocumentFragment(&fragment));
+	REQUIRE(S_OK == fragment.QueryInterface(&fragmentIds));
+	REQUIRE(S_OK == fragment.QueryInterface(&fragmentQuery));
+	REQUIRE(S_OK == fragmentQuery->querySelector(CStackBSTR(L"*"), &match) && !match);
 	REQUIRE(S_OK == edit->put_designMode(CStackBSTR(L"On")));
+	REQUIRE(FAILED(fragmentQuery->querySelector(CStackBSTR(L"*"), &match)) && !match);
+	REQUIRE(FAILED(fragmentQuery->querySelectorAll(CStackBSTR(L"*"), &matches)) && !matches);
+	REQUIRE(FAILED(fragmentIds->getElementById(CStackBSTR(L"output"), &match)) && !match);
 	REQUIRE(FAILED(select->get_size(&rows)) && !rows);
 	REQUIRE(FAILED(select->put_size(5)));
 	select.Release();
@@ -919,6 +972,10 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 		"tokens.className===peer.className&&peer.className==='a next b c'?'ordered':'wrong';"
 		"c.replace('next','done');});"
 		"function tritonCommand(x){"
+		"if(x==='fragment'){var f=document.createDocumentFragment(),copy=line.cloneNode(true);"
+		"f.appendChild(copy);document.getElementById('text').value=f.getElementById('line')===copy&&"
+		"!f.querySelector(':scope, :scope > div, #text')&&f.querySelectorAll('#line, div > b, i').length===3"
+		"?'scoped':'unexpected';return;}"
 		"if(x==='sizes'){var list=document.getElementById('sizes');"
 		"try{list.setAttribute('size','9');}catch(err){}"
 		"document.getElementById('text').value=list.getAttribute('size');line.click();return;}"
@@ -957,6 +1014,7 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 	REQUIRE(S_OK == view.dom.QueryInterface(&authored));
 	REQUIRE(S_OK == view.dom.QueryInterface(&persist));
 	REQUIRE(S_OK == authored->CopyAuthoredMarkup(&root, &source));
+	VerifyFragmentQueries(view, mixed);
 	VerifyAttributeNames(view, mixed);
 	VerifyClassList(view, mixed);
 	VerifyPageKeys(view, mixed);

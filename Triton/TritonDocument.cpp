@@ -2283,6 +2283,14 @@ IFACEMETHODIMP CTritonDocument::getElementById (BSTR bstrId, IHTMLElement** ppEl
 	HRESULT hr;
 	CheckIf(!ppElement, E_POINTER);
 	*ppElement = NULL;
+	if(m_fragment)
+	{
+		CTritonTextContent* content;
+		Check(GetFragmentQueryContent(&content));
+		// Index zero is an ordinary top-level child, not the page's HTML element.
+		hr = CreateTritonElement(content, content ? content->FindId(bstrId) : -1, ppElement);
+		goto Cleanup;
+	}
 	sysint iElement = m_srTextContent->FindId(bstrId);
 	if(iElement < 0)
 	{
@@ -2691,7 +2699,7 @@ IFACEMETHODIMP CTritonDocument::GetTypeInfo (UINT index, LCID, ITypeInfo** resul
 IFACEMETHODIMP CTritonDocument::GetIDsOfNames (REFIID iid, LPOLESTR* names, UINT count, LCID, DISPID* ids)
 {
 	HRESULT hr = TritonDispatchNames(__uuidof(DispHTMLDocument), iid, names, count, ids);
-	if(DISP_E_UNKNOWNNAME == hr && !m_fragment)
+	if(DISP_E_UNKNOWNNAME == hr)
 	{
 		hr = TritonDispatchNames(__uuidof(IDocumentSelector), iid, names, count, ids);
 	}

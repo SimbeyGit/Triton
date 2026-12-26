@@ -3545,6 +3545,25 @@ Cleanup:
 	return hr;
 }
 
+// Fragment splices can replace the arena and projection. Resolve both
+// from the binding on each call. A new empty fragment has no projection.
+HRESULT CTritonDocument::GetFragmentQueryContent (CTritonTextContent** content) const
+{
+	HRESULT hr;
+	CheckIf(m_dwThread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
+	CTritonDomArena* arena = m_fragment->Arena();
+	CTritonDocument* owner = arena->owner ? arena->owner->document : NULL;
+	CheckIf(!owner || owner->m_srDomOwner != static_cast<CTritonDomOwner*>(arena->owner) ||
+		!arena->Detached(), OLE_E_NOCONNECTION);
+	// Validate the active load even when there is nothing to search.
+	Check(owner->CheckSelectorAccess(owner->m_srTextContent));
+	*content = m_fragment->Projection();
+	CheckIf(*content && (*content)->DomArena() != arena, OLE_E_NOCONNECTION);
+
+Cleanup:
+	return hr;
+}
+
 // The projected elements form a preorder array. iAfter bounds a subtree
 // even when a descendant is hidden. Each match uses the same CSS engine,
 // live pseudo-class state and matching budget as the script query bridge.
@@ -3556,15 +3575,26 @@ HRESULT CTritonDocument::QueryElements (CTritonTextContent* content, sysint root
 	TritonCssFormStates states;
 	CHAR query[4097];
 	UINT budget = 65536;
-	Check(CheckSelectorAccess(content));
-	const bool attached = !content->DomArena()->Detached();
+	if(m_fragment)
+	{
+		Check(GetFragmentQueryContent(&content));
+	}
+	else
+	{
+		Check(CheckSelectorAccess(content));
+	}
+	const bool attached = content && !content->DomArena()->Detached();
 	UINT units = SysStringLen(selector);
 	CheckIf(!units || units > 4096, E_INVALIDARG);
 	int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, selector, units, query, 4096, NULL, NULL);
 	CheckIf(!bytes || memchr(query, 0, bytes), E_INVALIDARG);
 	query[bytes] = 0;
 	{
-		TritonCssPointerTargets targets = m_srTextContent->ResolvePointerTargets(m_pointerState);
+		TritonCssPointerTargets targets = {0};
+		if(attached)
+		{
+			targets = content->ResolvePointerTargets(m_pointerState);
+		}
 		CTritonCssSheet sheet(false, CssScreen, -1, -1, attached ? &targets : NULL);
 		Check(sheet.CompileQuery(query, query + bytes));
 		if(strchr(query, ':'))
@@ -3574,7 +3604,7 @@ HRESULT CTritonDocument::QueryElements (CTritonTextContent* content, sysint root
 				sheet.SetDisclosureStates(&m_disclosureView);
 				sheet.SetDialogView(&m_dialogView);
 			}
-			if(content->Forms())
+			if(content && content->Forms())
 			{
 				Check(content->CollectFormStates(states));
 				sheet.SetFormStates(&states);
@@ -3585,8 +3615,11 @@ HRESULT CTritonDocument::QueryElements (CTritonTextContent* content, sysint root
 			matches.Attach(__new CTritonDomChildren(NULL));
 			CheckAlloc(matches);
 		}
-		const sysint end = root >= 0 ? content->GetElement(root).iAfter : content->ElementCount();
-		const GumboNode* scope = root >= 0 ? content->GetElement(root).node : content->DomTree()->root;
+		// The fragment node supplies scope but is never a candidate. Its
+		// detached content has no parser tree, even when it has children.
+		const sysint end = !content ? 0 : root >= 0 ? content->GetElement(root).iAfter : content->ElementCount();
+		const GumboNode* scope = m_fragment ? m_fragment->Node() :
+			root >= 0 ? content->GetElement(root).node : content->DomTree()->root;
 		// Descendants use preorder. Matches tests only the receiver and
 		// Closest follows parents with one shared budget and fixed scope.
 		sysint i = mode == QueryDescendants ? root + 1 : root;
