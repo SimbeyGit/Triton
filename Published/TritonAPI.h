@@ -50,6 +50,37 @@ interface __declspec(uuid("E35F1745-FA90-4807-9F7B-52731D8379BC")) ITritonElemen
 
 extern __declspec(selectany) const IID IID_ITritonElementMatcher = __uuidof(ITritonElementMatcher);
 
+// Query an HTML element in a live Normal mode document. Class tokens are
+// literal, case-sensitive strings. Empty tokens, ASCII whitespace and embedded
+// NULs are invalid. Add and Remove are idempotent. Pass NULL to invert, or a
+// Boolean to force membership. Toggle returns the resulting membership.
+// Changes keep the first occurrence of each token in order (up to 4096).
+interface __declspec(uuid("5B92C8D8-A51B-4154-A69D-B6C4CCECFAF9")) ITritonClassList : IUnknown
+{
+	IFACEMETHOD(Contains)(BSTR token, VARIANT_BOOL* present) = 0;
+	IFACEMETHOD(Add)(BSTR token) = 0;
+	IFACEMETHOD(Remove)(BSTR token) = 0;
+	IFACEMETHOD(Toggle)(BSTR token, const VARIANT_BOOL* force, VARIANT_BOOL* present) = 0;
+};
+
+extern __declspec(selectany) const IID IID_ITritonClassList = __uuidof(ITritonClassList);
+
+// Query the IHTMLStyle returned by get_style. Enumerate inline declarations
+// in source order, including duplicates. Out-of-range items return an empty
+// BSTR. Named access uses the same supported CSS and member names as
+// IHTMLStyle::getAttribute. The winning priority is "important" or empty.
+// Pass NULL or empty for normal priority, or "important" without '!'. An
+// empty value removes the property. S_FALSE means the CSS value was ignored.
+interface __declspec(uuid("93030F62-7140-4916-BF6B-055BC026F118")) ITritonInlineStyle : IUnknown
+{
+	IFACEMETHOD(get_length)(LONG* count) = 0;
+	IFACEMETHOD(item)(LONG index, BSTR* name) = 0;
+	IFACEMETHOD(getPropertyPriority)(BSTR name, BSTR* priority) = 0;
+	IFACEMETHOD(setProperty)(BSTR name, BSTR value, BSTR priority) = 0;
+};
+
+extern __declspec(selectany) const IID IID_ITritonInlineStyle = __uuidof(ITritonInlineStyle);
+
 // IHTMLElement2::put_tabIndex changes live tab order. Negative values allow
 // programmatic focus but skip Tab. Eligible focused elements deliver key
 // events through ITritonElementEvents before the default action.

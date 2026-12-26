@@ -650,7 +650,7 @@ static HRESULT ReplaceDomMarkup (CTritonDomArena* arena, GumboNode* node, PCWSTR
 
 class CTritonHtmlElement : public CBaseUnknown, public CTritonHtmlElementBase, public CTritonHtmlElement2Base, public CTritonDomBinding,
 	public CTritonHtmlControlElementBase, public CTritonHtmlElement3Base, public IElementSelector,
-	public ITritonElementMatcher, public ITritonTextControl, public ITritonControlValidity,
+	public ITritonElementMatcher, public ITritonClassList, public ITritonTextControl, public ITritonControlValidity,
 	public CTritonFrameBase, public CTritonFrameBase2, public CTritonIFrameElementBase, public CTritonIFrameElement2Base,
 	public CTritonIFrameElement3Base,
 	public CTritonHTMLFormElementBase, public CTritonHTMLInputElementBase, public CTritonHTMLTextAreaElementBase,
@@ -689,6 +689,7 @@ private:
 		return document ? document->CheckSelectorAccess(m_srContent) : OLE_E_NOCONNECTION;
 	}
 
+	HRESULT ReadClassToken (BSTR token, CStackBSTR& classes, bool& found);
 	HRESULT FindBySelector (BSTR selector, IHTMLElement** result, CTritonDocument::ElementQuery mode);
 
 	HRESULT FormValidity (VARIANT_BOOL* valid, bool interactive)
@@ -855,6 +856,10 @@ public:
 		UNK_INTERFACE(ITritonElementEvents)
 		UNK_INTERFACE(IElementSelector)
 		UNK_INTERFACE(ITritonElementMatcher)
+		if(GUMBO_NAMESPACE_HTML == Entry().nameSpace)
+		{
+			UNK_INTERFACE(ITritonClassList)
+		}
 		if(Entry().iField >= 0 && Entry().iOption < 0)
 		{
 			UNK_INTERFACE(ITritonControlValidity)
@@ -1044,6 +1049,11 @@ public:
 		CStackBSTR name(SLP(L"id"));
 		return name ? WriteDomAttribute(m_arena, m_node, name, value, 0, NULL) : E_OUTOFMEMORY;
 	}
+
+	IFACEMETHOD(Contains)(BSTR token, VARIANT_BOOL* present);
+	IFACEMETHOD(Add)(BSTR token);
+	IFACEMETHOD(Remove)(BSTR token);
+	IFACEMETHOD(Toggle)(BSTR token, const VARIANT_BOOL* force, VARIANT_BOOL* present);
 
 	IFACEMETHODIMP get_className (BSTR* pbstrClass)
 	{
@@ -3427,6 +3437,144 @@ IFACEMETHODIMP CTritonDocument::querySelectorAll (BSTR selector, IHTMLDOMChildre
 	return QueryElements(m_srTextContent, -1, selector, NULL, result);
 }
 
+static bool ClassTokenSpace (WCHAR ch)
+{
+	return L' ' == ch || L'\t' == ch || L'\n' == ch || L'\r' == ch || L'\f' == ch;
+}
+
+static bool NextClassToken (PWSTR& cursor, PWSTR& start)
+{
+	while(ClassTokenSpace(*cursor))
+	{
+		++cursor;
+	}
+	start = cursor;
+	while(*cursor && !ClassTokenSpace(*cursor))
+	{
+		++cursor;
+	}
+	return cursor != start;
+}
+
+HRESULT CTritonHtmlElement::ReadClassToken (BSTR token, CStackBSTR& classes, bool& found)
+{
+	HRESULT hr;
+	const UINT length = SysStringLen(token);
+	PWSTR cursor;
+	PWSTR start;
+	Check(CheckQueryAccess());
+	CheckIf(!length || length > TRITON_MAX_INPUT_BYTES, E_INVALIDARG);
+	for(UINT i = 0; i < length; ++i)
+	{
+		CheckIf(!token[i] || ClassTokenSpace(token[i]), E_INVALIDARG);
+	}
+	CheckIf(!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, token, length, NULL, 0, NULL, NULL), E_INVALIDARG);
+	Check(get_className(&classes));
+	cursor = classes;
+	found = false;
+	while(NextClassToken(cursor, start))
+	{
+		if(static_cast<UINT>(cursor - start) == length && !memcmp(start, token, SysStringByteLen(token)))
+		{
+			found = true;
+			break;
+		}
+	}
+
+Cleanup:
+	return hr;
+}
+
+IFACEMETHODIMP CTritonHtmlElement::Contains (BSTR token, VARIANT_BOOL* present)
+{
+	HRESULT hr;
+	CStackBSTR classes;
+	bool found;
+	CheckIf(!present, E_POINTER);
+	*present = VARIANT_FALSE;
+	Check(ReadClassToken(token, classes, found));
+	*present = found ? VARIANT_TRUE : VARIANT_FALSE;
+
+Cleanup:
+	return hr;
+}
+
+IFACEMETHODIMP CTritonHtmlElement::Add (BSTR token)
+{
+	const VARIANT_BOOL force = VARIANT_TRUE;
+	VARIANT_BOOL present;
+	return Toggle(token, &force, &present);
+}
+
+IFACEMETHODIMP CTritonHtmlElement::Remove (BSTR token)
+{
+	const VARIANT_BOOL force = VARIANT_FALSE;
+	VARIANT_BOOL present;
+	return Toggle(token, &force, &present);
+}
+
+IFACEMETHODIMP CTritonHtmlElement::Toggle (BSTR token, const VARIANT_BOOL* force, VARIANT_BOOL* present)
+{
+	HRESULT hr;
+	TStackRef<CTritonHtmlElement> self(this);
+	CStackBSTR classes;
+	CStackBSTR changed;
+	TNamedMapW<bool> seen;
+	const bool requested = force && VARIANT_FALSE != *force;
+	bool found;
+	bool add;
+	PWSTR cursor;
+	PWSTR start;
+	UINT used = 0;
+	CheckIf(!present, E_POINTER);
+	*present = VARIANT_FALSE;
+	Check(ReadClassToken(token, classes, found));
+	CheckIf(!m_arena->owner->document->CanWriteNativeDom() || m_arena->Basic() ||
+		GUMBO_NAMESPACE_HTML != m_node->v.element.tag_namespace, E_ACCESSDENIED);
+	add = force ? requested : !found;
+	if(add != found)
+	{
+		// Compact the private BSTR in source order. The DOM sees a single
+		// checked attribute write, and no write at all for a no-op.
+		cursor = classes;
+		while(NextClassToken(cursor, start))
+		{
+			const UINT length = static_cast<UINT>(cursor - start);
+			if(*cursor)
+			{
+				*cursor++ = 0;
+			}
+			if(!TStrCmpAssert(start, token) || seen.HasItem(start))
+			{
+				continue;
+			}
+			CheckIf(seen.Length() >= (add ? 4095 : 4096), HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA));
+			Check(seen.Add(start, true));
+			if(used)
+			{
+				classes[used++] = L' ';
+			}
+			MoveMemory(static_cast<BSTR>(classes) + used, start, length * sizeof(WCHAR));
+			used += length;
+		}
+		changed.Attach(SysAllocStringLen(classes, used));
+		CheckAlloc(changed);
+		if(add)
+		{
+			if(used)
+			{
+				Check(changed.Append(SLP(L" ")));
+			}
+			Check(changed.AppendBSTR(token));
+		}
+		Check(put_className(changed));
+	}
+	*present = add ? VARIANT_TRUE : VARIANT_FALSE;
+
+Cleanup:
+	return hr;
+}
+
 IFACEMETHODIMP CTritonHtmlElement::Matches (BSTR selector, VARIANT_BOOL* result)
 {
 	HRESULT hr;
@@ -4331,16 +4479,25 @@ Cleanup:
 	return hr;
 }
 
-static HRESULT TransformInline (TritonInlineOperation operation, PCSTR source, PCSTR name, BSTR value, BSTR* result)
+static HRESULT TransformInline (TritonInlineOperation operation, PCSTR source, PCSTR name, BSTR value,
+	BSTR* result, bool important = false, LONG* position = NULL)
 {
 	HRESULT hr;
 	CMemoryStream input;
 	CMemoryStream output;
 	CTritonCssSheet sheet(false, CssScreen);
-	UINT index = 0;
-	*result = NULL;
+	UINT index = position ? static_cast<UINT>(*position) : 0;
+	if(result)
+	{
+		*result = NULL;
+	}
 	Check(TritonStyleInput(value, input));
-	Check(sheet.Inline(operation, source, name, reinterpret_cast<PCSTR>(input.GetReadPtr()), false, index, output));
+	Check(sheet.Inline(operation, source, name, reinterpret_cast<PCSTR>(input.GetReadPtr()), important, index, output));
+	if(InlineCount == operation)
+	{
+		*position = static_cast<LONG>(index);
+		goto Cleanup;
+	}
 	CheckIfIgnore(S_FALSE == hr, S_FALSE);
 	CheckIf(output.DataRemaining() > 32768, HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
 	hr = TritonUtf8ToBstr(output.DataRemaining() ? reinterpret_cast<PCSTR>(output.GetReadPtr()) : "",

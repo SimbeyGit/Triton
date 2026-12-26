@@ -2335,6 +2335,350 @@ Cleanup:
 	return hr;
 }
 
+static HRESULT TestClassList (IHTMLDocument3* dom, IHTMLElement* tile, ITritonClassList* classes)
+{
+	HRESULT hr;
+	TStackRef<ITritonElementMatcher> matcher;
+	TStackRef<IUnknown> first;
+	TStackRef<IUnknown> second;
+	CStackBSTR original;
+	CStackBSTR current;
+	CStackBSTR active(L"active");
+	CStackBSTR literal(L"item.a:[b]");
+	CStackBSTR unicode(L"wide\x00a0\x2603");
+	CStackBSTR embedded(SLP(L"bad\0token"));
+	VARIANT_BOOL present;
+	const VARIANT_BOOL on = VARIANT_TRUE;
+	const VARIANT_BOOL off = VARIANT_FALSE;
+	Check(tile->QueryInterface(&first));
+	Check(classes->QueryInterface(&second));
+	VerifyShell(static_cast<IUnknown*>(first) == static_cast<IUnknown*>(second));
+	Check(tile->QueryInterface(&matcher));
+	Check(tile->get_className(&original));
+	VerifyShell(S_OK == classes->Contains(CStackBSTR(L"Row"), &present) && present);
+	VerifyShell(S_OK == classes->Contains(CStackBSTR(L"ro"), &present) && !present);
+	VerifyShell(S_OK == classes->Contains(CStackBSTR(L"ROW"), &present) && !present);
+	Check(classes->Add(CStackBSTR(L"row")));
+	Check(classes->Remove(active));
+	VerifyShell(S_OK == classes->Toggle(active, &off, &present) && !present);
+	Check(tile->get_className(&current));
+	VerifyShell(!lstrcmpW(current, original));
+	current.Clear();
+	VerifyShell(E_POINTER == classes->Contains(active, NULL));
+	VerifyShell(E_POINTER == classes->Toggle(active, NULL, NULL));
+	VerifyShell(E_INVALIDARG == classes->Add(NULL));
+	VerifyShell(E_INVALIDARG == classes->Remove(CStackBSTR(L"")));
+	VerifyShell(E_INVALIDARG == classes->Contains(embedded, &present) && !present);
+	VerifyShell(E_INVALIDARG == classes->Add(CStackBSTR(L"two words")));
+	VerifyShell(E_INVALIDARG == classes->Remove(CStackBSTR(L"bad\ftoken")));
+	present = VARIANT_TRUE;
+	VerifyShell(E_INVALIDARG == classes->Toggle(CStackBSTR(L"bad\tname"), NULL, &present) && !present);
+	Check(tile->get_className(&current));
+	VerifyShell(!lstrcmpW(current, original));
+	current.Clear();
+	VerifyShell(S_OK == classes->Toggle(active, NULL, &present) && present);
+	VerifyShell(S_OK == classes->Toggle(active, &on, &present) && present);
+	VerifyShell(S_OK == classes->Toggle(active, &on, &present) && present);
+	Check(tile->get_className(&current));
+	VerifyShell(!lstrcmpW(current, L"row Row fixed active"));
+	current.Clear();
+	Check(classes->Add(literal));
+	Check(classes->Add(unicode));
+	VerifyShell(S_OK == classes->Contains(literal, &present) && present);
+	VerifyShell(S_OK == classes->Contains(unicode, &present) && present);
+	VerifyShell(S_OK == classes->Contains(CStackBSTR(L"item"), &present) && !present);
+	Check(classes->Remove(literal));
+	Check(classes->Remove(unicode));
+	VerifyShell(S_OK == matcher->Matches(CStackBSTR(L".row.fixed.active"), &present) && present);
+	Check(CheckBoxBounds(dom, L"tile", 0, 80));
+	VerifyShell(S_OK == classes->Toggle(active, NULL, &present) && !present);
+	VerifyShell(S_OK == matcher->Matches(CStackBSTR(L".active"), &present) && !present);
+	Check(CheckBoxBounds(dom, L"tile", 0, 40));
+	VerifyShell(S_OK == classes->Toggle(active, &on, &present) && present);
+	Check(classes->Remove(CStackBSTR(L"Row")));
+	Check(tile->get_className(&current));
+	VerifyShell(!lstrcmpW(current, L"row fixed active"));
+	wprintf(L"PASS class tokens, literal membership, order, idempotence, rejection and rendered selectors\n");
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT TestInlineDeclarations (IHTMLDocument3* dom, IHTMLStyle* style, ITritonInlineStyle* declarations)
+{
+	static const PCWSTR properties[] = {L"color", L"color", L"padding-top", L"width"};
+	HRESULT hr;
+	TStackRef<IUnknown> first;
+	TStackRef<IUnknown> second;
+	CStackBSTR color(L"color");
+	CStackBSTR width(L"width");
+	CStackBSTR original;
+	CStackBSTR after;
+	CStackBSTR priority;
+	CStackBSTR name;
+	CStackBSTR important(L"important");
+	CStackBSTR embedded(SLP(L"important\0"));
+	VARIANT saved = {0};
+	VARIANT current = {0};
+	LONG count;
+	Check(style->QueryInterface(&first));
+	Check(declarations->QueryInterface(&second));
+	VerifyShell(static_cast<IUnknown*>(first) == static_cast<IUnknown*>(second));
+	VerifyShell(E_POINTER == declarations->get_length(NULL));
+	VerifyShell(E_POINTER == declarations->item(0, NULL));
+	VerifyShell(E_POINTER == declarations->getPropertyPriority(color, NULL));
+	VerifyShell(S_OK == declarations->get_length(&count) && static_cast<LONG>(ARRAYSIZE(properties)) == count);
+	for(LONG i = 0; i < count; ++i)
+	{
+		Check(declarations->item(i, &name));
+		VerifyShell(name && !lstrcmpW(name, properties[i]));
+		name.Clear();
+	}
+	VerifyShell(S_OK == declarations->item(-1, &name) && name && !name.Length());
+	name.Clear();
+	VerifyShell(S_OK == declarations->item(count, &name) && name && !name.Length());
+	name.Clear();
+	VerifyShell(E_INVALIDARG == declarations->getPropertyPriority(CStackBSTR(L"unknown"), &name) && !name);
+	Check(declarations->getPropertyPriority(CStackBSTR(L"marginLeft"), &name));
+	VerifyShell(name && !name.Length());
+	name.Clear();
+	Check(style->getAttribute(color, 0, &saved));
+	VerifyShell(VT_BSTR == saved.vt && !lstrcmpW(saved.bstrVal, L"teal"));
+	Check(declarations->getPropertyPriority(color, &priority));
+	VerifyShell(!lstrcmpW(priority, important));
+	Check(declarations->setProperty(color, CStackBSTR(L"red"), NULL));
+	VerifyShell(S_OK == declarations->get_length(&count) && 3 == count);
+	Check(declarations->getPropertyPriority(color, &name));
+	VerifyShell(name && !name.Length());
+	name.Clear();
+	Check(declarations->setProperty(CStackBSTR(L"paddingTop"), CStackBSTR(L"6px"), CStackBSTR(L"IMPORTANT")));
+	Check(declarations->setProperty(color, saved.bstrVal, priority));
+	Check(style->getAttribute(color, 0, &current));
+	VerifyShell(VT_BSTR == current.vt && !lstrcmpW(current.bstrVal, saved.bstrVal));
+	Check(declarations->getPropertyPriority(color, &name));
+	VerifyShell(!lstrcmpW(name, important));
+	name.Clear();
+	Check(declarations->getPropertyPriority(CStackBSTR(L"padding-top"), &name));
+	VerifyShell(!lstrcmpW(name, important));
+	name.Clear();
+	Check(style->get_cssText(&original));
+	VerifyShell(wcsstr(original, L"padding-top: 6px !important"));
+	VerifyShell(E_INVALIDARG == declarations->setProperty(CStackBSTR(L"unknown"), CStackBSTR(L"1"), NULL));
+	VerifyShell(E_INVALIDARG == declarations->setProperty(width, NULL, CStackBSTR(L"urgent")));
+	VerifyShell(E_INVALIDARG == declarations->setProperty(color, CStackBSTR(L"red"), embedded));
+	VerifyShell(E_ACCESSDENIED == declarations->setProperty(color, CStackBSTR(L"red !important"), NULL));
+	VerifyShell(E_ACCESSDENIED == declarations->setProperty(width, CStackBSTR(L"1px; color:red"), important));
+	VerifyShell(E_ACCESSDENIED == declarations->setProperty(CStackBSTR(L"background-image"),
+		CStackBSTR(L"url(https://example.invalid/blocked)"), important));
+	VerifyShell(S_FALSE == declarations->setProperty(width, CStackBSTR(L"invalid"), important));
+	Check(style->get_cssText(&after));
+	VerifyShell(!lstrcmpW(after, original));
+	Check(CheckBoxBounds(dom, L"tile", 0, 80));
+	Check(declarations->setProperty(width, CStackBSTR(L"90px"), important));
+	Check(CheckBoxBounds(dom, L"tile", 0, 90));
+	Check(declarations->setProperty(width, CStackBSTR(L"90px"), CStackBSTR(L"")));
+	Check(CheckBoxBounds(dom, L"tile", 0, 80));
+	Check(declarations->setProperty(width, NULL, NULL));
+	VerifyShell(S_OK == declarations->get_length(&count) && 2 == count);
+	Check(declarations->setProperty(width, CStackBSTR(L"90px"), important));
+	wprintf(L"PASS inline declaration enumeration, duplicate values, priority restore, CSS policy and cascade\n");
+
+Cleanup:
+	VariantClear(&current);
+	VariantClear(&saved);
+	return hr;
+}
+
+static HRESULT TestStyleLimits (IHTMLDocument2* document)
+{
+	HRESULT hr;
+	TStackRef<IHTMLElement> element;
+	TStackRef<ITritonClassList> classes;
+	TStackRef<IHTMLStyle> style;
+	TStackRef<ITritonInlineStyle> declarations;
+	CStackBSTR tokens;
+	CStackBSTR values;
+	CStackBSTR current;
+	CStackBSTR extra(L"extra");
+	const WCHAR rule[] = L"color:red;";
+	VARIANT_BOOL present;
+	LONG count;
+	Check(document->createElement(CStackBSTR(L"div"), &element));
+	Check(element.QueryInterface(&classes));
+	Check(element->get_style(&style));
+	Check(style.QueryInterface(&declarations));
+	VerifyShell(S_OK == declarations->get_length(&count) && !count);
+	VerifyShell(S_OK == classes->Contains(extra, &present) && !present);
+	Check(classes->Add(extra));
+	Check(classes->Remove(extra));
+	Check(element->get_className(&current));
+	VerifyShell(current && !current.Length());
+	current.Clear();
+	// A detached element can be prepared before it is inserted. Neither
+	// a full token list nor a full declaration list may be partially edited.
+	tokens.Attach(SysAllocStringLen(NULL, 4096 * 2 - 1));
+	CheckAlloc(tokens);
+	for(UINT i = 0; i < 4096; ++i)
+	{
+		if(i)
+		{
+			tokens[2 * i - 1] = L' ';
+		}
+		tokens[2 * i] = static_cast<WCHAR>(0x4e00 + i);
+	}
+	Check(element->put_className(tokens));
+	VerifyShell(HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA) == classes->Toggle(extra, NULL, &present) && !present);
+	Check(element->get_className(&current));
+	VerifyShell(tokens.Length() == current.Length() && !memcmp(tokens, current, SysStringByteLen(tokens)));
+	Check(classes->Remove(CStackBSTR(SLP(L"\x4e00"))));
+	Check(classes->Add(extra));
+	VerifyShell(S_OK == classes->Contains(extra, &present) && present);
+	values.Attach(SysAllocStringLen(NULL, 256 * StaticLength(rule)));
+	CheckAlloc(values);
+	for(UINT i = 0; i < 256; ++i)
+	{
+		CopyMemory(static_cast<BSTR>(values) + i * StaticLength(rule), rule, StaticLength(rule) * sizeof(WCHAR));
+	}
+	Check(style->put_cssText(values));
+	VerifyShell(S_OK == declarations->get_length(&count) && 256 == count);
+	VerifyShell(HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE) == declarations->setProperty(
+		CStackBSTR(L"width"), CStackBSTR(L"1px"), NULL));
+	VerifyShell(S_OK == declarations->get_length(&count) && 256 == count);
+	Check(declarations->setProperty(CStackBSTR(L"color"), CStackBSTR(L"blue"), CStackBSTR(L"important")));
+	VerifyShell(S_OK == declarations->get_length(&count) && 1 == count);
+	values.Attach(SysAllocStringLen(NULL, 32769));
+	CheckAlloc(values);
+	for(UINT i = 0; i < 32769; ++i)
+	{
+		values[i] = L'x';
+	}
+	VerifyShell(HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE) == declarations->setProperty(CStackBSTR(L"color"), values, NULL));
+	Check(declarations->setProperty(CStackBSTR(L"color"), CStackBSTR(L""), NULL));
+	VerifyShell(S_OK == declarations->get_length(&count) && !count);
+	wprintf(L"PASS detached class and declaration limits, atomic rejection and recovery\n");
+
+Cleanup:
+	return hr;
+}
+
+struct StyleThreadCheck
+{
+	ITritonClassList* classes;
+	ITritonInlineStyle* declarations;
+};
+
+static DWORD WINAPI WrongThreadStyle (void* data)
+{
+	StyleThreadCheck& test = *static_cast<StyleThreadCheck*>(data);
+	CStackBSTR token(L"active");
+	CStackBSTR name(L"color");
+	CStackBSTR result;
+	VARIANT_BOOL present = VARIANT_TRUE;
+	LONG count = 1;
+	return RPC_E_WRONG_THREAD == test.classes->Contains(token, &present) && !present &&
+		RPC_E_WRONG_THREAD == test.classes->Add(token) &&
+		RPC_E_WRONG_THREAD == test.declarations->get_length(&count) && !count &&
+		RPC_E_WRONG_THREAD == test.declarations->item(0, &result) && !result &&
+		RPC_E_WRONG_THREAD == test.declarations->getPropertyPriority(name, &result) && !result &&
+		RPC_E_WRONG_THREAD == test.declarations->setProperty(name, NULL, NULL);
+}
+
+static HRESULT TestNativeStyle (IOleObject* control)
+{
+	static const WCHAR html[] = L"<!doctype html><style>body{margin:0}#tile{height:10px}"
+		L"#tile.active{width:80px !important}</style><div id='tile' class=' row\tRow row\nfixed  ' "
+		L"style='color:teal !important; color:blue; padding-top:4px !important; width:40px'></div>"
+		L"<div id='other'>Before</div>";
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> document;
+	TStackRef<IHTMLDocument2> mode;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<ITritonAuthoredMarkup> authored;
+	TStackRef<IPersistStreamInit> persist;
+	TStackRef<IHTMLElement> tile;
+	TStackRef<IHTMLElement> other;
+	TStackRef<ITritonClassList> classes;
+	TStackRef<IHTMLStyle> style;
+	TStackRef<ITritonInlineStyle> declarations;
+	CStackBSTR before;
+	CStackBSTR source;
+	CStackBSTR after;
+	CStackBSTR saved;
+	CStackBSTR result;
+	CStackBSTR active(L"active");
+	CStackBSTR width(L"width");
+	LONG count;
+	VARIANT_BOOL state;
+	StyleThreadCheck test;
+	HANDLE worker = NULL;
+	DWORD code;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(html), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&document));
+	Check(document.QueryInterface(&dom));
+	Check(document.QueryInterface(&mode));
+	Check(document.QueryInterface(&authored));
+	Check(document.QueryInterface(&persist));
+	Check(authored->CopyAuthoredMarkup(&before, &source));
+	Check(FindField(dom, L"tile", &tile));
+	Check(FindField(dom, L"other", &other));
+	Check(tile->get_style(&style));
+	VerifyShell(E_NOINTERFACE == tile.QueryInterface(&declarations));
+	VerifyShell(E_NOINTERFACE == style.QueryInterface(&classes));
+	Check(tile.QueryInterface(&classes));
+	Check(style.QueryInterface(&declarations));
+	test.classes = classes;
+	test.declarations = declarations;
+	worker = CreateThread(NULL, 0, WrongThreadStyle, &test, 0, NULL);
+	VerifyShell(worker && WAIT_OBJECT_0 == WaitForSingleObject(worker, INFINITE));
+	VerifyShell(GetExitCodeThread(worker, &code) && 1 == code);
+	Check(TestStyleLimits(mode));
+	Check(TestClassList(dom, tile, classes));
+	Check(TestInlineDeclarations(dom, style, declarations));
+	Check(other->put_innerText(CStackBSTR(L"After")));
+	Check(CheckBoxBounds(dom, L"tile", 0, 90));
+	VerifyShell(S_OK == classes->Contains(active, &state) && state);
+	{
+		TStackRef<ITritonElementMatcher> matcher;
+		Check(tile.QueryInterface(&matcher));
+		VerifyShell(S_OK == matcher->Matches(CStackBSTR(L".row.active"), &state) && state);
+	}
+	Check(declarations->getPropertyPriority(width, &result));
+	VerifyShell(!lstrcmpW(result, L"important"));
+	result.Clear();
+	Check(declarations->setProperty(width, CStackBSTR(L"40px"), NULL));
+	Check(CheckBoxBounds(dom, L"tile", 0, 80));
+	Check(classes->Remove(active));
+	Check(CheckBoxBounds(dom, L"tile", 0, 40));
+	Check(authored->CopyAuthoredMarkup(&after, &saved));
+	VerifyShell(!lstrcmpW(before, after) && !lstrcmpW(source, saved));
+	VerifyShell(S_FALSE == persist->IsDirty() && !GetModuleHandleW(L"chakra.dll"));
+	VerifyShell(S_OK == mode->queryCommandEnabled(CStackBSTR(L"Undo"), &state) && !state);
+	VerifyShell(S_OK == mode->queryCommandEnabled(CStackBSTR(L"Redo"), &state) && !state);
+	Check(loader->LoadHtml(SLP(L"<!doctype html><div id='tile'></div>"), L"about:blank"));
+	PumpHostEvents();
+	state = VARIANT_TRUE;
+	count = 1;
+	VerifyShell(FAILED(classes->Toggle(active, NULL, &state)) && !state);
+	VerifyShell(FAILED(classes->Contains(active, &state)) && !state);
+	VerifyShell(FAILED(declarations->get_length(&count)) && !count);
+	VerifyShell(FAILED(declarations->item(0, &result)) && !result);
+	VerifyShell(FAILED(declarations->getPropertyPriority(width, &result)) && !result);
+	VerifyShell(FAILED(declarations->setProperty(width, NULL, NULL)));
+	wprintf(L"PASS native styling preserves live state, authored source, history, thread ownership and lifetime\n");
+
+Cleanup:
+	if(worker)
+	{
+		CloseHandle(worker);
+	}
+	return hr;
+}
+
 class CValiditySink : public CBaseUnknown, public ITritonElementEventSink
 {
 public:
@@ -3438,6 +3782,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	VerifyShell(srObject->DoVerb(OLEIVERB_INPLACEACTIVATE, NULL, srSite.StaticCast<IOleClientSite>(), 0, NULL, NULL) == S_OK);
 	VerifyShell(srObject->DoVerb(OLEIVERB_UIACTIVATE, NULL, NULL, 0, NULL, NULL) == S_OK);
 	Check(srWindow->GetWindow(&hwndChild));
+	Check(TestNativeStyle(srObject));
 	Check(TestNativeValidity(srObject, hwndChild));
 	Check(TestNativeDiscovery(srObject, hwndChild));
 	Check(TestNativeUI(srObject, hwndChild));

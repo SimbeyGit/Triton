@@ -116,7 +116,7 @@
 
 // A retained style follows its element binding across live projections.
 // The element has only a weak back pointer. No CSS or layout pointers escape.
-class CTritonStyle : public CBaseUnknown, public IHTMLStyle
+class CTritonStyle : public CBaseUnknown, public IHTMLStyle, public ITritonInlineStyle
 {
 private:
 	TStackRef<CTritonHtmlElement> m_element;
@@ -158,7 +158,8 @@ private:
 		return NULL;
 	}
 
-	HRESULT Access (TritonInlineOperation op, PCSTR key, BSTR value, BSTR* result)
+	HRESULT Access (TritonInlineOperation op, PCSTR key, BSTR value, BSTR* result,
+		bool important = false, LONG* position = NULL)
 	{
 		HRESULT hr;
 		CTritonDomArena* arena = m_element->Arena();
@@ -169,11 +170,11 @@ private:
 		GumboNode* node = m_element->Node();
 		const GumboAttribute* style = gumbo_get_attribute(&node->v.element.attributes, "style");
 		PCSTR source = style ? style->value : "";
-		if(InlineRead == op)
+		if(op < InlineWrite)
 		{
-			CheckIf(!result, E_POINTER);
-			hr = *key ? TransformInline(op, source, key, NULL, result) :
-				TritonUtf8ToBstr(source, TStrLenChecked(source), result);
+			CheckIf(InlineCount != op && !result, E_POINTER);
+			hr = InlineRead == op && !*key ? TritonUtf8ToBstr(source, TStrLenChecked(source), result) :
+				TransformInline(op, source, key, NULL, result, false, position);
 			goto Cleanup;
 		}
 		CheckIf(!arena->owner->document, OLE_E_NOCONNECTION);
@@ -181,7 +182,7 @@ private:
 		CheckIf(!arena->Detached() && !arena->owner->document->CanWriteNativeDom(), E_ACCESSDENIED);
 		CheckIf(arena->Basic(), E_ACCESSDENIED);
 		CheckAlloc(attr);
-		Check(TransformInline(op, source, key, value, &changed));
+		Check(TransformInline(op, source, key, value, &changed, important));
 		CheckIfIgnore(S_FALSE == hr, S_FALSE);
 		hr = WriteDomAttribute(arena, node, attr, changed, 0, NULL, NULL, true);
 
@@ -227,6 +228,7 @@ public:
 	IMP_BASE_UNKNOWN
 	BEGIN_UNK_MAP
 		UNK_INTERFACE(IHTMLStyle)
+		UNK_INTERFACE(ITritonInlineStyle)
 		UNK_INTERFACE(IDispatch)
 	END_UNK_MAP
 
@@ -249,6 +251,56 @@ public:
 		EXCEPINFO* exception, UINT* argumentError)
 	{
 		return TritonDispatchInvoke(static_cast<IHTMLStyle*>(this), id, iid, flags, args, result, exception, argumentError);
+	}
+
+	IFACEMETHODIMP get_length (LONG* count)
+	{
+		HRESULT hr;
+		CheckIf(!count, E_POINTER);
+		*count = 0;
+		Check(m_element->CheckQueryAccess());
+		hr = Access(InlineCount, "", NULL, NULL, false, count);
+
+	Cleanup:
+		return hr;
+	}
+
+	IFACEMETHODIMP item (LONG index, BSTR* name)
+	{
+		HRESULT hr;
+		CheckIf(!name, E_POINTER);
+		*name = NULL;
+		Check(m_element->CheckQueryAccess());
+		hr = Access(InlineItem, "", NULL, name, false, &index);
+
+	Cleanup:
+		return hr;
+	}
+
+	IFACEMETHODIMP getPropertyPriority (BSTR name, BSTR* priority)
+	{
+		HRESULT hr;
+		CheckIf(!priority, E_POINTER);
+		*priority = NULL;
+		Check(m_element->CheckQueryAccess());
+		hr = Access(InlinePriority, Property(name, 0), NULL, priority);
+
+	Cleanup:
+		return hr;
+	}
+
+	IFACEMETHODIMP setProperty (BSTR name, BSTR value, BSTR priority)
+	{
+		HRESULT hr;
+		const bool important = SysStringLen(priority) != 0;
+		Check(m_element->CheckQueryAccess());
+		CheckIf(!m_element->Arena()->owner->document->CanWriteNativeDom(), E_ACCESSDENIED);
+		CheckIf(important && (SysStringLen(priority) != StaticLength(L"important") ||
+			TStrCmpIAssert(priority, L"important")), E_INVALIDARG);
+		hr = Access(SysStringLen(value) ? InlineWrite : InlineRemove, Property(name, 0), value, NULL, important);
+
+	Cleanup:
+		return hr;
 	}
 
 	IFACEMETHODIMP get_cssText (BSTR* result)

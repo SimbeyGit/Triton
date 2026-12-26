@@ -392,6 +392,10 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	REQUIRE(S_OK == owner.Source(&original));
 	REQUIRE(S_OK == output.html.QueryInterface(&parent));
 	REQUIRE(S_OK == output.html->get_style(&style));
+	TStackRef<ITritonClassList> classes;
+	TStackRef<ITritonInlineStyle> declarations;
+	REQUIRE(S_OK == output.html.QueryInterface(&classes));
+	REQUIRE(S_OK == style.QueryInterface(&declarations));
 	REQUIRE(S_OK == foreign.dom->createTextNode(value, &outsider));
 	REQUIRE(E_INVALIDARG == parent->appendChild(outsider, &result) && !result);
 	REQUIRE(S_OK == parent->get_firstChild(&child) && child);
@@ -414,6 +418,8 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	REQUIRE(S_FALSE == persist->IsDirty());
 	REQUIRE(S_OK == edit->put_designMode(CStackBSTR(L"On")));
 	REQUIRE(FAILED(style->put_display(CStackBSTR(L"none"))));
+	REQUIRE(FAILED(classes->Add(value)));
+	REQUIRE(FAILED(declarations->setProperty(CStackBSTR(L"display"), CStackBSTR(L"none"), NULL)));
 	REQUIRE(FAILED(text->put_data(NULL)));
 	Element restored(owner.dom, L"output");
 	REQUIRE(FAILED(focus->put_tabIndex(5)));
@@ -444,6 +450,10 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 		"<style id='css'>.wide{width:123px}</style><div id='line'><b>A</b>old<i>B</i></div>"
 		"<dialog id='shared'></dialog><script>var line=document.getElementById('line');"
 		"function tritonCommand(x){"
+		"if(x==='style'){document.getElementById('text').value="
+		"line.classList.contains('host')?line.style.getPropertyPriority('width'):'missing';"
+		"line.classList.toggle('host',false);line.classList.add('script');"
+		"line.style.setProperty('width','55px','');return;}"
 		"if(x==='result'){var dialog=document.getElementById('shared');"
 		"document.getElementById('text').value=dialog.returnValue;dialog.returnValue='script';return;}"
 		"document.getElementById('text').value="
@@ -475,6 +485,25 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 		Element line(view.dom, L"line");
 		TStackRef<ITritonHtmlDialogElement> dialog;
 		CStackBSTR result;
+		TStackRef<ITritonClassList> classes;
+		TStackRef<IHTMLStyle> style;
+		TStackRef<ITritonInlineStyle> declarations;
+		CStackBSTR priority;
+		CStackBSTR width(L"width");
+		VARIANT_BOOL present;
+		LONG pixels;
+		REQUIRE(S_OK == line.html.QueryInterface(&classes));
+		REQUIRE(S_OK == line.html->get_style(&style));
+		REQUIRE(S_OK == style.QueryInterface(&declarations));
+		REQUIRE(S_OK == classes->Add(CStackBSTR(L"host")));
+		REQUIRE(S_OK == declarations->setProperty(width, CStackBSTR(L"66px"), CStackBSTR(L"important")));
+		Command(view, L"style");
+		view.CheckValue(L"important");
+		REQUIRE(S_OK == classes->Contains(CStackBSTR(L"host"), &present) && !present);
+		REQUIRE(S_OK == classes->Contains(CStackBSTR(L"script"), &present) && present);
+		REQUIRE(S_OK == declarations->getPropertyPriority(width, &priority) && priority && !priority.Length());
+		REQUIRE(S_OK == line.html->get_offsetWidth(&pixels) && 55 == pixels);
+		wprintf(L"PASS DOM shared class tokens and inline priority across native and script edits\n");
 		REQUIRE(S_OK == shared.html.QueryInterface(&dialog));
 		REQUIRE(S_OK == dialog->put_returnValue(CStackBSTR(L"host")));
 		Command(view, L"result");
