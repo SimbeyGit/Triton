@@ -635,6 +635,72 @@ static void VerifyCustomValidity (View& view, bool mixed)
 	wprintf(L"PASS custom validity native callback, selector state, private message and script boundary\n");
 }
 
+struct GroupCallback
+{
+	IHTMLSelectElement* select;
+	IHTMLElement* group;
+	IHTMLDOMNode* parent;
+	IHTMLDOMNode* node;
+};
+
+static void EditGroupDuringClick (CSink* sink, const TritonElementEvent*)
+{
+	GroupCallback& edit = *static_cast<GroupCallback*>(sink->context);
+	VARIANT empty = {0};
+	if(1 == sink->count)
+	{
+		REQUIRE(S_OK == edit.select->add(edit.group, empty));
+	}
+	else
+	{
+		TStackRef<IHTMLDOMNode> result;
+		REQUIRE(E_ACCESSDENIED == edit.select->add(edit.group, empty));
+		REQUIRE(FAILED(edit.parent->removeChild(edit.node, &result)) && !result);
+	}
+}
+
+static void VerifyOptionGroups (View& view, bool mixed)
+{
+	Element line(view.dom, L"line");
+	Element list(view.dom, L"sizes");
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLSelectElement> select;
+	TStackRef<IHTMLElement> group;
+	TStackRef<IHTMLDOMNode> parent;
+	TStackRef<IHTMLDOMNode> node;
+	TStackRef<IHTMLDOMNode> result;
+	TStackRef<CSink> sink;
+	LONG length;
+	REQUIRE(S_OK == view.dom.QueryInterface(&document));
+	REQUIRE(S_OK == document->createElement(CStackBSTR(L"optgroup"), &group));
+	REQUIRE(S_OK == group->put_innerHTML(CStackBSTR(L"<option>B</option>")));
+	REQUIRE(S_OK == group.QueryInterface(&node));
+	REQUIRE(S_OK == list.html.QueryInterface(&select));
+	REQUIRE(S_OK == list.html.QueryInterface(&parent));
+	GroupCallback edit = {select, group, parent, node};
+	sink.Attach(__new CSink);
+	sink->during = EditGroupDuringClick;
+	sink->context = &edit;
+	line.Add(TritonEventClick, sink, TritonIncludeSynthetic);
+	REQUIRE(S_OK == line.html->click() && 1 == sink->count);
+	if(mixed)
+	{
+		Command(view, L"groups");
+		REQUIRE(2 == sink->count);
+		view.CheckValue(L"grouped");
+		REQUIRE(S_OK == view.text->put_value(CStackBSTR(L"initial")));
+	}
+	else
+	{
+		view.CheckDenied(1);
+	}
+	line.Remove(TritonEventClick, sink);
+	REQUIRE(S_OK == select->get_length(&length) && 2 == length);
+	REQUIRE(S_OK == parent->removeChild(node, &result) && result == static_cast<IHTMLDOMNode*>(node));
+	REQUIRE(S_OK == select->get_length(&length) && 1 == length);
+	wprintf(L"PASS option group native callback, script reentry and live DOM agreement\n");
+}
+
 static void SetSelectSize (CSink* sink, const TritonElementEvent*)
 {
 	IHTMLSelectElement* select = static_cast<IHTMLSelectElement*>(sink->context);
@@ -949,7 +1015,22 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	REQUIRE(S_OK == staged->put_title(value));
 	REQUIRE(S_OK == staged->put_innerText(value));
 	REQUIRE(S_OK == stagedNode->get_firstChild(&stagedText) && stagedText);
+	TStackRef<IHTMLDocument2> foreignDoc;
+	TStackRef<IHTMLElement> group;
+	TStackRef<IHTMLDOMNode> listNode;
+	TStackRef<IHTMLDOMNode> groupNode;
+	VARIANT append = {0};
+	REQUIRE(S_OK == foreign.dom.QueryInterface(&foreignDoc));
+	REQUIRE(S_OK == foreignDoc->createElement(CStackBSTR(L"optgroup"), &group));
+	REQUIRE(E_INVALIDARG == select->add(group, append));
+	group.Release();
+	REQUIRE(S_OK == edit->createElement(CStackBSTR(L"optgroup"), &group));
+	REQUIRE(S_OK == select->add(group, append));
+	REQUIRE(S_OK == sizes.html.QueryInterface(&listNode));
+	REQUIRE(S_OK == group.QueryInterface(&groupNode));
 	REQUIRE(S_OK == edit->put_designMode(CStackBSTR(L"On")));
+	REQUIRE(FAILED(select->add(group, append)));
+	REQUIRE(FAILED(listNode->removeChild(groupNode, &result)) && !result);
 	REQUIRE(FAILED(staged->put_title(value)));
 	REQUIRE(FAILED(staged->put_innerText(value)));
 	REQUIRE(FAILED(staged->put_innerHTML(value)));
@@ -962,6 +1043,7 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	select.Release();
 	Element designSelect(owner.dom, L"sizes");
 	REQUIRE(S_OK == designSelect.html.QueryInterface(&select));
+	REQUIRE(FAILED(select->add(group, append)));
 	REQUIRE(FAILED(select->get_size(&rows)) && !rows);
 	REQUIRE(FAILED(select->put_size(5)));
 	REQUIRE(FAILED(custom->GetCustomValidity(&message)) && !message);
@@ -1050,6 +1132,9 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 		"tokens.className===peer.className&&peer.className==='a next b c'?'ordered':'wrong';"
 		"c.replace('next','done');});"
 		"function tritonCommand(x){"
+		"if(x==='groups'){document.getElementById('text').value="
+		"document.querySelectorAll('#sizes > optgroup > option').length===1?'grouped':'wrong';"
+		"line.click();return;}"
 		"if(x==='editFragment'){var staging=document.createDocumentFragment();"
 		"staging.appendChild(line.cloneNode(true));var label=staging.querySelector('#line > b');"
 		"label.id='caption';label.className='ready';label.innerHTML='<span>old</span>';"
@@ -1099,6 +1184,7 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 	REQUIRE(S_OK == authored->CopyAuthoredMarkup(&root, &source));
 	VerifyFragmentQueries(view, mixed);
 	VerifyFragmentEdits(view, mixed);
+	VerifyOptionGroups(view, mixed);
 	VerifyAttributeNames(view, mixed);
 	VerifyClassList(view, mixed);
 	VerifyPageKeys(view, mixed);

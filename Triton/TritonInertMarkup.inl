@@ -120,6 +120,29 @@ static HRESULT CheckInertBranch (CTritonDomArena* arena, const GumboNode* node, 
 {
 	HRESULT hr = S_OK;
 	CheckIf(depth > 256 || !arena->Permitted(), E_ACCESSDENIED);
+	// This grammar is exclusive to native group transfers. Validate the
+	// whole branch before unlinking it, even for a move within one page.
+	if(source == NativeGroupSubtree)
+	{
+		if(depth == 1)
+		{
+			CheckIf(!ChoiceTag(node, GUMBO_TAG_OPTGROUP), E_INVALIDARG);
+		}
+		else if(node->type == GUMBO_NODE_TEXT || node->type == GUMBO_NODE_WHITESPACE)
+		{
+			if(depth == 2)
+			{
+				for(PCSTR p = node->v.text.text; *p; ++p)
+				{
+					CheckIf(!strchr(" \t\n\f\r", *p), E_ACCESSDENIED);
+				}
+			}
+		}
+		else
+		{
+			CheckIf(depth != 2 || !ChoiceTag(node, GUMBO_TAG_OPTION), E_ACCESSDENIED);
+		}
+	}
 	if(GUMBO_NODE_DOCUMENT == node->type)
 	{
 		const GumboVector& children = node->v.document.children;
@@ -164,7 +187,9 @@ static HRESULT CheckInertBranch (CTritonDomArena* arena, const GumboNode* node, 
 			{
 				// A detached select configured by a native host may rejoin the tree.
 				bool multiple = !arena->owner->guard && GUMBO_TAG_SELECT == e.tag && !strcmp(attr->name, "multiple");
-				CheckIf(!multiple && !OrdinaryAttribute(e.tag, attr->name) &&
+				bool groupAttribute = source == NativeGroupSubtree && (!strcmp(attr->name, "label") ||
+					(e.tag == GUMBO_TAG_OPTGROUP && !strcmp(attr->name, "disabled")));
+				CheckIf(!multiple && !groupAttribute && !OrdinaryAttribute(e.tag, attr->name) &&
 					!ConstructionAttribute(e.tag, attr->name, attr->value), E_ACCESSDENIED);
 			}
 		}

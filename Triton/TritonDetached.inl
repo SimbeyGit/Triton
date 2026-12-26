@@ -150,12 +150,22 @@ static bool ChoiceContainer (const GumboNode* parent)
 	return select && LiveContainer(select->parent);
 }
 
+static void NotifyGroupChange (CTritonTextContent* content, const GumboNode* select)
+{
+	sysint index = content->FindDomElement(select);
+	if(index >= 0 && content->GetElement(index).iField >= 0)
+	{
+		content->Forms()->Changed(content->GetElement(index).iField);
+	}
+}
+
 HRESULT EditTritonNode (TritonLiveBatch& batch, CTritonDomBinding* target, CTritonDomBinding* added,
 	CTritonDomBinding* removed, CTritonDomBinding* reference, bool replaceText, BSTR value, TritonNodeEdit edit)
 {
 	HRESULT hr = S_OK;
 	const bool native = edit != ScriptNodeEdit;
-	const bool choice = edit == NativeOptionEdit;
+	const bool group = edit == NativeGroupEdit;
+	const bool choice = group || edit == NativeOptionEdit;
 	TStackRef<CTritonDomArena> destination;
 	TStackRef<CTritonDomArena> origin;
 	CTritonDomMoves moves;
@@ -166,6 +176,8 @@ HRESULT EditTritonNode (TritonLiveBatch& batch, CTritonDomBinding* target, CTrit
 	GumboVector next = {0};
 	GumboVector left = {0};
 	bool scopes = false;
+	const GumboNode* changedSelect = NULL;
+	const GumboNode* oldSelect = NULL;
 	// Only the staged child (or its entire one-child fragment) can rejoin
 	// directly. A split can rebase every binding, so flush before borrowing
 	// any pointers for a different edit.
@@ -227,7 +239,19 @@ HRESULT EditTritonNode (TritonLiveBatch& batch, CTritonDomBinding* target, CTrit
 		{
 			CheckIf(!LiveContainer(donor, source) || !LiveBranch(from, add, false), E_ACCESSDENIED);
 		}
-		if(joining || (inside && add))
+		if(group)
+		{
+			CheckIf(!arena->owner->document->CanWriteNativeDom(), E_ACCESSDENIED);
+			CheckIf(!ChoiceTag(parent, GUMBO_TAG_SELECT) || replaceText || fragment ||
+				(add && remove) || (!add && !remove), E_INVALIDARG);
+			CheckIf(donor && donor != source && !ChoiceTag(donor, GUMBO_TAG_SELECT), E_INVALIDARG);
+			CheckIf((connected && !ChoiceContainer(parent)) ||
+				(donor && !from->Detached() && !ChoiceContainer(donor)), E_ACCESSDENIED);
+			Check(CheckInertBranch(from, add ? add : remove, NativeGroupSubtree, 1));
+			changedSelect = connected ? parent : NULL;
+			oldSelect = separate && !from->Detached() ? donor : NULL;
+		}
+		else if(joining || (inside && add))
 		{
 			Check(CheckInertBranch(from, add, NativeSubtree, 1));
 		}
@@ -238,9 +262,8 @@ HRESULT EditTritonNode (TritonLiveBatch& batch, CTritonDomBinding* target, CTrit
 			(from->Detached() && !from->Basic()), E_ACCESSDENIED);
 	}
 	CheckIf((before && before->parent != parent) || (remove && remove->parent != parent), E_INVALIDARG);
-	// Only the typed option operations can cross the select boundary.
 	// Generic DOM and script edits still use the ordinary container rules.
-	if(choice)
+	if(NativeOptionEdit == edit)
 	{
 		const GumboNode* option = replaceText ? parent : add ? add : remove;
 		CheckIf(!ChoiceTag(option, GUMBO_TAG_OPTION), E_INVALIDARG);
@@ -479,6 +502,19 @@ Cleanup:
 		}
 		from->EndEdit();
 		arena->EndEdit();
+		// Refresh both surviving controls only after publishing the new order.
+		if(SUCCEEDED(hr) && (changedSelect || oldSelect) && arena->owner->document)
+		{
+			TStackRef<CTritonTextContent> content(arena->owner->document->GetTextContent());
+			if(changedSelect)
+			{
+				NotifyGroupChange(content, changedSelect);
+			}
+			if(oldSelect)
+			{
+				NotifyGroupChange(content, oldSelect);
+			}
+		}
 	}
 	return hr;
 }

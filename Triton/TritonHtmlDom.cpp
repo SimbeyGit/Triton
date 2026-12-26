@@ -2351,6 +2351,7 @@ static GumboNode* DomChildAt (const GumboVector* children, size_t index)
 	return children && index < children->length ? static_cast<GumboNode*>(children->data[index]) : NULL;
 }
 
+static bool ChoiceTag (const GumboNode* node, GumboTag tag);
 static bool NativeTextTarget (CTritonDomArena* arena, const GumboNode* node, const GumboNode* fragment = NULL);
 static bool LiveContainer (const GumboNode* node, const GumboNode* fragment = NULL);
 
@@ -2702,6 +2703,15 @@ HRESULT CTritonDomBinding::ChangeChildren (IHTMLDOMNode* add, IHTMLDOMNode* remo
 	CheckIf((child && child->Arena()->owner != static_cast<CTritonDomOwner*>(arena->owner)) ||
 		(oldChild && oldChild->Arena() != arena) || (anchor && anchor->Arena() != arena), E_INVALIDARG);
 	CTritonDocument* document = AttachedDocument(arena, parent);
+	// A group has no option index. Only direct removal by identity gets
+	// the select edit path. Generic insertion and replacement stay guarded.
+	if(!child && oldChild && !anchor && ChoiceTag(parent, GUMBO_TAG_SELECT) &&
+		ChoiceTag(oldChild->Node(), GUMBO_TAG_OPTGROUP) && (arena->Detached() || (document && document->CanWriteNativeDom())))
+	{
+		TritonLiveBatch batch = {0};
+		hr = EditTritonNode(batch, this, NULL, oldChild, NULL, false, NULL, NativeGroupEdit);
+		goto Cleanup;
+	}
 	if((document && document->CanWriteNativeDom()) || arena->NativeFragmentRoot() ||
 		(child && child->Arena()->NativeFragmentRoot()))
 	{
@@ -4470,7 +4480,7 @@ Cleanup:
 }
 
 #include "TritonLiveTree.inl"
-enum InertSource { DocumentMarkup, FragmentMarkup, NativeSubtree };
+enum InertSource { DocumentMarkup, FragmentMarkup, NativeSubtree, NativeGroupSubtree };
 static HRESULT CheckInertBranch (CTritonDomArena* arena, const GumboNode* node, InertSource source, UINT depth);
 #include "TritonDetached.inl"
 #include "TritonInertMarkup.inl"
@@ -4852,8 +4862,8 @@ Cleanup:
 	return hr;
 }
 
-// Select indices are flattened across optgroups. Insert next to the actual
-// option so the group, disabled inheritance and tree order stay in sync.
+// Numeric indices always count options. An individual option joins the
+// anchor's group, while a whole group goes before that group.
 HRESULT CTritonHtmlElement::EditChoice (CTritonDomBinding* added, GumboNode* option)
 {
 	HRESULT hr;
@@ -4864,9 +4874,22 @@ HRESULT CTritonHtmlElement::EditChoice (CTritonDomBinding* added, GumboNode* opt
 	CTritonDomBinding* target = this;
 	CTritonDomBinding* anchor = NULL;
 	TritonLiveBatch batch = {0};
+	const bool group = added && ChoiceTag(added->Node(), GUMBO_TAG_OPTGROUP);
 	if(option)
 	{
-		CheckIf(!ChoiceTag(option, GUMBO_TAG_OPTION) || OwningSelect(option->parent) != m_node, E_INVALIDARG);
+		if(group)
+		{
+			if(ChoiceTag(option, GUMBO_TAG_OPTION) && ChoiceTag(option->parent, GUMBO_TAG_OPTGROUP))
+			{
+				option = option->parent;
+			}
+			CheckIf(option->parent != m_node || (!ChoiceTag(option, GUMBO_TAG_OPTION) &&
+				!ChoiceTag(option, GUMBO_TAG_OPTGROUP)), E_INVALIDARG);
+		}
+		else
+		{
+			CheckIf(!ChoiceTag(option, GUMBO_TAG_OPTION) || OwningSelect(option->parent) != m_node, E_INVALIDARG);
+		}
 		Check(CreateBoundNode(m_arena, option, &node));
 		Check(node.QueryInterface(&position));
 		anchor = position->GetBinding();
@@ -4878,10 +4901,12 @@ HRESULT CTritonHtmlElement::EditChoice (CTritonDomBinding* added, GumboNode* opt
 		}
 	}
 	Check(EditTritonNode(batch, target, added, added ? NULL : anchor, added ? anchor : NULL,
-		false, NULL, NativeOptionEdit));
-	// The live projection computes :checked before it transfers selection.
-	// Refresh form styling and accessibility after publishing the new order.
-	m_srContent->Forms()->Changed(Entry().iField);
+		false, NULL, group ? NativeGroupEdit : NativeOptionEdit));
+	// Group transactions refresh both selects after publishing the move.
+	if(!group)
+	{
+		m_srContent->Forms()->Changed(Entry().iField);
+	}
 
 Cleanup:
 	return hr;

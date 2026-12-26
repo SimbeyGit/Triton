@@ -337,7 +337,7 @@ struct TritonLiveBatch
 HRESULT ParseTritonInert (CTritonDomArena* arena, const GumboInternalNode* context, BSTR text, IHTMLDOMNode** result);
 HRESULT ReadTritonMarkup (CTritonDomBinding* target, bool outer, BSTR* result, UINT limit);
 
-enum TritonNodeEdit { ScriptNodeEdit, NativeNodeEdit, NativeOptionEdit };
+enum TritonNodeEdit { ScriptNodeEdit, NativeNodeEdit, NativeOptionEdit, NativeGroupEdit };
 
 HRESULT EditTritonNode (TritonLiveBatch& batch, CTritonDomBinding* target, CTritonDomBinding* add,
 	CTritonDomBinding* remove, CTritonDomBinding* before, bool replaceText, BSTR value, TritonNodeEdit edit = ScriptNodeEdit);

@@ -130,6 +130,12 @@ extern __declspec(selectany) const IID IID_ITritonInlineStyle = __uuidof(ITriton
 // programmatic focus but skip Tab. Eligible focused elements deliver key
 // events through ITritonElementEvents before the default action.
 
+// IHTMLSelectElement::add accepts an option or a complete optgroup.
+// Indices count options. Adding a group before a grouped option places it
+// before the containing group. A direct group can also anchor a group.
+// Use IHTMLDOMNode::removeChild on the select to detach a whole group.
+// Group labels and disabled state can be configured before import.
+
 // Query a text input or textarea. Offsets are UTF-16 code units. The
 // direction is "forward" or "backward". NULL and "none" use forward.
 // Options expose their own disabled flag and effective isDisabled through

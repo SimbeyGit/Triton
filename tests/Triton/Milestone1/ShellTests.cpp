@@ -5795,6 +5795,378 @@ Cleanup:
 	return hr;
 }
 
+static HRESULT DispatchGroup (IHTMLSelectElement* select, IHTMLElement* group, const VARIANT& before, bool remove)
+{
+	HRESULT hr;
+	LPOLESTR name = remove ? L"removeChild" : L"add";
+	VARIANT args[2] = {0};
+	VARIANT result = {0};
+	DISPID id;
+	const UINT count = remove ? 1 : 2;
+	DISPPARAMS params = {args, NULL, count, 0};
+	TStackRef<IHTMLElement> detached;
+	Check(select->GetIDsOfNames(IID_NULL, &name, 1, LOCALE_USER_DEFAULT, &id));
+	args[count - 1].vt = VT_DISPATCH;
+	args[count - 1].pdispVal = group;
+	if(!remove)
+	{
+		args[0] = before;
+	}
+	Check(select->Invoke(id, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_METHOD, &params, &result, NULL, NULL));
+	if(remove)
+	{
+		VerifyShell(VT_DISPATCH == result.vt && result.pdispVal);
+		Check(result.pdispVal->QueryInterface(&detached));
+		VerifyShell(detached == group);
+	}
+
+Cleanup:
+	VariantClear(&result);
+	return hr;
+}
+
+static HRESULT MakeOptionGroup (IHTMLDocument2* document, bool disabled, IHTMLElement** result)
+{
+	HRESULT hr;
+	TStackRef<IHTMLElement> group;
+	CStackBSTR caption(L"Same heading");
+	VARIANT value = {VT_BSTR};
+	value.bstrVal = caption;
+	Check(document->createElement(CStackBSTR(L"optgroup"), &group));
+	Check(group->setAttribute(CStackBSTR(L"label"), value, 0));
+	if(disabled)
+	{
+		value.bstrVal = NULL;
+		Check(group->setAttribute(CStackBSTR(L"disabled"), value, 0));
+	}
+	*result = group.Detach();
+
+Cleanup:
+	return hr;
+}
+
+struct GroupThreadCheck
+{
+	IHTMLSelectElement* select;
+	IHTMLElement* group;
+	IHTMLDOMNode* parent;
+	IHTMLDOMNode* child;
+};
+
+static DWORD WINAPI WrongThreadGroup (void* data)
+{
+	GroupThreadCheck& check = *static_cast<GroupThreadCheck*>(data);
+	IHTMLDOMNode* result = reinterpret_cast<IHTMLDOMNode*>(data);
+	VARIANT empty = {0};
+	return RPC_E_WRONG_THREAD == check.select->add(check.group, empty) &&
+		RPC_E_WRONG_THREAD == check.parent->removeChild(check.child, &result) && !result;
+}
+
+static HRESULT CheckGroupBoundaries (IHTMLDocument2* document, IHTMLDocument3* dom)
+{
+	HRESULT hr;
+	TStackRef<IHTMLSelectElement> target;
+	TStackRef<IHTMLSelectElement> source;
+	TStackRef<IHTMLDOMNode> parent;
+	TStackRef<IHTMLDOMNode> original;
+	TStackRef<IHTMLDOMNode> node;
+	TStackRef<IHTMLDOMNode> child;
+	TStackRef<IHTMLDOMNode> result;
+	TStackRef<IHTMLElement> branch;
+	TStackRef<IHTMLElement> invalid;
+	TStackRef<IHTMLElement> option;
+	TStackRef<IHTMLElement> group;
+	TStackRef<IHTMLOptionElement> selected;
+	VARIANT empty = {0};
+	VARIANT ref = {VT_DISPATCH};
+	VARIANT value = {VT_BSTR};
+	CStackBSTR code(L"blocked()");
+	VARIANT_BOOL state;
+	LONG count;
+	GroupThreadCheck test;
+	HANDLE worker = NULL;
+	DWORD exitCode;
+	Check(FindField(dom, L"full", &target));
+	Check(FindField(dom, L"source", &source));
+	Check(FindField(dom, L"pair", &group));
+	Check(FindField(dom, L"kept", &selected));
+	Check(target.QueryInterface(&parent));
+	Check(source.QueryInterface(&original));
+	Check(group.QueryInterface(&node));
+	test.select = target;
+	test.group = group;
+	test.parent = original;
+	test.child = node;
+	worker = CreateThread(NULL, 0, WrongThreadGroup, &test, 0, NULL);
+	VerifyShell(worker && WAIT_OBJECT_0 == WaitForSingleObject(worker, INFINITE));
+	VerifyShell(GetExitCodeThread(worker, &exitCode) && 1 == exitCode);
+
+	Check(MakeOptionGroup(document, false, &branch));
+	Check(branch.QueryInterface(&child));
+	ref.pdispVal = group;
+	VerifyShell(E_INVALIDARG == target->add(branch, ref));
+	VerifyShell(E_INVALIDARG == parent->removeChild(node, &result) && !result);
+	VerifyShell(E_ACCESSDENIED == parent->appendChild(child, &result) && !result);
+	Check(MakeOptionGroup(document, false, &invalid));
+	Check(invalid.QueryInterface(&result));
+	{
+		TStackRef<IHTMLDOMNode> added;
+		Check(child->appendChild(result, &added));
+	}
+	result.Release();
+	VerifyShell(FAILED(target->add(branch, empty)));
+	Check(branch->put_innerText(CStackBSTR(L"not an option")));
+	VerifyShell(FAILED(target->add(branch, empty)));
+	Check(branch->put_innerText(NULL));
+	Check(document->createElement(CStackBSTR(L"option"), &option));
+	Check(option->put_innerHTML(CStackBSTR(L"<b>nested</b>")));
+	{
+		TStackRef<IHTMLDOMNode> nested;
+		Check(option.QueryInterface(&nested));
+		Check(child->appendChild(nested, &result));
+		result.Release();
+	}
+	VerifyShell(FAILED(target->add(branch, empty)));
+	Check(option->put_innerText(CStackBSTR(L"text")));
+	value.bstrVal = code;
+	Check(option->setAttribute(CStackBSTR(L"onclick"), value, 0));
+	VerifyShell(E_ACCESSDENIED == target->add(branch, empty));
+	Check(option->removeAttribute(CStackBSTR(L"onclick"), 0, &state));
+	Check(branch->setAttribute(CStackBSTR(L"src"), value, 0));
+	VerifyShell(E_ACCESSDENIED == target->add(branch, empty));
+	VerifyShell(S_OK == target->get_length(&count) && !count);
+	VerifyShell(S_OK == child->get_parentNode(&result) && !result);
+	wprintf(L"PASS option group anchors, direct removal, protected branches, wrong thread and generic insertion\n");
+
+	// Reject the whole transfer with only one slot free, then retry at 4096.
+	Check(target->put_length(4095));
+	Check(target->put_selectedIndex(13));
+	VerifyShell(HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE) == target->add(group, empty));
+	VerifyShell(S_OK == target->get_length(&count) && 4095 == count);
+	VerifyShell(S_OK == target->get_selectedIndex(&count) && 13 == count);
+	VerifyShell(S_OK == source->get_length(&count) && 2 == count);
+	VerifyShell(S_OK == source->get_selectedIndex(&count) && 1 == count);
+	VerifyShell(S_OK == node->get_parentNode(&result) && result == static_cast<IHTMLDOMNode*>(original));
+	result.Release();
+	VerifyShell(S_OK == selected->get_index(&count) && 1 == count);
+	Check(target->remove(4094));
+	Check(target->add(group, empty));
+	VerifyShell(S_OK == target->get_length(&count) && 4096 == count);
+	VerifyShell(S_OK == selected->get_index(&count) && 4095 == count);
+	VerifyShell(S_OK == target->get_selectedIndex(&count) && 4095 == count);
+	VerifyShell(S_OK == source->get_length(&count) && !count);
+	wprintf(L"PASS option group cross-select rollback, selection, retry and exact option limit\n");
+
+Cleanup:
+	if(worker)
+	{
+		CloseHandle(worker);
+	}
+	return hr;
+}
+
+static HRESULT TestOptionGroups (IOleObject* control, HWND window)
+{
+	static const WCHAR page[] = L"<!doctype html><form id='form'><select id='left' name='color' required>"
+		L"<optgroup id='alpha' label='Same heading'><option value='A' selected>A</option>"
+		L"<option id='second'>B</option></optgroup><option id='third' value='C'>C</option></select></form>"
+		L"<form id='other'><select id='right' multiple name='color'><option selected>R</option></select></form>"
+		L"<select id='full'></select><select id='source'><optgroup id='pair' label='Two'>"
+		L"<option>first</option><option id='kept' selected>last</option></optgroup></select>";
+	static const DWORD events[] = {TritonEventInput, TritonEventChange, TritonEventClick};
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> dispatch;
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<ITritonAuthoredMarkup> authored;
+	TStackRef<IPersistStreamInit> persist;
+	TStackRef<IHTMLFormElement> form;
+	TStackRef<IHTMLFormElement> other;
+	TStackRef<ITritonFormDataSource> entries;
+	TStackRef<ITritonFormDataSource> otherEntries;
+	TStackRef<IHTMLSelectElement> left;
+	TStackRef<IHTMLSelectElement> right;
+	TStackRef<IHTMLElement> alpha;
+	TStackRef<IHTMLElement> second;
+	TStackRef<IHTMLElement> third;
+	TStackRef<IHTMLElement> blank;
+	TStackRef<IHTMLElement> group;
+	TStackRef<IHTMLDOMNode> parent;
+	TStackRef<IHTMLDOMNode> node;
+	TStackRef<IHTMLDOMNode> anchor;
+	TStackRef<IHTMLDOMNode> result;
+	TStackRef<IHTMLOptionElement> first;
+	TStackRef<IHTMLOptionElement> retained;
+	TStackRef<IHTMLElement3> flags;
+	TStackRef<IHTMLElementCollection> options;
+	TStackRef<IHTMLElementCollection> others;
+	TStackRef<IHTMLElement2> focus;
+	TStackRef<IHTMLElement> element;
+	TStackRef<ITritonElementEvents> listener;
+	TStackRef<CCustomValiditySink> sink;
+	CStackBSTR before;
+	CStackBSTR original;
+	CStackBSTR after;
+	CStackBSTR markup;
+	VARIANT label = {0};
+	VARIANT index = {VT_I4};
+	VARIANT ref = {VT_DISPATCH};
+	VARIANT empty = {0};
+	VARIANT_BOOL state;
+	LONG n;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&document));
+	Check(dispatch.QueryInterface(&dom));
+	Check(dispatch.QueryInterface(&authored));
+	Check(dispatch.QueryInterface(&persist));
+	dispatch.Release();
+	Check(authored->CopyAuthoredMarkup(&before, &original));
+	Check(FindField(dom, L"form", &form));
+	Check(FindField(dom, L"other", &other));
+	Check(form.QueryInterface(&entries));
+	Check(other.QueryInterface(&otherEntries));
+	Check(FindField(dom, L"left", &left));
+	Check(FindField(dom, L"right", &right));
+	Check(FindField(dom, L"alpha", &alpha));
+	Check(FindField(dom, L"second", &second));
+	Check(FindField(dom, L"third", &third));
+	Check(alpha.QueryInterface(&anchor));
+	Check(left.QueryInterface(&parent));
+	Check(left.QueryInterface(&element));
+	Check(left.QueryInterface(&focus));
+	Check(left.QueryInterface(&listener));
+	Check(left->get_options(&dispatch));
+	Check(dispatch.QueryInterface(&options));
+	dispatch.Release();
+	Check(right->get_options(&dispatch));
+	Check(dispatch.QueryInterface(&others));
+	dispatch.Release();
+	sink.Attach(__new CCustomValiditySink);
+	CheckAlloc(sink);
+	for(UINT i = 0; i < ARRAYSIZE(events); ++i)
+	{
+		Check(listener->AddEventListener(events[i], sink, TritonIncludeSynthetic));
+	}
+	Check(focus->focus());
+	Check(MakeOptionGroup(document, false, &blank));
+	ref.pdispVal = alpha;
+	Check(DispatchGroup(left, blank, ref, false));
+	Check(blank.QueryInterface(&node));
+	VerifyShell(S_OK == node->get_nextSibling(&result) && result == static_cast<IHTMLDOMNode*>(anchor));
+	result.Release();
+	VerifyShell(S_OK == options->get_length(&n) && 3 == n);
+	Check(DispatchGroup(left, blank, empty, true));
+	VerifyShell(S_OK == node->get_parentNode(&result) && !result);
+	node.Release();
+
+	// Index one is inside alpha. A group goes before alpha, never inside it.
+	Check(MakeOptionGroup(document, true, &group));
+	Check(group->put_innerHTML(CStackBSTR(L" \n<option id='first'>X</option>\t<option>Y</option>")));
+	Check(group.QueryInterface(&node));
+	index.lVal = 1;
+	Check(left->add(group, index));
+	VerifyShell(S_OK == node->get_nextSibling(&result) && result == static_cast<IHTMLDOMNode*>(anchor));
+	result.Release();
+	Check(FindField(dom, L"first", &first));
+	Check(first.QueryInterface(&flags));
+	VerifyShell(S_OK == flags->get_disabled(&state) && !state);
+	VerifyShell(S_OK == flags->get_isDisabled(&state) && state);
+	VerifyShell(S_OK == first->get_index(&n) && !n);
+	VerifyShell(S_OK == left->get_selectedIndex(&n) && 2 == n);
+	VerifyShell(S_OK == options->get_length(&n) && 5 == n);
+	Check(CheckSelectEntry(entries, L"A"));
+	Check(left->add(group, empty));
+	VerifyShell(S_OK == first->get_index(&n) && 3 == n);
+	ref.pdispVal = third;
+	Check(left->add(group, ref));
+	VerifyShell(S_OK == first->get_index(&n) && 2 == n);
+	ref.pdispVal = second;
+	Check(DispatchGroup(left, group, ref, false));
+	VerifyShell(S_OK == first->get_index(&n) && !n);
+	index.lVal = 4;
+	Check(DispatchGroup(left, group, index, false));
+	VerifyShell(S_OK == first->get_index(&n) && 2 == n);
+	index.lVal = 1;
+	Check(left->add(group, index));
+	VerifyShell(S_OK == first->get_index(&n) && !n);
+	Check(left->add(group, index)); // Anchor inside the group itself.
+	VerifyShell(S_OK == first->get_index(&n) && !n);
+	VerifyShell(HostFocus(document, L"left"));
+	wprintf(L"PASS option group numeric and object anchors, duplicate headings, empty groups, focus and Automation\n");
+
+	// A disabled group can be selected programmatically, but contributes no entries.
+	Check(first->put_selected(VARIANT_TRUE));
+	Check(first->put_defaultSelected(VARIANT_TRUE));
+	Check(CheckSelectEntry(entries, NULL));
+	Check(CheckFieldValidity(dom, L"left", true, true, TritonValidityValueMissing));
+	Check(right->add(group, empty));
+	Check(group->getAttribute(CStackBSTR(L"label"), 0, &label));
+	VerifyShell(VT_BSTR == label.vt && !lstrcmpW(label.bstrVal, L"Same heading"));
+	VerifyShell(S_OK == options->get_length(&n) && 3 == n);
+	VerifyShell(S_OK == others->get_length(&n) && 3 == n);
+	VerifyShell(S_OK == first->get_selected(&state) && state);
+	VerifyShell(S_OK == first->get_index(&n) && n == 1);
+	VerifyShell(S_OK == left->get_selectedIndex(&n) && !n);
+	Check(CheckSelectEntry(entries, L"A"));
+	Check(CheckSelectEntry(otherEntries, L"R"));
+	Check(first->put_selected(VARIANT_FALSE));
+	Check(other->reset());
+	VerifyShell(S_OK == first->get_selected(&state) && state);
+	Check(DispatchGroup(right, group, empty, true));
+	VerifyShell(S_OK == node->get_parentNode(&result) && !result);
+	VerifyShell(S_OK == others->get_length(&n) && n == 1);
+	VerifyShell(S_OK == first->get_defaultSelected(&state) && state);
+	Check(first->put_selected(VARIANT_FALSE));
+	Check(left->put_selectedIndex(-1));
+	ref.pdispVal = alpha;
+	Check(left->add(group, ref));
+	VerifyShell(S_OK == left->get_selectedIndex(&n) && -1 == n);
+	Check(FindField(dom, L"first", &retained));
+	VerifyShell(retained == static_cast<IHTMLOptionElement*>(first));
+	Check(parent->removeChild(node, &result));
+	VerifyShell(result == static_cast<IHTMLDOMNode*>(node));
+	result.Release();
+	Check(form->reset());
+	Check(CheckSelectEntry(entries, L"A"));
+	VerifyShell(!sink->calls[TritonEventInput] && !sink->calls[TritonEventChange]);
+	Check(element->click());
+	VerifyShell(sink->calls[TritonEventClick] == 1);
+	for(UINT i = 0; i < ARRAYSIZE(events); ++i)
+	{
+		Check(listener->RemoveEventListener(events[i], sink, 0));
+	}
+	Check(left->add(group, ref));
+	Check(focus->focus());
+	SendMessageW(window, WM_PAINT, 0, 0);
+	NavigationKey(window, VK_HOME);
+	VerifyShell(S_OK == left->get_selectedIndex(&n) && 2 == n);
+	NavigationKey(window, VK_DOWN);
+	VerifyShell(S_OK == left->get_selectedIndex(&n) && 3 == n);
+	wprintf(L"PASS option group inherited disabling, keyboard, retained options, events, submission, selection and Reset\n");
+
+	Check(CheckGroupBoundaries(document, dom));
+	Check(authored->CopyAuthoredMarkup(&after, &markup));
+	VerifyShell(!lstrcmpW(before, after) && !lstrcmpW(original, markup));
+	VerifyShell(S_FALSE == persist->IsDirty() && !GetModuleHandleW(L"chakra.dll"));
+	VerifyShell(S_OK == document->queryCommandEnabled(CStackBSTR(L"Undo"), &state) && !state);
+	VerifyShell(S_OK == document->queryCommandEnabled(CStackBSTR(L"Redo"), &state) && !state);
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	VerifyShell(FAILED(left->add(blank, empty)));
+	VerifyShell(FAILED(parent->removeChild(node, &result)) && !result);
+	wprintf(L"PASS option group source, clean state, history, script denial and retired load\n");
+
+Cleanup:
+	VariantClear(&label);
+	return hr;
+}
+
 static HRESULT TestSelectSize (IOleObject* control, HWND window)
 {
 	static const WCHAR html[] = L"<!doctype html><style>body{margin:0}#mark{width:20px;height:8px}"
@@ -7607,6 +7979,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	Check(TestFragmentEdits(srObject));
 	Check(TestCustomValidity(srObject, hwndChild));
 	Check(TestSelectSize(srObject, hwndChild));
+	Check(TestOptionGroups(srObject, hwndChild));
 	Check(TestNativeSnapshots(srObject));
 	Check(TestNativeConstraints(srObject, hwndChild));
 	Check(TestNativeValidity(srObject, hwndChild));
