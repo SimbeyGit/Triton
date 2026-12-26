@@ -3048,6 +3048,408 @@ Cleanup:
 	return hr;
 }
 
+static HRESULT TestLimitDispatch (IHTMLElement* element)
+{
+	HRESULT hr;
+	OLECHAR name[] = L"maxLength";
+	LPOLESTR property = name;
+	DISPID member;
+	DISPID put = DISPID_PROPERTYPUT;
+	VARIANT limit = {VT_I4};
+	VARIANT result = {0};
+	DISPPARAMS args = {&limit, &put, 1, 1};
+	DISPPARAMS empty = {0};
+	limit.lVal = 5;
+	Check(element->GetIDsOfNames(IID_NULL, &property, 1, LOCALE_USER_DEFAULT, &member));
+	Check(element->Invoke(member, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYPUT, &args, NULL, NULL, NULL));
+	Check(element->Invoke(member, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYGET, &empty, &result, NULL, NULL));
+	VerifyShell(VT_I4 == result.vt && 5 == result.lVal);
+	limit.lVal = -1;
+	Check(element->Invoke(member, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYPUT, &args, NULL, NULL, NULL));
+
+Cleanup:
+	VariantClear(&result);
+	return hr;
+}
+
+static HRESULT TestLengthRules (IHTMLDocument2* document, IHTMLDocument3* dom, HWND child)
+{
+	HRESULT hr;
+	TStackRef<IHTMLElement> element;
+	TStackRef<IHTMLElement2> focus;
+	TStackRef<IHTMLInputElement> input;
+	TStackRef<ITritonTextControl> selection;
+	TStackRef<ITritonControlConstraints> rules;
+	TStackRef<ITritonControlConstraints> notes;
+	TStackRef<IHTMLTextAreaElement> area;
+	TStackRef<IHTMLFormElement> reset;
+	TStackRef<ITritonHtmlFormElement> form;
+	TStackRef<ITritonElementEvents> events;
+	TStackRef<CValiditySink> sink;
+	TStackRef<IHTMLElement> message;
+	CStackBSTR value;
+	CStackBSTR backward(L"backward");
+	CStackBSTR maximum(L"maxlength");
+	CStackBSTR other(L"12");
+	VARIANT attribute = {0};
+	VARIANT write = {VT_BSTR};
+	VARIANT_BOOL removed = VARIANT_TRUE;
+	VARIANT_BOOL valid;
+	LONG length;
+	const DWORD options = TritonIncludeSynthetic | TritonCapture;
+	Check(FindField(dom, L"entry", &element));
+	Check(element.QueryInterface(&input));
+	Check(element.QueryInterface(&focus));
+	Check(element.QueryInterface(&selection));
+	Check(element.QueryInterface(&rules));
+	Check(FindField(dom, L"save", &form));
+	Check(form.QueryInterface(&reset));
+	Check(form.QueryInterface(&events));
+	Check(FindField(dom, L"message", &message));
+	sink.Attach(__new CValiditySink);
+	CheckAlloc(sink);
+	Check(events->AddEventListener(TritonEventInvalid, sink, options));
+	Check(events->AddEventListener(TritonEventSubmit, sink, options));
+	Check(events->AddEventListener(TritonEventFocus, sink, options));
+	Check(TestLimitDispatch(element));
+	VerifyShell(E_POINTER == input->get_maxLength(NULL) && E_POINTER == rules->get_required(NULL));
+	VerifyShell(S_OK == input->get_maxLength(&length) && -1 == length);
+	VerifyShell(S_OK == rules->get_minLength(&length) && -1 == length);
+	VerifyShell(E_INVALIDARG == input->put_maxLength(-2) && E_INVALIDARG == rules->put_minLength(32768));
+	VerifyShell(E_INVALIDARG == rules->put_step(CStackBSTR(L"2")));
+	Check(input->put_defaultValue(CStackBSTR(L"xy")));
+	Check(input->put_value(CStackBSTR(L"abcd")));
+	Check(focus->focus());
+	Check(selection->setSelectionRange(1, 3, backward));
+	sink->focus = 0;
+	Check(input->put_maxLength(3));
+	Check(rules->put_minLength(2));
+	Check(rules->put_required(VARIANT_TRUE));
+	Check(message->put_innerText(CStackBSTR(L"Updated")));
+	VerifyShell(HostFocus(document, L"entry") && !sink->focus && !sink->invalid && !sink->submit);
+	VerifyShell(S_OK == rules->get_maxLength(&length) && 3 == length);
+	VerifyShell(S_OK == input->get_value(&value) && !lstrcmpW(value, L"abcd"));
+	value.Clear();
+	VerifyShell(S_OK == selection->get_selectionStart(&length) && 1 == length);
+	VerifyShell(S_OK == selection->get_selectionEnd(&length) && 3 == length);
+	VerifyShell(S_OK == selection->get_selectionDirection(&value) && !lstrcmpW(value, backward));
+	value.Clear();
+	Check(element->getAttribute(maximum, 0, &attribute));
+	VerifyShell(VT_BSTR == attribute.vt && !lstrcmpW(attribute.bstrVal, L"3"));
+	VariantClear(&attribute);
+	write.bstrVal = other;
+	VerifyShell(E_ACCESSDENIED == element->setAttribute(maximum, write, 0));
+	VerifyShell(E_ACCESSDENIED == element->removeAttribute(CStackBSTR(L"required"), 0, &removed) && !removed);
+	Check(CheckFieldValidity(dom, L"entry", true, true, TritonValidityTooLong));
+	Check(CheckBoxBounds(dom, L"mark", 0, 70));
+	VerifyShell(S_OK == form->CheckValidity(&valid) && !valid && 1 == sink->invalid);
+	VerifyShell(S_FALSE == form->RequestSubmit(NULL) && 2 == sink->invalid && !sink->submit);
+	SendMessageW(child, WM_CHAR, L'X', 1);
+	SendMessageW(child, WM_CHAR, L'Y', 1);
+	VerifyShell(S_OK == input->get_value(&value) && !lstrcmpW(value, L"aXd"));
+	value.Clear();
+	Check(CheckFieldValidity(dom, L"entry", true, true, 0));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	Check(CheckBoxBounds(dom, L"mark", 0, 20));
+	Check(input->put_value(CStackBSTR(L"abcd")));
+	Check(CheckFieldValidity(dom, L"entry", true, true, TritonValidityTooLong));
+	Check(rules->put_maxLength(-1));
+	VerifyShell(S_OK == input->get_maxLength(&length) && -1 == length);
+	VerifyShell(S_OK == element->getAttribute(maximum, 0, &attribute) && VT_NULL == attribute.vt);
+	VerifyShell(S_OK == form->CheckValidity(&valid) && valid);
+	VerifyShell(S_FALSE == form->RequestSubmit(NULL) && 1 == sink->submit);
+	Check(input->put_value(CStackBSTR(L"z")));
+	Check(CheckFieldValidity(dom, L"entry", true, true, TritonValidityTooShort));
+	Check(rules->put_minLength(-1));
+	Check(input->put_maxLength(0));
+	VerifyShell(S_OK == rules->get_maxLength(&length) && !length);
+	Check(CheckFieldValidity(dom, L"entry", true, true, TritonValidityTooLong));
+	Check(input->put_value(NULL));
+	SendMessageW(child, WM_CHAR, L'Z', 1);
+	VerifyShell(S_OK == input->get_value(&value) && !value.Length());
+	value.Clear();
+	Check(CheckFieldValidity(dom, L"entry", true, true, TritonValidityValueMissing));
+	Check(input->put_maxLength(32767));
+	Check(input->put_maxLength(1));
+	Check(reset->reset());
+	VerifyShell(S_OK == input->get_value(&value) && !lstrcmpW(value, L"xy"));
+	VerifyShell(S_OK == rules->get_maxLength(&length) && 1 == length);
+	Check(CheckFieldValidity(dom, L"entry", true, true, TritonValidityTooLong));
+	Check(FindField(dom, L"notes", &notes));
+	Check(notes.QueryInterface(&area));
+	Check(notes->put_maxLength(1));
+	Check(notes->put_minLength(0));
+	VerifyShell(S_OK == notes->get_minLength(&length) && !length);
+	Check(area->put_value(CStackBSTR(SLP(L"\xd83d\xde03"))));
+	Check(CheckFieldValidity(dom, L"notes", false, true, TritonValidityTooLong));
+	Check(notes->put_maxLength(2));
+	Check(CheckFieldValidity(dom, L"notes", false, true, 0));
+	wprintf(L"PASS live length rules, UTF-16, selection, input, defaults, Reset, CSS, validation and submission\n");
+
+Cleanup:
+	VariantClear(&attribute);
+	return hr;
+}
+
+static HRESULT TestRequiredRules (IHTMLDocument3* dom)
+{
+	static const PCWSTR required[] = {L"box", L"radio", L"choice", L"file"};
+	static const PCWSTR excluded[] = {L"hidden", L"button", L"option", L"save", L"mark"};
+	HRESULT hr;
+	TStackRef<ITritonControlConstraints> rules;
+	TStackRef<IHTMLInputElement> box;
+	TStackRef<IHTMLInputElement> peer;
+	TStackRef<IHTMLSelectElement> choice;
+	TStackRef<IHTMLInputElement> file;
+	TStackRef<IHTMLInputElement> locked;
+	VARIANT_BOOL state;
+	LONG length;
+	for(UINT i = 0; i < ARRAYSIZE(excluded); ++i)
+	{
+		VerifyShell(E_NOINTERFACE == FindField(dom, excluded[i], &rules) && !rules);
+	}
+	for(UINT i = 0; i < ARRAYSIZE(required); ++i)
+	{
+		Check(FindField(dom, required[i], &rules));
+		VerifyShell(S_OK == rules->get_required(&state) && !state);
+		Check(rules->put_required(VARIANT_TRUE));
+		VerifyShell(S_OK == rules->get_required(&state) && state);
+		Check(CheckFieldValidity(dom, required[i], true, true, TritonValidityValueMissing));
+		VerifyShell(E_INVALIDARG == rules->get_maxLength(&length) && -1 == length);
+		VerifyShell(E_INVALIDARG == rules->put_minLength(3));
+		Check(rules->put_required(VARIANT_FALSE));
+		Check(CheckFieldValidity(dom, required[i], false, true, 0));
+		Check(rules->put_required(VARIANT_TRUE));
+		rules.Release();
+	}
+	Check(FindField(dom, L"box", &box));
+	Check(FindField(dom, L"peer", &peer));
+	Check(FindField(dom, L"choice", &choice));
+	Check(FindField(dom, L"file", &file));
+	Check(box->put_checked(VARIANT_TRUE));
+	Check(peer->put_checked(VARIANT_TRUE));
+	Check(choice->put_selectedIndex(1));
+	VerifyShell(E_ACCESSDENIED == file->put_value(CStackBSTR(L"blocked.txt")));
+	Check(file->put_disabled(VARIANT_TRUE));
+	Check(FindField(dom, L"locked", &locked));
+	Check(locked.QueryInterface(&rules));
+	Check(rules->put_required(VARIANT_TRUE));
+	Check(CheckFieldValidity(dom, L"locked", true, false, 0));
+	Check(locked->put_readOnly(VARIANT_FALSE));
+	Check(CheckFieldValidity(dom, L"locked", true, true, TritonValidityValueMissing));
+	rules.Release();
+	Check(FindField(dom, L"grouped", &rules));
+	Check(rules->put_required(VARIANT_TRUE));
+	Check(CheckFieldValidity(dom, L"grouped", true, false, 0));
+	Check(CheckFieldValidity(dom, L"file", true, false, 0));
+	Check(CheckFieldValidity(dom, L"box", true, true, 0));
+	Check(CheckFieldValidity(dom, L"radio", true, true, 0));
+	Check(CheckFieldValidity(dom, L"peer", false, true, 0));
+	Check(CheckFieldValidity(dom, L"choice", true, true, 0));
+	wprintf(L"PASS live required state, radio peers, dropdown, disabled fieldset, read-only and protected file input\n");
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT TestRangeRules (IHTMLDocument3* dom, HWND child)
+{
+	HRESULT hr;
+	TStackRef<ITritonControlConstraints> number;
+	TStackRef<ITritonControlConstraints> date;
+	TStackRef<IHTMLInputElement> count;
+	TStackRef<IHTMLInputElement> day;
+	TStackRef<IHTMLElement2> focus;
+	CStackBSTR value;
+	CStackBSTR embedded(SLP(L"any\0step"));
+	Check(FindField(dom, L"number", &number));
+	Check(number.QueryInterface(&count));
+	Check(number.QueryInterface(&focus));
+	VerifyShell(E_POINTER == number->get_min(NULL));
+	VerifyShell(S_OK == number->get_min(&value) && value && !value.Length());
+	value.Clear();
+	Check(number->put_min(CStackBSTR(L"1")));
+	Check(number->put_max(CStackBSTR(L"7")));
+	Check(number->put_step(CStackBSTR(L"2")));
+	VerifyShell(E_INVALIDARG == number->put_min(CStackBSTR(L"NaN")));
+	VerifyShell(E_INVALIDARG == number->put_max(CStackBSTR(L"1;2")));
+	VerifyShell(E_INVALIDARG == number->put_step(embedded));
+	VerifyShell(E_INVALIDARG == number->put_step(CStackBSTR(L"0")));
+	VerifyShell(E_INVALIDARG == number->put_step(CStackBSTR(L"-1")));
+	VerifyShell(S_OK == number->get_min(&value) && !lstrcmpW(value, L"1"));
+	value.Clear();
+	VerifyShell(S_OK == number->get_max(&value) && !lstrcmpW(value, L"7"));
+	value.Clear();
+	VerifyShell(S_OK == number->get_step(&value) && !lstrcmpW(value, L"2"));
+	value.Clear();
+	Check(CheckFieldValidity(dom, L"number", false, true, TritonValidityStepMismatch));
+	Check(focus->focus());
+	NavigationKey(child, VK_UP);
+	VerifyShell(S_OK == count->get_value(&value) && !lstrcmpW(value, L"3"));
+	value.Clear();
+	Check(CheckFieldValidity(dom, L"number", false, true, 0));
+	Check(number->put_min(CStackBSTR(L"4")));
+	Check(CheckFieldValidity(dom, L"number", false, true, TritonValidityRangeUnderflow | TritonValidityStepMismatch));
+	Check(number->put_min(NULL));
+	Check(CheckFieldValidity(dom, L"number", false, true, TritonValidityStepMismatch));
+	Check(number->put_step(CStackBSTR(L"any")));
+	NavigationKey(child, VK_UP);
+	VerifyShell(S_OK == count->get_value(&value) && !lstrcmpW(value, L"3"));
+	value.Clear();
+	Check(number->put_max(CStackBSTR(L"2.5")));
+	Check(CheckFieldValidity(dom, L"number", false, true, TritonValidityRangeOverflow));
+	Check(number->put_max(CStackBSTR(L"")));
+	Check(number->put_step(NULL));
+	Check(CheckFieldValidity(dom, L"number", false, true, 0));
+	wprintf(L"PASS live numeric min, max, step base, arrow stepping, any, clearing and atomic rejection\n");
+
+	focus.Release();
+	Check(FindField(dom, L"day", &date));
+	Check(date.QueryInterface(&day));
+	Check(date.QueryInterface(&focus));
+	Check(date->put_min(CStackBSTR(L"2024-02-28")));
+	Check(date->put_max(CStackBSTR(L"2024-03-01")));
+	Check(date->put_step(CStackBSTR(L"2")));
+	VerifyShell(E_INVALIDARG == date->put_min(CStackBSTR(L"2025-02-29")));
+	VerifyShell(E_INVALIDARG == date->put_step(CStackBSTR(L"bad")));
+	VerifyShell(E_INVALIDARG == date->put_maxLength(5));
+	VerifyShell(S_OK == date->get_min(&value) && !lstrcmpW(value, L"2024-02-28"));
+	value.Clear();
+	Check(day->put_value(CStackBSTR(L"2024-03-02")));
+	Check(CheckFieldValidity(dom, L"day", false, true, TritonValidityRangeOverflow | TritonValidityStepMismatch));
+	Check(day->put_value(NULL));
+	Check(focus->focus());
+	SendMessageW(child, WM_PAINT, 0, 0);
+	NavigationKey(child, VK_F4);
+	NavigationKey(child, VK_RIGHT);
+	NavigationKey(child, VK_RETURN);
+	VerifyShell(S_OK == day->get_value(&value) && !value.Length());
+	value.Clear();
+	NavigationKey(child, VK_RIGHT);
+	NavigationKey(child, VK_RETURN);
+	VerifyShell(S_OK == day->get_value(&value) && !lstrcmpW(value, L"2024-03-01"));
+	value.Clear();
+	Check(CheckFieldValidity(dom, L"day", false, true, 0));
+	Check(date->put_step(CStackBSTR(L"ANY")));
+	Check(day->put_value(CStackBSTR(L"2024-02-29")));
+	Check(CheckFieldValidity(dom, L"day", false, true, 0));
+	Check(date->put_min(NULL));
+	Check(date->put_max(NULL));
+	Check(date->put_step(CStackBSTR(L"")));
+	VerifyShell(S_OK == date->get_step(&value) && value && !value.Length());
+	wprintf(L"PASS live calendar limits, leap day, invalid picker choice, valid commit and step any\n");
+
+Cleanup:
+	return hr;
+}
+
+static DWORD WINAPI WrongThreadConstraint (void* data)
+{
+	ITritonControlConstraints* rules = static_cast<ITritonControlConstraints*>(data);
+	VARIANT_BOOL state = VARIANT_TRUE;
+	LONG length = 4;
+	CStackBSTR result;
+	return RPC_E_WRONG_THREAD == rules->get_required(&state) && !state &&
+		RPC_E_WRONG_THREAD == rules->put_required(VARIANT_TRUE) &&
+		RPC_E_WRONG_THREAD == rules->get_maxLength(&length) && -1 == length &&
+		RPC_E_WRONG_THREAD == rules->put_minLength(1) &&
+		RPC_E_WRONG_THREAD == rules->get_step(&result) && !result &&
+		RPC_E_WRONG_THREAD == rules->put_min(NULL);
+}
+
+static HRESULT TestNativeConstraints (IOleObject* control, HWND child)
+{
+	static const WCHAR html[] = L"<!doctype html><style>body{margin:0}#mark{height:6px;width:20px}"
+		L"#entry:required:invalid + #mark{width:70px}</style>"
+		L"<input id='day' type='date'><input id='number' type='number' value='2'>"
+		L"<form id='save'><input id='entry' value='original'><div id='mark'></div></form>"
+		L"<textarea id='notes'></textarea><input type='checkbox' id='box'>"
+		L"<input type='radio' id='radio' name='g'><input type='radio' id='peer' name='g'>"
+		L"<select id='choice'><option value='' id='option'>Select</option><option>Other</option></select>"
+		L"<input id='file' type='file'><input id='locked' readonly><fieldset disabled><input id='grouped'></fieldset>"
+		L"<button id='button'>Button</button><input id='hidden' type='hidden'>"
+		L"<p id='message'>Before</p><div id='container'><input id='swap'></div>";
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> dispatch;
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<ITritonAuthoredMarkup> authored;
+	TStackRef<IPersistStreamInit> persist;
+	TStackRef<ITritonControlConstraints> rules;
+	TStackRef<ITritonControlConstraints> fresh;
+	TStackRef<IHTMLElement> parent;
+	TStackRef<IHTMLDOMNode> childNode;
+	TStackRef<IHTMLDOMNode> removed;
+	CStackBSTR before;
+	CStackBSTR source;
+	CStackBSTR after;
+	CStackBSTR saved;
+	VARIANT_BOOL state;
+	LONG length;
+	HANDLE thread = NULL;
+	DWORD code;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(html), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&document));
+	Check(dispatch.QueryInterface(&dom));
+	Check(dispatch.QueryInterface(&authored));
+	Check(dispatch.QueryInterface(&persist));
+	Check(authored->CopyAuthoredMarkup(&before, &source));
+	Check(FindField(dom, L"swap", &rules));
+	thread = CreateThread(NULL, 0, WrongThreadConstraint, static_cast<ITritonControlConstraints*>(rules), 0, NULL);
+	VerifyShell(thread && WAIT_OBJECT_0 == WaitForSingleObject(thread, INFINITE));
+	VerifyShell(GetExitCodeThread(thread, &code) && 1 == code);
+	Check(TestLengthRules(document, dom, child));
+	Check(TestRequiredRules(dom));
+	Check(TestRangeRules(dom, child));
+	Check(rules->put_required(VARIANT_TRUE));
+	Check(rules.QueryInterface(&childNode));
+	Check(childNode->removeNode(VARIANT_TRUE, &removed));
+	VerifyShell(FAILED(rules->put_required(VARIANT_FALSE)));
+	Check(FindField(dom, L"container", &parent));
+	Check(parent->put_innerHTML(CStackBSTR(L"<input id='swap'>")));
+	Check(FindField(dom, L"swap", &fresh));
+	VerifyShell(S_OK == fresh->get_required(&state) && !state);
+	VerifyShell(FAILED(rules->get_required(&state)) && !state);
+	Check(fresh->put_maxLength(5));
+	Check(parent->put_innerHTML(CStackBSTR(L"<input id='swap'>")));
+	VerifyShell(FAILED(fresh->put_maxLength(2)));
+	fresh.Release();
+	Check(FindField(dom, L"swap", &fresh));
+	VerifyShell(S_OK == fresh->get_maxLength(&length) && -1 == length);
+	Check(CheckFieldValidity(dom, L"entry", true, true, TritonValidityTooLong));
+	Check(authored->CopyAuthoredMarkup(&after, &saved));
+	VerifyShell(!lstrcmpW(before, after) && !lstrcmpW(source, saved));
+	VerifyShell(S_FALSE == persist->IsDirty() && !GetModuleHandleW(L"chakra.dll"));
+	VerifyShell(S_OK == document->queryCommandEnabled(CStackBSTR(L"Undo"), &state) && !state);
+	VerifyShell(S_OK == document->queryCommandEnabled(CStackBSTR(L"Redo"), &state) && !state);
+	Check(loader->LoadHtml(SLP(html), L"about:blank"));
+	PumpHostEvents();
+	VerifyShell(FAILED(fresh->get_maxLength(&length)) && -1 == length);
+	VerifyShell(FAILED(fresh->put_required(VARIANT_TRUE)));
+	fresh.Release();
+	dom.Release();
+	dispatch.Release();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&dom));
+	Check(FindField(dom, L"entry", &fresh));
+	VerifyShell(S_OK == fresh->get_maxLength(&length) && -1 == length);
+	Check(CheckFieldValidity(dom, L"entry", false, true, 0));
+	wprintf(L"PASS constraint ownership, removal, same-ID replacement, reload, source and editor history\n");
+
+Cleanup:
+	if(thread)
+	{
+		CloseHandle(thread);
+	}
+	return hr;
+}
+
 static HRESULT CheckValiditySnapshot (IHTMLDocument2* document, IHTMLDocument3* dom, CValiditySink* sink, bool filled)
 {
 	static const struct
@@ -4094,6 +4496,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	Check(srWindow->GetWindow(&hwndChild));
 	Check(TestElementPress(srObject, hwndChild));
 	Check(TestNativeStyle(srObject));
+	Check(TestNativeConstraints(srObject, hwndChild));
 	Check(TestNativeValidity(srObject, hwndChild));
 	Check(TestNativeDiscovery(srObject, hwndChild));
 	Check(TestNativeUI(srObject, hwndChild));

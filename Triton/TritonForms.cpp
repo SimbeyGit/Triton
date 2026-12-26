@@ -14,7 +14,6 @@
 #include "Gumbo/gumbo.h"
 
 static const ULONG c_maxFormBytes = 8 * 1024 * 1024;
-static const UINT c_maxFieldLength = 32767;
 
 static HRESULT ReadUtf8 (PCSTR value, CStackBSTR& text)
 {
@@ -166,6 +165,11 @@ static INT IntegerAttribute (const GumboNode* pNode, PCSTR name, INT fallback, I
 	return number < minimum ? fallback : min(number, maximum);
 }
 
+LONG TritonTextLimit (const GumboNode* node, bool maximum)
+{
+	return IntegerAttribute(node, maximum ? "maxlength" : "minlength", -1, 0, TritonMaxFieldLength);
+}
+
 SHORT TritonTabIndex (const GumboNode* node, SHORT fallback)
 {
 	return static_cast<SHORT>(IntegerAttribute(node, "tabindex", fallback, SHRT_MIN, SHRT_MAX));
@@ -215,7 +219,7 @@ TritonFormOptions::TritonFormOptions () : fNoValidate(false)
 }
 
 TritonFormControl::TritonFormControl (sysint iElement, sysint iForm) : kind(Text), element(iElement), form(iForm), tabIndex(0),
-	columns(20), rows(1), maxLength(c_maxFieldLength), minLength(0), fDisabled(false), fReadOnly(false),
+	columns(20), rows(1), maxLength(TritonMaxFieldLength), minLength(0), fDisabled(false), fReadOnly(false),
 	fFieldsetDisabled(false), fDisabledOverride(false), fOwnDisabled(false), fReadOnlyOverride(false), fRequired(false), fMultiple(false),
 	fDefaultCheckedOverride(false), fDefaultChecked(false), fChecked(false), fIndeterminate(false), fCaptionFromMarkup(false),
 	fHasValue(false), choiceFirstRow(0), choiceCursor(-1), choiceAnchor(-1),
@@ -543,8 +547,10 @@ HRESULT CTritonForms::AddControl (const GumboNode* pNode, sysint element, sysint
 	Check(ReadAttribute(pNode, "form", pNew->formId));
 	Check(ReadAttribute(pNode, "placeholder", pNew->placeholder));
 	pNew->tabIndex = TritonTabIndex(pNode, 0);
-	pNew->maxLength = IntegerAttribute(pNode, "maxlength", c_maxFieldLength, 0, c_maxFieldLength);
-	pNew->minLength = IntegerAttribute(pNode, "minlength", 0, 0, c_maxFieldLength);
+	const LONG maximum = TritonTextLimit(pNode, true);
+	const LONG minimum = TritonTextLimit(pNode, false);
+	pNew->maxLength = maximum < 0 ? TritonMaxFieldLength : maximum;
+	pNew->minLength = minimum < 0 ? 0 : minimum;
 	pNew->fFieldsetDisabled = DisabledByFieldset(pNode);
 	pNew->fOwnDisabled = NULL != AttributeText(pNode, "disabled");
 	pNew->fDisabled = pNew->fFieldsetDisabled || pNew->fOwnDisabled;
@@ -760,7 +766,7 @@ HRESULT CTritonForms::SetValue (sysint field, BSTR value)
 			}
 		}
 		UINT length = SysStringLen(value);
-		CheckIf(length > c_maxFieldLength, HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
+		CheckIf(length > TritonMaxFieldLength, HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
 		CheckIf(TritonFormControl::File == control.kind && length, E_ACCESSDENIED);
 		BSTR copy = SysAllocStringLen(value, length);
 		CheckAlloc(copy);
@@ -1648,6 +1654,21 @@ static bool ReadFormNumber (BSTR value, DOUBLE& number)
 	}
 	return valid && end == value + SysStringLen(value) &&
 		SUCCEEDED(VarR8FromStr(value, LOCALE_INVARIANT, LOCALE_NOUSEROVERRIDE, &number));
+}
+
+bool TritonFormControl::ValidRangeConstraint (BSTR candidate, bool isStep) const
+{
+	if(isStep && SysStringLen(candidate) == StaticLength(L"any") && !TStrCmpIAssert(candidate, L"any"))
+	{
+		return true;
+	}
+	if(!isStep && Date == kind)
+	{
+		SYSTEMTIME date;
+		return ReadTritonFormDate(candidate, date);
+	}
+	DOUBLE number;
+	return ReadFormNumber(candidate, number) && _finite(number) && (!isStep || number > 0.0);
 }
 
 struct FormNumberLimits

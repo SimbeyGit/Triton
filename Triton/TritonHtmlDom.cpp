@@ -651,6 +651,7 @@ static HRESULT ReplaceDomMarkup (CTritonDomArena* arena, GumboNode* node, PCWSTR
 class CTritonHtmlElement : public CBaseUnknown, public CTritonHtmlElementBase, public CTritonHtmlElement2Base, public CTritonDomBinding,
 	public CTritonHtmlControlElementBase, public CTritonHtmlElement3Base, public IElementSelector,
 	public ITritonElementMatcher, public ITritonClassList, public ITritonTextControl, public ITritonControlValidity,
+	public ITritonControlConstraints,
 	public CTritonFrameBase, public CTritonFrameBase2, public CTritonIFrameElementBase, public CTritonIFrameElement2Base,
 	public CTritonIFrameElement3Base,
 	public CTritonHTMLFormElementBase, public CTritonHTMLInputElementBase, public CTritonHTMLTextAreaElementBase,
@@ -688,6 +689,12 @@ private:
 		CTritonDocument* document = m_arena->owner->document;
 		return document ? document->CheckSelectorAccess(m_srContent) : OLE_E_NOCONNECTION;
 	}
+
+	enum Constraint { RequiredRule, MinLengthRule, MaxLengthRule, MinRule, MaxRule, StepRule };
+	HRESULT CheckConstraint (Constraint rule, bool write);
+	HRESULT ReadLengthLimit (Constraint rule, LONG* value);
+	HRESULT ReadRangeRule (Constraint rule, BSTR* value);
+	HRESULT WriteConstraint (Constraint rule, LONG number, BSTR range);
 
 	HRESULT ReadClassToken (BSTR token, CStackBSTR& classes, bool& found);
 	HRESULT FindBySelector (BSTR selector, IHTMLElement** result, CTritonDocument::ElementQuery mode);
@@ -863,6 +870,10 @@ public:
 		if(Entry().iField >= 0 && Entry().iOption < 0)
 		{
 			UNK_INTERFACE(ITritonControlValidity)
+			if(Field().SupportsValidation())
+			{
+				UNK_INTERFACE(ITritonControlConstraints)
+			}
 			if(Field().IsText())
 			{
 				UNK_INTERFACE(ITritonTextControl)
@@ -1827,6 +1838,73 @@ public:
 	IFACEMETHODIMP put_target (BSTR value)
 	{
 		return Form().options.target.SetOverride(value);
+	}
+
+	IFACEMETHODIMP get_required (VARIANT_BOOL* value)
+	{
+		HRESULT hr;
+		CheckIf(!value, E_POINTER);
+		*value = VARIANT_FALSE;
+		Check(CheckConstraint(RequiredRule, false));
+		*value = Field().fRequired ? VARIANT_TRUE : VARIANT_FALSE;
+
+	Cleanup:
+		return hr;
+	}
+
+	IFACEMETHODIMP put_required (VARIANT_BOOL value)
+	{
+		return WriteConstraint(RequiredRule, value, NULL);
+	}
+
+	IFACEMETHODIMP get_minLength (LONG* value)
+	{
+		return ReadLengthLimit(MinLengthRule, value);
+	}
+
+	IFACEMETHODIMP put_minLength (LONG value)
+	{
+		return WriteConstraint(MinLengthRule, value, NULL);
+	}
+
+	IFACEMETHODIMP get_maxLength (LONG* value)
+	{
+		return ReadLengthLimit(MaxLengthRule, value);
+	}
+
+	IFACEMETHODIMP put_maxLength (LONG value)
+	{
+		return WriteConstraint(MaxLengthRule, value, NULL);
+	}
+
+	IFACEMETHODIMP get_min (BSTR* value)
+	{
+		return ReadRangeRule(MinRule, value);
+	}
+
+	IFACEMETHODIMP put_min (BSTR value)
+	{
+		return WriteConstraint(MinRule, 0, value);
+	}
+
+	IFACEMETHODIMP get_max (BSTR* value)
+	{
+		return ReadRangeRule(MaxRule, value);
+	}
+
+	IFACEMETHODIMP put_max (BSTR value)
+	{
+		return WriteConstraint(MaxRule, 0, value);
+	}
+
+	IFACEMETHODIMP get_step (BSTR* value)
+	{
+		return ReadRangeRule(StepRule, value);
+	}
+
+	IFACEMETHODIMP put_step (BSTR value)
+	{
+		return WriteConstraint(StepRule, 0, value);
 	}
 
 	IFACEMETHODIMP GetValidity (VARIANT_BOOL* willValidate, DWORD* reasons)
@@ -3981,6 +4059,103 @@ static HRESULT CheckInertBranch (CTritonDomArena* arena, const GumboNode* node, 
 #include "TritonDetached.inl"
 #include "TritonInertMarkup.inl"
 
+HRESULT CTritonHtmlElement::CheckConstraint (Constraint rule, bool write)
+{
+	HRESULT hr;
+	CTritonDocument* document;
+	Check(LiveTarget(&document, write));
+	CheckIf(Entry().iField < 0 || Entry().iOption >= 0 || !Field().SupportsValidation(), E_INVALIDARG);
+	if(MinLengthRule == rule || MaxLengthRule == rule)
+	{
+		CheckIf(!Field().IsText(), E_INVALIDARG);
+	}
+	else if(RequiredRule != rule)
+	{
+		CheckIf(!Field().IsNumber() && TritonFormControl::Date != Field().kind, E_INVALIDARG);
+	}
+
+Cleanup:
+	return hr;
+}
+
+HRESULT CTritonHtmlElement::ReadLengthLimit (Constraint rule, LONG* value)
+{
+	HRESULT hr;
+	CheckIf(!value, E_POINTER);
+	*value = -1;
+	Check(CheckConstraint(rule, false));
+	*value = TritonTextLimit(m_node, MaxLengthRule == rule);
+
+Cleanup:
+	return hr;
+}
+
+HRESULT CTritonHtmlElement::ReadRangeRule (Constraint rule, BSTR* value)
+{
+	HRESULT hr;
+	CheckIf(!value, E_POINTER);
+	*value = NULL;
+	Check(CheckConstraint(rule, false));
+	const TritonFormControl& field = Field();
+	hr = CopyElementString(MinRule == rule ? field.minimum : MaxRule == rule ? field.maximum : field.step, value);
+
+Cleanup:
+	return hr;
+}
+
+HRESULT CTritonHtmlElement::WriteConstraint (Constraint rule, LONG number, BSTR range)
+{
+	HRESULT hr;
+	static const struct
+	{
+		PCWSTR name;
+		INT length;
+	} names[] =
+	{
+		{SLP(L"required")}, {SLP(L"minlength")}, {SLP(L"maxlength")},
+		{SLP(L"min")}, {SLP(L"max")}, {SLP(L"step")}
+	};
+	TStackRef<CTritonHtmlElement> self(this);
+	CStackBSTR key(names[rule].name, names[rule].length);
+	CStackBSTR text;
+	VARIANT_BOOL removed;
+	bool clear;
+	Check(CheckConstraint(rule, true));
+	CheckAlloc(key);
+	if(RequiredRule == rule)
+	{
+		clear = VARIANT_FALSE == number;
+		// Presence alone sets this Boolean attribute.
+		CheckIfIgnore(Field().fRequired == !clear, S_OK);
+	}
+	else if(MinLengthRule == rule || MaxLengthRule == rule)
+	{
+		CheckIf(number < -1 || number > TritonMaxFieldLength, E_INVALIDARG);
+		clear = -1 == number;
+		if(!clear)
+		{
+			WCHAR buffer[8];
+			INT length;
+			Check(Formatting::TPrintF(buffer, ARRAYSIZE(buffer), &length, L"%d", static_cast<INT>(number)));
+			text.Attach(SysAllocStringLen(buffer, length));
+			CheckAlloc(text);
+		}
+	}
+	else
+	{
+		clear = !SysStringLen(range);
+		CheckIf(SysStringLen(range) > TritonMaxFieldLength, HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
+		CheckIf(!clear && !Field().ValidRangeConstraint(range, StepRule == rule), E_INVALIDARG);
+	}
+	// Reparse the rule and restore surviving field state before styling.
+	// Only the checked, fixed property names above can enter this path.
+	hr = WriteDomAttribute(m_arena, m_node, key, rule >= MinRule ? range : static_cast<BSTR>(text),
+		0, clear ? &removed : NULL, NULL, true);
+
+Cleanup:
+	return hr;
+}
+
 IFACEMETHODIMP CTritonHtmlElement::get_tabIndex (short* value)
 {
 	HRESULT hr;
@@ -4561,9 +4736,11 @@ static HRESULT WriteDomAttribute (CTritonDomArena* arena, GumboNode* node, BSTR 
 			}
 			else
 			{
-				// Only the typed setter supplies a checked, signed short.
-				CheckIf(!(typedEdit && !strcmp(utf8, "tabindex")) &&
-					!OrdinaryAttribute(node->v.element.tag, utf8), E_ACCESSDENIED);
+				// Only typed setters supply these fixed names and checked values.
+				const bool checked = typedEdit && (!strcmp(utf8, "tabindex") || !strcmp(utf8, "required") ||
+					!strcmp(utf8, "minlength") || !strcmp(utf8, "maxlength") || !strcmp(utf8, "min") ||
+					!strcmp(utf8, "max") || !strcmp(utf8, "step"));
+				CheckIf(!checked && !OrdinaryAttribute(node->v.element.tag, utf8), E_ACCESSDENIED);
 			}
 		}
 	}

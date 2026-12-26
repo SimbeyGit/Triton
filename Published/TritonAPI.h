@@ -282,6 +282,36 @@ interface __declspec(uuid("72CD6A85-ABB4-4799-BE7F-3E816A068496")) ITritonContro
 
 extern __declspec(selectany) const IID IID_ITritonControlValidity = __uuidof(ITritonControlValidity);
 
+// Query a connected, validation-capable control in active Normal mode.
+// Required applies even when disabled or read-only currently excludes the
+// field from validation. Text inputs and textareas use UTF-16 lengths from
+// 0 through 32767. -1 means absent and clears the limit on write. The
+// maxLength methods also implement IHTMLInputElement on text inputs.
+// Tightening a limit leaves the current value intact.
+//
+// Number and date inputs accept min, max and a positive step or "any".
+// Use invariant numbers and YYYY-MM-DD dates. NULL or empty clears a range
+// property and an absent property reads as an empty BSTR. An invalid value
+// or inapplicable property returns E_INVALIDARG without changing the field.
+// Rules affect live attributes, validation and input. Reset keeps the rules.
+interface __declspec(uuid("45C790CD-05AC-4B0E-9191-26B400F41A9D")) ITritonControlConstraints : IUnknown
+{
+	IFACEMETHOD(get_required)(VARIANT_BOOL* value) = 0;
+	IFACEMETHOD(put_required)(VARIANT_BOOL value) = 0;
+	IFACEMETHOD(get_minLength)(LONG* value) = 0;
+	IFACEMETHOD(put_minLength)(LONG value) = 0;
+	IFACEMETHOD(get_maxLength)(LONG* value) = 0;
+	IFACEMETHOD(put_maxLength)(LONG value) = 0;
+	IFACEMETHOD(get_min)(BSTR* value) = 0;
+	IFACEMETHOD(put_min)(BSTR value) = 0;
+	IFACEMETHOD(get_max)(BSTR* value) = 0;
+	IFACEMETHOD(put_max)(BSTR value) = 0;
+	IFACEMETHOD(get_step)(BSTR* value) = 0;
+	IFACEMETHOD(put_step)(BSTR value) = 0;
+};
+
+extern __declspec(selectany) const IID IID_ITritonControlConstraints = __uuidof(ITritonControlConstraints);
+
 // Query a form on an active Normal mode document. Both validity checks
 // dispatch invalid events. Only ReportValidity focuses the first unhandled
 // invalid field. RequestSubmit accepts NULL or a submit button owned by this

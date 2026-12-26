@@ -77,6 +77,7 @@ struct TritonFormOptions
 };
 
 const LONG TritonMaxOptions = 4096;
+const LONG TritonMaxFieldLength = 32767;
 
 struct TritonFormOption
 {
@@ -105,6 +106,7 @@ struct TritonForm
 	bool submitting;
 };
 
+LONG TritonTextLimit (const GumboInternalNode* node, bool maximum);
 SHORT TritonTabIndex (const GumboInternalNode* node, SHORT fallback);
 
 struct TritonFormControl
@@ -174,6 +176,7 @@ struct TritonFormControl
 	VOID ReconcileChoices (const TritonFormControl& previous, sysint retained);
 	sysint RowForOption (sysint option) const;
 	sysint FirstChoiceRow (sysint visible) const;
+	bool ValidRangeConstraint (BSTR candidate, bool isStep) const;
 	bool ValidDate (BSTR value) const;
 	DWORD DateFailures (BSTR candidate) const;
 	DWORD TextFailures () const;

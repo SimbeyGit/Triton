@@ -363,6 +363,13 @@ static void ProgrammaticDialog (IClassFactory* factory)
 	wprintf(L"PASS DOM dialog without script, modal focus restoration, modeless, synthetic opt-in, cancellation, queued events, results, reload\n");
 }
 
+static void SetLiveLimit (CSink* sink, const TritonElementEvent*)
+{
+	ITritonControlConstraints* rules = static_cast<ITritonControlConstraints*>(sink->context);
+	HRESULT hr = rules->put_maxLength(20);
+	REQUIRE((1 == sink->count ? S_OK : E_ACCESSDENIED) == hr);
+}
+
 static void VerifyNativeBoundaries (IClassFactory* factory)
 {
 	View owner(factory);
@@ -416,7 +423,15 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	REQUIRE(S_OK == text->put_data(value));
 	REQUIRE(S_OK == owner.Source(&after) && !lstrcmpW(original, after));
 	REQUIRE(S_FALSE == persist->IsDirty());
+	TStackRef<ITritonControlConstraints> rules;
+	REQUIRE(S_OK == owner.text.QueryInterface(&rules));
+	REQUIRE(S_OK == rules->put_required(VARIANT_TRUE));
 	REQUIRE(S_OK == edit->put_designMode(CStackBSTR(L"On")));
+	REQUIRE(FAILED(rules->put_required(VARIANT_FALSE)));
+	rules.Release();
+	Element designField(owner.dom, L"text");
+	REQUIRE(S_OK == designField.html.QueryInterface(&rules));
+	REQUIRE(FAILED(rules->put_minLength(2)));
 	REQUIRE(FAILED(style->put_display(CStackBSTR(L"none"))));
 	REQUIRE(FAILED(classes->Add(value)));
 	REQUIRE(FAILED(declarations->setProperty(CStackBSTR(L"display"), CStackBSTR(L"none"), NULL)));
@@ -451,6 +466,9 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 		"<style id='css'>.wide{width:123px}</style><div id='line'><b>A</b>old<i>B</i></div>"
 		"<dialog id='shared'></dialog><script>var line=document.getElementById('line');"
 		"function tritonCommand(x){"
+		"if(x==='rules'){var t=document.getElementById('text');"
+		"try{t.setAttribute('maxlength','4');}catch(err){}"
+		"t.value=t.hasAttribute('required')?t.getAttribute('maxlength'):'missing';line.click();return;}"
 		"if(x==='listen'){line.addEventListener('click',function(e){document.getElementById('text').value="
 		"e.isTrusted?'trusted':'synthetic';e.preventDefault();});return;}"
 		"if(x==='style'){document.getElementById('text').value="
@@ -482,6 +500,29 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 	VerifyStructure(view, mixed);
 	VerifyFragment(view);
 	VerifyMarkup(view);
+	TStackRef<ITritonControlConstraints> constraints;
+	REQUIRE(S_OK == view.text.QueryInterface(&constraints));
+	{
+		Element line(view.dom, L"line");
+		TStackRef<CSink> sink;
+		LONG length;
+		sink.Attach(__new CSink);
+		sink->during = SetLiveLimit;
+		sink->context = static_cast<ITritonControlConstraints*>(constraints);
+		line.Add(TritonEventClick, sink, TritonIncludeSynthetic);
+		REQUIRE(S_OK == line.html->click() && 1 == sink->count);
+		REQUIRE(S_OK == view.text->get_maxLength(&length) && 20 == length);
+		REQUIRE(S_OK == constraints->put_required(VARIANT_TRUE));
+		if(mixed)
+		{
+			Command(view, L"rules");
+			view.CheckValue(L"20");
+			REQUIRE(2 == sink->count);
+			REQUIRE(S_OK == constraints->get_maxLength(&length) && 20 == length);
+		}
+		line.Remove(TritonEventClick, sink);
+		wprintf(L"PASS live constraint edits from native callbacks and script authorization boundaries\n");
+	}
 	{
 		Element node(view.dom, L"line");
 		TStackRef<CSink> click;
@@ -532,6 +573,7 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 		view.CheckValue(L"host");
 		REQUIRE(S_OK == dialog->get_returnValue(&result) && !lstrcmpW(result, L"script"));
 		REQUIRE(S_OK == view.session->RevokeScript());
+		REQUIRE(S_OK == constraints->put_maxLength(-1));
 		REQUIRE(S_OK == line.html->click());
 		view.CheckValue(L"host");
 		REQUIRE(S_OK == dialog->ShowModal());
