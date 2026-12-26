@@ -159,6 +159,7 @@ public:
 	HRESULT NewGroup (CTritonDomArena** group);
 	VOID SetRoot (GumboInternalNode* root, GumboInternalOutput* tree = NULL);
 	bool Detached () const;
+	const GumboInternalNode* NativeFragmentRoot () const;
 	bool Basic () const
 	{
 		return m_basic;

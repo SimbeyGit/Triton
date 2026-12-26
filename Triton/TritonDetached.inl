@@ -206,7 +206,28 @@ HRESULT EditTritonNode (TritonLiveBatch& batch, CTritonDomBinding* target, CTrit
 		CheckIf(live && !live->CanWriteNativeDom(), E_ACCESSDENIED);
 		CheckIf(connected && AttachedDocument(arena, parent) != live, OLE_E_NOCONNECTION);
 		CheckIf(!from->Detached() && add && AttachedDocument(from, add) != live, OLE_E_NOCONNECTION);
-		if(joining)
+		const GumboNode* staged = arena->NativeFragmentRoot();
+		const GumboNode* source = from->NativeFragmentRoot();
+		if(staged || source)
+		{
+			Check(CheckFragmentEdit(staged ? arena : from));
+		}
+		// The fragment itself can collect branches for validation at insertion.
+		// Ordinary children inside it follow the same container and branch
+		// restrictions as the live DOM, up to their own fragment root.
+		bool inside = !choice && staged && parent != staged;
+		if(inside)
+		{
+			CheckIf(!LiveContainer(parent, staged), E_ACCESSDENIED);
+			CheckIf(remove && !LiveBranch(arena, remove, false), E_ACCESSDENIED);
+			CheckIf(replaceText && !CanReplaceLiveChildren(arena, parent), E_ACCESSDENIED);
+			CheckIf(add && !LiveBranch(from, add, true), E_ACCESSDENIED);
+		}
+		if(!choice && source && donor && donor != source)
+		{
+			CheckIf(!LiveContainer(donor, source) || !LiveBranch(from, add, false), E_ACCESSDENIED);
+		}
+		if(joining || (inside && add))
 		{
 			Check(CheckInertBranch(from, add, NativeSubtree, 1));
 		}

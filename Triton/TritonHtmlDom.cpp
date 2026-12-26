@@ -2351,8 +2351,43 @@ static GumboNode* DomChildAt (const GumboVector* children, size_t index)
 	return children && index < children->length ? static_cast<GumboNode*>(children->data[index]) : NULL;
 }
 
-static bool NativeTextTarget (CTritonDomArena* arena, const GumboNode* node);
-static bool LiveContainer (const GumboNode* node);
+static bool NativeTextTarget (CTritonDomArena* arena, const GumboNode* node, const GumboNode* fragment = NULL);
+static bool LiveContainer (const GumboNode* node, const GumboNode* fragment = NULL);
+
+// Only a detached native group can represent a staged fragment. A retired
+// page also has a document node, and script groups use basic adapters.
+const GumboNode* CTritonDomArena::NativeFragmentRoot () const
+{
+	return Detached() && !Basic() && m_root && GUMBO_NODE_DOCUMENT == m_root->type ? m_root : NULL;
+}
+
+static HRESULT CheckFragmentEdit (CTritonDomArena* arena)
+{
+	HRESULT hr = S_OK;
+	CheckIf(!arena->owner || arena->owner->thread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
+	CTritonDocument* document = arena->owner->document;
+	CTritonTextContent* content = document ? document->GetTextContent() : NULL;
+	CheckIf(!content || !content->DomArena() ||
+		content->DomArena()->owner != static_cast<CTritonDomOwner*>(arena->owner), OLE_E_NOCONNECTION);
+	CheckIf(!document->CanWriteNativeDom(), E_ACCESSDENIED);
+
+Cleanup:
+	return hr;
+}
+
+// Attribute and character edits can change data cached by the detached
+// projection. Publish all bindings together, or let the caller undo the edit.
+static HRESULT RefreshFragment (CTritonDomArena* arena)
+{
+	HRESULT hr;
+	CTritonDomMoves moves;
+	Check(moves.Split(arena));
+	Check(moves.Prepare(NULL));
+	moves.Commit(NULL);
+
+Cleanup:
+	return hr;
+}
 
 static HRESULT ReplaceLiveCharacters (CTritonDocument* document, CTritonDomArena* arena, GumboNode* node,
 	BSTR value, bool native)
@@ -2375,7 +2410,8 @@ Cleanup:
 	return hr;
 }
 
-static HRESULT CheckMutation (CTritonDomArena* arena, GumboNode* node, CTritonDocument** document, bool* live = NULL)
+static HRESULT CheckMutation (CTritonDomArena* arena, GumboNode* node, CTritonDocument** document,
+	bool* live = NULL, const GumboNode** fragment = NULL)
 {
 	HRESULT hr = S_OK;
 	CheckIf(!arena->owner || arena->owner->thread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
@@ -2398,7 +2434,12 @@ static HRESULT CheckMutation (CTritonDomArena* arena, GumboNode* node, CTritonDo
 		{
 			node = node->parent;
 		}
-		CheckIf(GUMBO_NODE_DOCUMENT == node->type && !arena->Basic(), OLE_E_NOCONNECTION);
+		if(GUMBO_NODE_DOCUMENT == node->type && !arena->Basic())
+		{
+			CheckIf(!fragment || arena->NativeFragmentRoot() != node, OLE_E_NOCONNECTION);
+			Check(CheckFragmentEdit(arena));
+			*fragment = node;
+		}
 	}
 
 Cleanup:
@@ -2661,8 +2702,8 @@ HRESULT CTritonDomBinding::ChangeChildren (IHTMLDOMNode* add, IHTMLDOMNode* remo
 	CheckIf((child && child->Arena()->owner != static_cast<CTritonDomOwner*>(arena->owner)) ||
 		(oldChild && oldChild->Arena() != arena) || (anchor && anchor->Arena() != arena), E_INVALIDARG);
 	CTritonDocument* document = AttachedDocument(arena, parent);
-	if((document && document->CanWriteNativeDom()) || m_identity.kind == 11 ||
-		(child && child->Identity().kind == 11))
+	if((document && document->CanWriteNativeDom()) || arena->NativeFragmentRoot() ||
+		(child && child->Arena()->NativeFragmentRoot()))
 	{
 		TritonLiveBatch batch = {0};
 		hr = EditTritonNode(batch, this, child, oldChild, anchor, false, NULL, NativeNodeEdit);
@@ -3070,14 +3111,15 @@ static HRESULT ReplaceDomMarkup (CTritonDomArena* arena, GumboNode* node, PCWSTR
 	}
 	CheckIf(IsVoidElement(parent->v.element), E_INVALIDARG);
 	bool nativeLive = false;
-	Check(CheckMutation(arena, parent, &document, &nativeLive));
-	if(nativeLive && html)
+	const GumboNode* fragment = NULL;
+	Check(CheckMutation(arena, parent, &document, &nativeLive, placement ? NULL : &fragment));
+	if((nativeLive || fragment) && html)
 	{
 		GumboNode* before = placement ? DomChildAt(DomChildren(parent), index) : NULL;
 		hr = InsertNativeMarkup(arena, parent, before, !placement, placement && remove != 0, value);
 		goto Cleanup;
 	}
-	CheckIf(nativeLive && !NativeTextTarget(arena, parent), E_ACCESSDENIED);
+	CheckIf((nativeLive || fragment) && !NativeTextTarget(arena, parent, fragment), E_ACCESSDENIED);
 	if(nativeLive && placement)
 	{
 		// Adjacent text is one literal node, even for markup and line feeds.
@@ -3092,7 +3134,7 @@ static HRESULT ReplaceDomMarkup (CTritonDomArena* arena, GumboNode* node, PCWSTR
 	}
 	else
 	{
-		Check(ParseTritonDomChildren(arena, value, html, parent, children));
+		Check(ParseTritonDomChildren(arena, value, html, parent, children, NULL != fragment));
 	}
 	CheckIfIgnore(!children.Length() && !remove, S_OK);
 	UINT depth = 0;
@@ -3187,7 +3229,7 @@ IFACEMETHODIMP CTritonDomBinding::removeNode (VARIANT_BOOL deep, IHTMLDOMNode** 
 	CheckIf(!m_arena->owner || m_arena->owner->thread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
 	CheckIf(m_node->parent && !IsElement(m_node->parent), E_INVALIDARG);
 	CTritonDocument* document = AttachedDocument(m_arena, m_node);
-	if(deep && m_node->parent && document && document->CanWriteNativeDom())
+	if(deep && m_node->parent && ((document && document->CanWriteNativeDom()) || m_arena->NativeFragmentRoot()))
 	{
 		TStackRef<IHTMLDOMNode> parent;
 		Check(get_parentNode(&parent));
@@ -3299,11 +3341,12 @@ IFACEMETHODIMP CTritonDomBinding::put_nodeValue (VARIANT value)
 	CheckIfIgnore(DomChildren(m_node), S_OK);
 	CheckIf(m_arena->Basic() && !m_arena->owner->guard, E_ACCESSDENIED);
 	bool native = false;
-	Check(CheckMutation(m_arena, m_node, &document, &native));
-	if(native)
+	const GumboNode* fragment = NULL;
+	Check(CheckMutation(m_arena, m_node, &document, &native, &fragment));
+	if(native || fragment)
 	{
 		CheckIf((m_node->type != GUMBO_NODE_TEXT && m_node->type != GUMBO_NODE_WHITESPACE) ||
-			!LiveContainer(m_node->parent), E_ACCESSDENIED);
+			!LiveContainer(m_node->parent, fragment), E_ACCESSDENIED);
 	}
 	if(VT_NULL != value.vt && VT_EMPTY != value.vt)
 	{
@@ -3327,7 +3370,14 @@ IFACEMETHODIMP CTritonDomBinding::put_nodeValue (VARIANT value)
 	CheckIf(!m_arena->Permitted(), E_ABORT);
 	m_node->v.text.text = text;
 	m_node->v.text.start_pos.offset = m_arena->NextTextPosition();
-	hr = document ? document->ProjectDomEdit(first, last, snapshot) : S_OK;
+	if(fragment)
+	{
+		hr = RefreshFragment(m_arena);
+	}
+	else
+	{
+		hr = document ? document->ProjectDomEdit(first, last, snapshot) : S_OK;
+	}
 	if(FAILED(hr))
 	{
 		m_node->v.text.text = previous;
@@ -5154,9 +5204,14 @@ static HRESULT WriteDomAttribute (CTritonDomArena* arena, GumboNode* node, BSTR 
 	}
 	Check(AttributeName(name, flags, utf8));
 	document = NULL;
+	const GumboNode* fragment = NULL;
 	if(!batch)
 	{
-		Check(CheckMutation(arena, node, &document, &native));
+		Check(CheckMutation(arena, node, &document, &native, &fragment));
+		if(fragment)
+		{
+			CheckIf(!LiveContainer(node, fragment) || !OrdinaryAttribute(node->v.element.tag, utf8), E_ACCESSDENIED);
+		}
 		if(native)
 		{
 			CheckIf(node->v.element.tag_namespace != GUMBO_NAMESPACE_HTML, E_ACCESSDENIED);
@@ -5181,7 +5236,7 @@ static HRESULT WriteDomAttribute (CTritonDomArena* arena, GumboNode* node, BSTR 
 	previous = node->v.element.attributes;
 	UINT index = FindDomAttribute(previous, utf8, flags);
 	CheckIfIgnore(removed && index == previous.length, S_OK);
-	if(native && !removed && index < previous.length)
+	if((native || fragment) && !removed && index < previous.length)
 	{
 		const GumboAttribute* old = static_cast<const GumboAttribute*>(previous.data[index]);
 		CStackBSTR current;
@@ -5249,7 +5304,11 @@ static HRESULT WriteDomAttribute (CTritonDomArena* arena, GumboNode* node, BSTR 
 		snapshot.SetDisclosureChange(node, !removed && 0 == lstrcmpiA(utf8, "open") && index == previous.length);
 	}
 	node->v.element.attributes = changed;
-	if(native)
+	if(fragment)
+	{
+		hr = RefreshFragment(arena);
+	}
+	else if(native)
 	{
 		hr = document->ProjectNativeEdit(snapshot.moves);
 	}

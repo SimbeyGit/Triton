@@ -275,11 +275,15 @@ static bool LiveTag (const GumboNode* node)
 	return false;
 }
 
-static bool LiveContainer (const GumboNode* node)
+static bool LiveContainer (const GumboNode* node, const GumboNode* fragment)
 {
 	for(; node; node = node->parent)
 	{
-		if(!IsElement(node))
+		if(node == fragment)
+		{
+			return true;
+		}
+		if(!IsElement(node) || (fragment && !LiveTag(node)))
 		{
 			return false;
 		}
@@ -346,14 +350,14 @@ static bool CanReplaceLiveChildren (CTritonDomArena* arena, const GumboNode* nod
 	return true;
 }
 
-static bool NativeTextTarget (CTritonDomArena* arena, const GumboNode* node)
+static bool NativeTextTarget (CTritonDomArena* arena, const GumboNode* node, const GumboNode* fragment)
 {
 	// Allow output as a text destination without extending script import permissions.
 	if(GUMBO_NAMESPACE_HTML == node->v.element.tag_namespace && GUMBO_TAG_OUTPUT == node->v.element.tag)
 	{
 		return LiveContainer(node->parent) && CanReplaceLiveChildren(arena, node);
 	}
-	return LiveTag(node) && LiveContainer(node) && CanReplaceLiveChildren(arena, node);
+	return LiveTag(node) && LiveContainer(node, fragment) && CanReplaceLiveChildren(arena, node);
 }
 
 static VOID IndexChildren (GumboNode* parent, UINT start)

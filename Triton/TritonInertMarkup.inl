@@ -188,8 +188,16 @@ static HRESULT ParseInertFragment (CTritonDomArena* arena, const GumboNode* cont
 	CheckIf(!arena->owner, OLE_E_NOCONNECTION);
 	if(native)
 	{
-		CTritonDocument* document = context ? AttachedDocument(arena, context) : NULL;
-		CheckIf(!document || !document->CanWriteNativeDom(), E_ACCESSDENIED);
+		if(arena->NativeFragmentRoot())
+		{
+			Check(CheckFragmentEdit(arena));
+			CheckIf(!LiveContainer(context, arena->NativeFragmentRoot()), E_ACCESSDENIED);
+		}
+		else
+		{
+			CTritonDocument* document = context ? AttachedDocument(arena, context) : NULL;
+			CheckIf(!document || !document->CanWriteNativeDom(), E_ACCESSDENIED);
+		}
 	}
 	else
 	{

@@ -303,6 +303,67 @@ static void VerifyFragmentQueries (View& view, bool mixed)
 	wprintf(L"PASS fragment query clone scope, script denial and authorized JS agreement\n");
 }
 
+static void EditFragmentDuringClick (CSink* sink, const TritonElementEvent*)
+{
+	IHTMLElement* label = static_cast<IHTMLElement*>(sink->context);
+	CStackBSTR value(1 == sink->count ? L"native" : L"script");
+	HRESULT expected = 1 == sink->count ? S_OK : E_ACCESSDENIED;
+	REQUIRE(expected == label->put_title(value));
+	REQUIRE(expected == label->put_innerText(value));
+	REQUIRE(expected == label->put_innerHTML(value));
+}
+
+static void VerifyFragmentEdits (View& view, bool mixed)
+{
+	Element line(view.dom, L"line");
+	TStackRef<IHTMLDocument2> fragment;
+	TStackRef<IDocumentSelector> query;
+	TStackRef<IHTMLDOMNode> root;
+	TStackRef<IHTMLDOMNode> original;
+	TStackRef<IHTMLDOMNode> clone;
+	TStackRef<IHTMLDOMNode> result;
+	TStackRef<IHTMLElement> found;
+	TStackRef<IHTMLElement> nested;
+	CStackBSTR text;
+	REQUIRE(S_OK == view.dom->createDocumentFragment(&fragment));
+	REQUIRE(S_OK == fragment.QueryInterface(&query));
+	REQUIRE(S_OK == fragment.QueryInterface(&root));
+	REQUIRE(S_OK == line.html.QueryInterface(&original));
+	REQUIRE(S_OK == original->cloneNode(VARIANT_TRUE, &clone));
+	REQUIRE(S_OK == root->appendChild(clone, &result));
+	REQUIRE(S_OK == query->querySelector(CStackBSTR(L"#line > b"), &nested) && nested);
+	REQUIRE(S_OK == nested->put_id(CStackBSTR(L"caption")));
+	REQUIRE(S_OK == nested->put_className(CStackBSTR(L"ready")));
+	REQUIRE(S_OK == nested->put_innerHTML(CStackBSTR(L"<span>old</span>")));
+	REQUIRE(S_OK == query->querySelector(CStackBSTR(L"#caption.ready > span"), &found) && found);
+	REQUIRE(S_OK == found->put_innerText(CStackBSTR(L"staged")));
+	REQUIRE(S_OK == found->get_innerText(&text) && !lstrcmpW(text, L"staged"));
+	found.Release();
+	REQUIRE(S_OK == view.dom->getElementById(CStackBSTR(L"caption"), &found) && !found);
+	TStackRef<CSink> sink;
+	sink.Attach(__new CSink);
+	sink->during = EditFragmentDuringClick;
+	sink->context = static_cast<IHTMLElement*>(nested);
+	line.Add(TritonEventClick, sink, TritonIncludeSynthetic);
+	REQUIRE(S_OK == line.html->click() && 1 == sink->count);
+	if(mixed)
+	{
+		Command(view, L"editFragment");
+		REQUIRE(2 == sink->count);
+		view.CheckValue(text);
+		REQUIRE(S_OK == view.text->put_value(CStackBSTR(L"initial")));
+	}
+	else
+	{
+		view.CheckValue(L"initial");
+		view.CheckDenied(1);
+	}
+	line.Remove(TritonEventClick, sink);
+	text.Clear();
+	REQUIRE(S_OK == nested->get_innerText(&text) && !lstrcmpW(text, L"native"));
+	wprintf(L"PASS fragment edit cloned descendants, callbacks, script reentry and authorized JS agreement\n");
+}
+
 static void VerifyFragment (View& view)
 {
 	TStackRef<IHTMLDocument2> fragment;
@@ -875,7 +936,24 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	REQUIRE(S_OK == fragment.QueryInterface(&fragmentIds));
 	REQUIRE(S_OK == fragment.QueryInterface(&fragmentQuery));
 	REQUIRE(S_OK == fragmentQuery->querySelector(CStackBSTR(L"*"), &match) && !match);
+	TStackRef<IHTMLElement> staged;
+	TStackRef<IHTMLDOMNode> rootNode;
+	TStackRef<IHTMLDOMNode> stagedNode;
+	TStackRef<IHTMLDOMNode> stagedText;
+	REQUIRE(S_OK == fragment->createElement(CStackBSTR(L"div"), &staged));
+	REQUIRE(S_OK == staged.QueryInterface(&stagedNode));
+	REQUIRE(S_OK == fragment.QueryInterface(&rootNode));
+	REQUIRE(S_OK == rootNode->appendChild(stagedNode, &result));
+	result.Release();
+	REQUIRE(E_INVALIDARG == stagedNode->appendChild(outsider, &result) && !result);
+	REQUIRE(S_OK == staged->put_title(value));
+	REQUIRE(S_OK == staged->put_innerText(value));
+	REQUIRE(S_OK == stagedNode->get_firstChild(&stagedText) && stagedText);
 	REQUIRE(S_OK == edit->put_designMode(CStackBSTR(L"On")));
+	REQUIRE(FAILED(staged->put_title(value)));
+	REQUIRE(FAILED(staged->put_innerText(value)));
+	REQUIRE(FAILED(staged->put_innerHTML(value)));
+	REQUIRE(FAILED(stagedNode->removeChild(stagedText, &result)) && !result);
 	REQUIRE(FAILED(fragmentQuery->querySelector(CStackBSTR(L"*"), &match)) && !match);
 	REQUIRE(FAILED(fragmentQuery->querySelectorAll(CStackBSTR(L"*"), &matches)) && !matches);
 	REQUIRE(FAILED(fragmentIds->getElementById(CStackBSTR(L"output"), &match)) && !match);
@@ -972,6 +1050,11 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 		"tokens.className===peer.className&&peer.className==='a next b c'?'ordered':'wrong';"
 		"c.replace('next','done');});"
 		"function tritonCommand(x){"
+		"if(x==='editFragment'){var staging=document.createDocumentFragment();"
+		"staging.appendChild(line.cloneNode(true));var label=staging.querySelector('#line > b');"
+		"label.id='caption';label.className='ready';label.innerHTML='<span>old</span>';"
+		"var child=staging.querySelector('#caption.ready > span');child.textContent='staged';"
+		"document.getElementById('text').value=child.textContent;line.click();return;}"
 		"if(x==='fragment'){var f=document.createDocumentFragment(),copy=line.cloneNode(true);"
 		"f.appendChild(copy);document.getElementById('text').value=f.getElementById('line')===copy&&"
 		"!f.querySelector(':scope, :scope > div, #text')&&f.querySelectorAll('#line, div > b, i').length===3"
@@ -1015,6 +1098,7 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 	REQUIRE(S_OK == view.dom.QueryInterface(&persist));
 	REQUIRE(S_OK == authored->CopyAuthoredMarkup(&root, &source));
 	VerifyFragmentQueries(view, mixed);
+	VerifyFragmentEdits(view, mixed);
 	VerifyAttributeNames(view, mixed);
 	VerifyClassList(view, mixed);
 	VerifyPageKeys(view, mixed);

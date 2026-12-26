@@ -1842,6 +1842,289 @@ Cleanup:
 	return hr;
 }
 
+struct FragmentEditThread
+{
+	IHTMLElement* label;
+	IHTMLDOMNode* parent;
+	IHTMLDOMNode* text;
+};
+
+static DWORD WINAPI WrongThreadFragmentEdit (void* data)
+{
+	FragmentEditThread& test = *static_cast<FragmentEditThread*>(data);
+	CStackBSTR value(L"worker");
+	IHTMLDOMNode* result = reinterpret_cast<IHTMLDOMNode*>(data);
+	return RPC_E_WRONG_THREAD == test.label->put_id(value) &&
+		RPC_E_WRONG_THREAD == test.label->put_innerText(value) &&
+		RPC_E_WRONG_THREAD == test.label->put_innerHTML(value) &&
+		RPC_E_WRONG_THREAD == test.parent->appendChild(test.text, &result) && !result;
+}
+
+static HRESULT CheckFragmentChildren (IHTMLDocument3* dom, IHTMLDocument3* ids, IHTMLElement* label)
+{
+	HRESULT hr;
+	TStackRef<IHTMLDOMNode> parent;
+	TStackRef<IHTMLDOMNode> old;
+	TStackRef<IHTMLDOMNode> text;
+	TStackRef<IHTMLDOMNode> extra;
+	TStackRef<IHTMLDOMNode> result;
+	TStackRef<IHTMLDOMTextNode> characters;
+	TStackRef<IHTMLDocument2> donor;
+	TStackRef<IHTMLDOMNode> nodes;
+	TStackRef<IHTMLElement> item;
+	TStackRef<IHTMLElement> found;
+	CStackBSTR literal(L"<b>&");
+	CStackBSTR read;
+	VARIANT before = {VT_DISPATCH};
+	FragmentEditThread test;
+	HANDLE worker = NULL;
+	DWORD code;
+	Check(label->QueryInterface(&parent));
+	Check(parent->get_firstChild(&old));
+	VerifyShell(old);
+	Check(dom->createTextNode(CStackBSTR(L"added"), &text));
+	test.label = label;
+	test.parent = parent;
+	test.text = text;
+	worker = CreateThread(NULL, 0, WrongThreadFragmentEdit, &test, 0, NULL);
+	VerifyShell(worker && WAIT_OBJECT_0 == WaitForSingleObject(worker, INFINITE));
+	VerifyShell(GetExitCodeThread(worker, &code) && code == 1);
+	VerifyShell(S_OK == parent->removeChild(old, &result) && result == static_cast<IHTMLDOMNode*>(old));
+	result.Release();
+	VerifyShell(S_OK == parent->appendChild(text, &result) && result == static_cast<IHTMLDOMNode*>(text));
+	result.Release();
+	Check(text.QueryInterface(&characters));
+	Check(characters->put_data(literal));
+	VerifyShell(S_OK == characters->get_data(&read) && !lstrcmpW(read, literal));
+	read.Clear();
+	VerifyShell(FAILED(characters->splitText(1, &result)) && !result);
+	before.pdispVal = text;
+	Check(parent->insertBefore(old, before, &result));
+	result.Release();
+	VerifyShell(S_OK == old->get_nextSibling(&result) && result == static_cast<IHTMLDOMNode*>(text));
+	result.Release();
+	Check(dom->createDocumentFragment(&donor));
+	Check(donor.QueryInterface(&nodes));
+	Check(donor->createElement(CStackBSTR(L"span"), &item));
+	Check(item->put_id(CStackBSTR(L"extra")));
+	Check(item.QueryInterface(&extra));
+	Check(nodes->appendChild(extra, &result));
+	result.Release();
+	Check(parent->appendChild(nodes, &result));
+	result.Release();
+	VerifyShell(S_OK == ids->getElementById(CStackBSTR(L"extra"), &found) && found == static_cast<IHTMLElement*>(item));
+	found.Release();
+	VerifyShell(S_OK == parent->replaceChild(extra, old, &result) && result == static_cast<IHTMLDOMNode*>(old));
+	result.Release();
+	VerifyShell(S_OK == extra->get_nextSibling(&result) && result == static_cast<IHTMLDOMNode*>(text));
+	result.Release();
+	VerifyShell(S_OK == extra->removeNode(VARIANT_TRUE, &result) && result == static_cast<IHTMLDOMNode*>(extra));
+	result.Release();
+	VerifyShell(S_OK == ids->getElementById(CStackBSTR(L"extra"), &found) && !found);
+	Check(label->put_innerText(literal));
+	VerifyShell(S_OK == label->get_innerHTML(&read) && wcsstr(read, L"&lt;b") && wcsstr(read, L"&amp;"));
+	read.Clear();
+	VerifyShell(S_OK == label->get_innerText(&read) && !lstrcmpW(read, literal));
+	wprintf(L"PASS fragment edit text, child order, replacement, fragment donor, identity and STA\n");
+
+Cleanup:
+	if(worker)
+	{
+		CloseHandle(worker);
+	}
+	return hr;
+}
+
+static HRESULT CheckFragmentRollback (IHTMLDocument2* fragment, IHTMLElement* label, IHTMLDOMNode* panel)
+{
+	HRESULT hr;
+	TStackRef<IHTMLDOMNode> parent;
+	TStackRef<IHTMLDOMNode> bad;
+	TStackRef<IHTMLDOMNode> result;
+	TStackRef<IHTMLElement> unsafe;
+	CStackBSTR blocked(L"blocked()");
+	VARIANT value = {VT_BSTR};
+	CStackBSTR before;
+	CStackBSTR after;
+	CStackBSTR oversized;
+	CStackBSTR deep;
+	static const WCHAR tag[] = L"<div>";
+	Check(label->QueryInterface(&parent));
+	Check(label->get_innerHTML(&before));
+	value.bstrVal = blocked;
+	VerifyShell(E_ACCESSDENIED == label->setAttribute(CStackBSTR(L"onclick"), value, 0));
+	VerifyShell(E_ACCESSDENIED == label->put_innerHTML(CStackBSTR(L"<b>partial</b><img src='blocked'>")));
+	Check(fragment->createElement(CStackBSTR(L"span"), &unsafe));
+	Check(unsafe->setAttribute(CStackBSTR(L"onclick"), value, 0));
+	Check(unsafe.QueryInterface(&bad));
+	VerifyShell(E_ACCESSDENIED == parent->appendChild(bad, &result) && !result);
+	VerifyShell(S_OK == bad->get_parentNode(&result) && !result);
+	VerifyShell(E_INVALIDARG == parent->appendChild(panel, &result) && !result);
+	// The markup fits on its own but exceeds the combined depth under this label.
+	deep.Attach(SysAllocStringLen(NULL, 254 * StaticLength(tag)));
+	CheckAlloc(deep);
+	for(UINT i = 0; i < 254; ++i)
+	{
+		CopyMemory(static_cast<BSTR>(deep) + i * StaticLength(tag), tag, StaticLength(tag) * sizeof(WCHAR));
+	}
+	VerifyShell(HRESULT_FROM_WIN32(ERROR_STACK_OVERFLOW) == label->put_innerHTML(deep));
+	oversized.Attach(SysAllocStringLen(NULL, 8 * 1024 * 1024 + 1));
+	CheckAlloc(oversized);
+	VerifyShell(HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE) == label->put_innerText(oversized));
+	VerifyShell(S_OK == label->get_innerHTML(&after) && !lstrcmpW(before, after));
+	Check(label->put_innerHTML(CStackBSTR(L"<b id='inside'>ready</b>")));
+	wprintf(L"PASS fragment edit protected attributes and markup, cycle, depth, size, rollback and retry\n");
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT TestFragmentEdits (IOleObject* control)
+{
+	static const WCHAR page[] = L"<!doctype html><div id='panel'><span id='label'>seed</span>"
+		L"<input id='sibling' value='guest'><select id='protected'><option>one</option></select></div><div id='dest'></div>";
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> document;
+	TStackRef<IHTMLDocument2> mode;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<ITritonAuthoredMarkup> authored;
+	TStackRef<IPersistStreamInit> persist;
+	TStackRef<IHTMLDocument2> fragment;
+	TStackRef<IHTMLDocument3> ids;
+	TStackRef<IDocumentSelector> query;
+	TStackRef<IHTMLDOMNode> root;
+	TStackRef<IHTMLDOMNode> source;
+	TStackRef<IHTMLDOMNode> panel;
+	TStackRef<IHTMLDOMNode> child;
+	TStackRef<IHTMLDOMNode> result;
+	TStackRef<IHTMLDOMNode> destination;
+	TStackRef<IHTMLElement> top;
+	TStackRef<IHTMLElement> label;
+	TStackRef<IHTMLElement> duplicate;
+	TStackRef<IHTMLInputElement> sibling;
+	TStackRef<IHTMLElement> choices;
+	TStackRef<IHTMLElement> found;
+	TStackRef<IHTMLElement> inside;
+	TStackRef<IHTMLDOMChildrenCollection> saved;
+	TStackRef<ITritonAttributeSource> attributes;
+	TStackRef<ITritonAttributeNameSnapshot> names;
+	CStackBSTR original;
+	CStackBSTR before;
+	CStackBSTR after;
+	CStackBSTR markup;
+	CStackBSTR read;
+	CStackBSTR id(L"label");
+	CStackBSTR key(L"updated.id");
+	CStackBSTR title(L"caption");
+	CStackBSTR data(L"data-field");
+	VARIANT value = {VT_BSTR};
+	VARIANT_BOOL state;
+	LONG count;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&document));
+	Check(document.QueryInterface(&mode));
+	Check(document.QueryInterface(&dom));
+	Check(document.QueryInterface(&authored));
+	Check(document.QueryInterface(&persist));
+	Check(authored->CopyAuthoredMarkup(&before, &original));
+	Check(dom->createDocumentFragment(&fragment));
+	Check(fragment.QueryInterface(&root));
+	Check(fragment.QueryInterface(&ids));
+	Check(fragment.QueryInterface(&query));
+	Check(FindField(dom, L"panel", &source));
+	Check(source->cloneNode(VARIANT_TRUE, &panel));
+	Check(panel.QueryInterface(&top));
+	Check(top->put_title(CStackBSTR(L"before")));
+	Check(root->appendChild(panel, &result));
+	result.Release();
+	Check(FindField(ids, L"sibling", &sibling));
+	Check(sibling->put_value(CStackBSTR(L"edited")));
+	Check(FindField(ids, L"protected", &choices));
+	VerifyShell(E_ACCESSDENIED == choices->put_innerHTML(CStackBSTR(L"<option>two</option>")));
+	VerifyShell(E_ACCESSDENIED == choices->put_innerText(title));
+	Check(top->put_title(title));
+	VerifyShell(S_OK == top->get_title(&read) && !lstrcmpW(read, title));
+	read.Clear();
+	Check(ids->getElementById(id, &label));
+	VerifyShell(label);
+	Check(query->querySelectorAll(CStackBSTR(L"#panel, #label"), &saved));
+	Check(fragment->createElement(CStackBSTR(L"div"), &duplicate));
+	Check(duplicate->put_id(id));
+	Check(duplicate.QueryInterface(&child));
+	Check(root->appendChild(child, &result));
+	result.Release();
+	Check(label->put_id(key));
+	VerifyShell(S_OK == ids->getElementById(key, &found) && found == static_cast<IHTMLElement*>(label));
+	found.Release();
+	VerifyShell(S_OK == ids->getElementById(id, &found) && found == static_cast<IHTMLElement*>(duplicate));
+	found.Release();
+	Check(label->put_className(CStackBSTR(L"ready")));
+	VerifyShell(S_OK == query->querySelector(CStackBSTR(L"#panel > .ready"), &found) && found == static_cast<IHTMLElement*>(label));
+	found.Release();
+	Check(label->put_title(title));
+	value.bstrVal = title;
+	Check(label->setAttribute(data, value, 0));
+	VerifyShell(S_OK == query->querySelector(CStackBSTR(L"[title=caption] > [data-field=caption]"), &found) && found == static_cast<IHTMLElement*>(label));
+	found.Release();
+	Check(label.QueryInterface(&attributes));
+	Check(attributes->GetAttributeNames(&names));
+	VerifyShell(S_OK == names->get_length(&count) && count == 4);
+	VerifyShell(S_OK == label->removeAttribute(data, 0, &state) && state);
+	VerifyShell(S_OK == query->querySelector(CStackBSTR(L"[data-field]"), &found) && !found);
+	VerifyShell(S_OK == names->get_length(&count) && count == 4);
+	names.Release();
+	Check(attributes->GetAttributeNames(&names));
+	VerifyShell(S_OK == names->get_length(&count) && count == 3);
+	Check(CheckFragmentChildren(dom, ids, label));
+	Check(CheckFragmentRollback(fragment, label, panel));
+	Check(ids->getElementById(CStackBSTR(L"inside"), &inside));
+	VerifyShell(inside && MatchAt(saved, 0, top) && MatchAt(saved, 1, label));
+	saved.Release();
+	Check(query->querySelectorAll(CStackBSTR(L"#inside"), &saved));
+	Check(label->put_innerHTML(CStackBSTR(L"<b id='inside'>replacement</b>")));
+	Check(ids->getElementById(CStackBSTR(L"inside"), &found));
+	VerifyShell(found && found != static_cast<IHTMLElement*>(inside) && MatchAt(saved, 0, inside));
+	found.Release();
+	VerifyShell(S_OK == dom->getElementById(key, &found) && !found);
+	Check(FindField(dom, L"dest", &destination));
+	Check(destination->appendChild(root, &result));
+	result.Release();
+	VerifyShell(S_OK == ids->getElementById(key, &found) && !found);
+	VerifyShell(S_OK == dom->getElementById(key, &found) && found == static_cast<IHTMLElement*>(label));
+	found.Release();
+	VerifyShell(S_OK == sibling->get_value(&read) && !lstrcmpW(read, L"edited"));
+	read.Clear();
+	VerifyShell(S_OK == sibling->get_defaultValue(&read) && !lstrcmpW(read, L"guest"));
+	read.Clear();
+	Check(label->put_innerText(title));
+	Check(root->appendChild(panel, &result));
+	result.Release();
+	Check(label->put_id(CStackBSTR(L"again")));
+	VerifyShell(S_OK == ids->getElementById(CStackBSTR(L"again"), &found) && found == static_cast<IHTMLElement*>(label));
+	found.Release();
+	VerifyShell(S_OK == ids->getElementById(key, &found) && !found);
+	Check(authored->CopyAuthoredMarkup(&after, &markup));
+	VerifyShell(!lstrcmpW(before, after) && !lstrcmpW(original, markup));
+	VerifyShell(S_FALSE == persist->IsDirty() && !GetModuleHandleW(L"chakra.dll"));
+	VerifyShell(S_OK == mode->queryCommandEnabled(CStackBSTR(L"Undo"), &state) && !state);
+	VerifyShell(S_OK == mode->queryCommandEnabled(CStackBSTR(L"Redo"), &state) && !state);
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	VerifyShell(FAILED(label->put_title(title)));
+	VerifyShell(FAILED(label->put_innerText(title)));
+	VerifyShell(FAILED(label->put_innerHTML(title)));
+	VerifyShell(FAILED(panel->appendChild(child, &result)) && !result);
+	wprintf(L"PASS fragment edit IDs, classes, attributes, snapshots, inert HTML, transfer, reuse, history and reload\n");
+
+Cleanup:
+	return hr;
+}
+
 static HRESULT TestFragmentQueries (IOleObject* control)
 {
 	static const WCHAR page[] = L"<!doctype html><div id='outside' class='part'></div><div id='dest'></div>"
@@ -7321,6 +7604,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	Check(TestNativeStyle(srObject));
 	Check(TestAttributeNames(srObject));
 	Check(TestFragmentQueries(srObject));
+	Check(TestFragmentEdits(srObject));
 	Check(TestCustomValidity(srObject, hwndChild));
 	Check(TestSelectSize(srObject, hwndChild));
 	Check(TestNativeSnapshots(srObject));
