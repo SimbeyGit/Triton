@@ -132,7 +132,13 @@ enum TritonElementEventKind
 	TritonEventToggle = 24,
 	TritonEventCommand = 25,
 	TritonEventCancel = 26,
-	TritonEventClose = 27
+	TritonEventClose = 27,
+	// Native motion on ordinary HTML elements in active Normal mode.
+	// Move bubbles. Enter and leave are non-bubbling and can be observed
+	// in capture. All three are noncancelable.
+	TritonEventPointerMove = 28,
+	TritonEventPointerEnter = 29,
+	TritonEventPointerLeave = 30
 };
 
 enum TritonElementEventOptions
@@ -212,8 +218,10 @@ enum TritonEventModifiers
 
 // Check available before using scalar details. Pointer coordinates are signed
 // client pixels in Triton's presentation window. button is the changed MK_*
-// button and buttons is the MK_* button mask after the change. repeat applies
-// to keydown. relatedTarget is the other focus endpoint. source identifies
+// button (zero for motion) and buttons is the current MK_* mask. A window
+// exit without coordinates omits TritonHasPointer. repeat applies to keydown.
+// relatedTarget is the opposite focus endpoint, the previous hit on enter
+// or the next hit on leave. It is NULL when unavailable. source identifies
 // the invoking element for a command or dialog transition when available.
 // Optional strings and elements are borrowed during the callback. inputType
 // describes an edit without revealing the inserted text.

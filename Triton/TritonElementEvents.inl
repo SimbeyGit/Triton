@@ -33,7 +33,10 @@ static PCWSTR ElementEventName (DWORD kind)
 		{TritonEventToggle, L"toggle"},
 		{TritonEventCommand, L"command"},
 		{TritonEventCancel, L"cancel"},
-		{TritonEventClose, L"close"}
+		{TritonEventClose, L"close"},
+		{TritonEventPointerMove, L"pointermove"},
+		{TritonEventPointerEnter, L"pointerenter"},
+		{TritonEventPointerLeave, L"pointerleave"}
 	};
 	for(UINT i = 0; i < ARRAYSIZE(names); ++i)
 	{
@@ -88,7 +91,39 @@ VOID CTritonDomEvent::CapturePointer (LPARAM point, WPARAM state)
 	mouse.present = true;
 }
 
-static VOID EventDetails (const CTritonDomEvent& event, TritonElementEventDetails& details)
+VOID CTritonDocument::PointerListeners::Change (DWORD kind, bool add)
+{
+	UINT* count;
+	switch(kind)
+	{
+	case TritonEventPointerMove:
+		count = &move;
+		break;
+	case TritonEventPointerEnter:
+		count = &enter;
+		break;
+	case TritonEventPointerLeave:
+		count = &leave;
+		break;
+	default:
+		return;
+	}
+	if(add)
+	{
+		++*count;
+	}
+	else
+	{
+		Assert(*count);
+		--*count;
+		if(!Active())
+		{
+			target = -1;
+		}
+	}
+}
+
+static VOID EventDetails (const CTritonDomEvent& event, DWORD kind, TritonElementEventDetails& details)
 {
 	if(event.key)
 	{
@@ -102,7 +137,10 @@ static VOID EventDetails (const CTritonDomEvent& event, TritonElementEventDetail
 		details.available |= TritonHasPointer | TritonHasModifiers;
 		details.clientX = static_cast<SHORT>(LOWORD(event.mouse.point));
 		details.clientY = static_cast<SHORT>(HIWORD(event.mouse.point));
-		details.button = MK_LBUTTON;
+		if(TritonEventPointerMove != kind && TritonEventPointerEnter != kind && TritonEventPointerLeave != kind)
+		{
+			details.button = MK_LBUTTON;
+		}
 		details.buttons = event.mouse.buttons;
 		details.modifiers = event.mouse.modifiers;
 	}
@@ -190,7 +228,7 @@ public:
 		if(extended)
 		{
 			TritonElementEventDetails details = {sizeof(details)};
-			EventDetails(event, details);
+			EventDetails(event, kind, details);
 			hr = extended->OnElementEvent2(&info, &details, &actions);
 		}
 		else
@@ -292,6 +330,7 @@ HRESULT CTritonDocument::ChangeElementListener (CTritonDomBinding& binding, DWOR
 	CheckNoTrace(document->m_domEvents.Add(editId, name, listener, capture, false, (options & TritonPassive) != 0));
 	listener->next = document->m_elementListeners;
 	document->m_elementListeners = listener.Detach();
+	document->m_pointerListeners.Change(kind, true);
 
 Cleanup:
 	return hr;
@@ -307,6 +346,7 @@ VOID CTritonDocument::RemoveElementListener (CNativeElementListener* listener)
 	if(*link)
 	{
 		*link = listener->next;
+		m_pointerListeners.Change(listener->kind, false);
 		listener->document = NULL;
 		m_domEvents.Remove(listener->editId, ElementEventName(listener->kind), listener, listener->Capture());
 		listener->Release();
@@ -317,6 +357,24 @@ VOID CTritonDocument::RemoveElementListener (CNativeElementListener* listener)
 // retired set before any external Release can observe partially published edits.
 CNativeElementListener* CTritonDocument::UnlinkElementListeners (const TArray<sysint>* mapping)
 {
+	if(!mapping)
+	{
+		m_pointerListeners.ResetTarget();
+	}
+	else if(m_pointerListeners.target >= 0)
+	{
+		// Follow a surviving node through a live rebuild, never a replacement
+		// with the same HTML id. Invalidate a pending move if the hit vanished.
+		sysint next = m_pointerListeners.target < mapping->Length() ? (*mapping)[m_pointerListeners.target] : -1;
+		if(next < 0)
+		{
+			m_pointerListeners.ResetTarget();
+		}
+		else
+		{
+			m_pointerListeners.target = next;
+		}
+	}
 	CNativeElementListener* retired = NULL;
 	CNativeElementListener** link = &m_elementListeners;
 	while(*link)
@@ -333,6 +391,7 @@ CNativeElementListener* CTritonDocument::UnlinkElementListeners (const TArray<sy
 		else
 		{
 			*link = entry->next;
+			m_pointerListeners.Change(entry->kind, false);
 			entry->document = NULL;
 			if(mapping)
 			{

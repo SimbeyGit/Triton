@@ -979,6 +979,10 @@ bool CTritonControl::RouteViewInput (HWND hwnd, UINT message, WPARAM keys, LPARA
 			const bool insidePicker = target->ReadFormPicker(picker) && InViewportRect(picker.rect, point.x * css, point.y * css);
 			if((!insidePicker && document->HandleDialogPointer(hit, message)) || target->m_srDocument != static_cast<CTritonDocument*>(document))
 			{
+				if(WM_MOUSEMOVE == message && target->m_srDocument == static_cast<CTritonDocument*>(document))
+				{
+					document->DispatchPointerMotion(-1, &position, keys);
+				}
 				if(WM_LBUTTONUP == message)
 				{
 					target->CancelSelectionDrag();
@@ -993,12 +997,23 @@ bool CTritonControl::RouteViewInput (HWND hwnd, UINT message, WPARAM keys, LPARA
 			m_viewHover = target;
 			if(previous)
 			{
-				previous->UpdatePointerStyles(WM_MOUSELEAVE, 0);
+				// Leaving the old viewport can call the host and retire the new one.
+				const ULONG_PTR load = target->m_nDocumentLoad;
+				if(!previous->UpdatePointer(WM_MOUSELEAVE, 0) || hwnd != m_hwnd ||
+					m_viewHover != target || load != target->m_nDocumentLoad)
+				{
+					result = 0;
+					return true;
+				}
 			}
 		}
 		if((!target->m_scrollDragElement && target->HandleViewScrollbar(message, position)) ||
 			target->HandleElementScrollbar(message, position))
 		{
+			if(WM_MOUSEMOVE == message && target->m_srDocument)
+			{
+				target->m_srDocument->DispatchPointerMotion(-1, &position, keys);
+			}
 			result = 0;
 			return true;
 		}

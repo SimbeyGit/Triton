@@ -2645,6 +2645,291 @@ Cleanup:
 	return hr;
 }
 
+class CMotionSink : public CBaseUnknown, public ITritonElementEventSink2
+{
+	struct Sample
+	{
+		DWORD kind;
+		DWORD phase;
+		WCHAR target;
+		WCHAR related;
+	};
+
+	Sample m_log[32];
+	LPARAM m_point;
+	WPARAM m_keys;
+
+	static WCHAR Name (IHTMLElement* element)
+	{
+		if(!element)
+		{
+			return 0;
+		}
+		if(HostElementId(element, L"list"))
+		{
+			return L'L';
+		}
+		if(HostElementId(element, L"a"))
+		{
+			return L'A';
+		}
+		return HostElementId(element, L"b") ? L'B' : L'?';
+	}
+
+public:
+	UINT count;
+	bool failed;
+	bool replace;
+	bool stop;
+
+	CMotionSink () : m_point(0), m_keys(0), count(0), failed(false), replace(false), stop(false)
+	{
+	}
+
+	IMP_BASE_UNKNOWN
+	BEGIN_UNK_MAP
+		UNK_INTERFACE(ITritonElementEventSink)
+		UNK_INTERFACE(ITritonElementEventSink2)
+	END_UNK_MAP
+
+	VOID Move (HWND window, LPARAM point, WPARAM keys = 0)
+	{
+		m_point = point;
+		m_keys = keys;
+		SendMessageW(window, point ? WM_MOUSEMOVE : WM_MOUSELEAVE, keys, point);
+	}
+
+	bool Saw (UINT i, DWORD kind, WCHAR target, WCHAR related = 0, DWORD phase = TritonPhaseCapture) const
+	{
+		return !failed && i < count && m_log[i].kind == kind && m_log[i].phase == phase &&
+			m_log[i].target == target && m_log[i].related == related;
+	}
+
+	IFACEMETHODIMP OnElementEvent (const TritonElementEvent*, DWORD*)
+	{
+		failed = true;
+		return E_UNEXPECTED;
+	}
+
+	IFACEMETHODIMP OnElementEvent2 (const TritonElementEvent* info, const TritonElementEventDetails* data, DWORD* actions)
+	{
+		HRESULT hr = S_OK;
+		VerifyShell(count < ARRAYSIZE(m_log) && HostElementId(info->currentTarget, L"list"));
+		VerifyShell(TritonOriginPointer == info->origin && (info->state & TritonTrusted));
+		VerifyShell(!(info->state & (TritonCancelable | TritonDefaultPrevented)));
+		VerifyShell(!!(info->state & TritonBubbles) == (TritonEventPointerMove == info->kind));
+		VerifyShell(!data->button && !!(data->available & TritonHasPointer) == !!m_point);
+		if(m_point)
+		{
+			VerifyShell(data->clientX == (SHORT)LOWORD(m_point) && data->clientY == (SHORT)HIWORD(m_point));
+			VerifyShell(data->buttons == (m_keys & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON | MK_XBUTTON1 | MK_XBUTTON2)));
+			VerifyShell((data->available & TritonHasModifiers) && !!(data->modifiers & TritonModifierShift) == !!(m_keys & MK_SHIFT));
+			VerifyShell(!!(data->modifiers & TritonModifierControl) == !!(m_keys & MK_CONTROL));
+		}
+		m_log[count].kind = info->kind;
+		m_log[count].phase = info->phase;
+		m_log[count].target = Name(info->target);
+		m_log[count].related = Name(data->relatedTarget);
+		++count;
+		*actions = TritonPreventDefault;
+		if(stop && TritonEventPointerMove == info->kind)
+		{
+			*actions |= TritonStopPropagation;
+		}
+		if(replace && TritonEventPointerEnter == info->kind && HostElementId(info->target, L"a"))
+		{
+			replace = false;
+			Check(info->target->put_outerHTML(CStackBSTR(L"<div id='a'></div>")));
+		}
+
+	Cleanup:
+		if(FAILED(hr))
+		{
+			failed = true;
+		}
+		return hr;
+	}
+};
+
+static HRESULT CheckMotionOrder (HWND window, IHTMLDocument3* dom, CMotionSink* sink, LPARAM a, LPARAM b, bool styled)
+{
+	HRESULT hr;
+	TStackRef<IHTMLElement> item;
+	TStackRef<ITritonElementMatcher> matcher;
+	VARIANT_BOOL hit;
+	LONG width;
+	Check(FindField(dom, L"a", &item));
+	Check(item.QueryInterface(&matcher));
+	sink->Move(window, a);
+	SendMessageW(window, WM_PAINT, 0, 0);
+	VerifyShell(S_OK == matcher->Matches(CStackBSTR(L":hover"), &hit) && hit);
+	VerifyShell(S_OK == item->get_offsetWidth(&width) && width == (styled ? 120 : 80));
+	sink->Move(window, a + 1, MK_SHIFT | MK_RBUTTON);
+	sink->Move(window, b);
+	SendMessageW(window, WM_PAINT, 0, 0);
+	VerifyShell(S_OK == matcher->Matches(CStackBSTR(L":hover"), &hit) && !hit);
+	VerifyShell(S_OK == item->get_offsetWidth(&width) && 80 == width);
+	sink->Move(window, 0);
+	sink->Move(window, 0);
+	VerifyShell(12 == sink->count && !sink->failed);
+	VerifyShell(sink->Saw(0, TritonEventPointerEnter, L'L', 0, TritonPhaseTarget));
+	VerifyShell(sink->Saw(1, TritonEventPointerEnter, L'A'));
+	VerifyShell(sink->Saw(2, TritonEventPointerMove, L'A'));
+	VerifyShell(sink->Saw(3, TritonEventPointerMove, L'A', 0, TritonPhaseBubble));
+	VerifyShell(sink->Saw(4, TritonEventPointerMove, L'A'));
+	VerifyShell(sink->Saw(5, TritonEventPointerMove, L'A', 0, TritonPhaseBubble));
+	VerifyShell(sink->Saw(6, TritonEventPointerLeave, L'A', L'B'));
+	VerifyShell(sink->Saw(7, TritonEventPointerEnter, L'B', L'A'));
+	VerifyShell(sink->Saw(8, TritonEventPointerMove, L'B'));
+	VerifyShell(sink->Saw(9, TritonEventPointerMove, L'B', 0, TritonPhaseBubble));
+	VerifyShell(sink->Saw(10, TritonEventPointerLeave, L'B'));
+	VerifyShell(sink->Saw(11, TritonEventPointerLeave, L'L', 0, TritonPhaseTarget));
+	wprintf(L"PASS pointer motion %s, sibling order, related targets, capture, bubbling, buttons and viewport exit\n",
+		styled ? L"with hover CSS" : L"without hover CSS");
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT TestPointerMotion (IOleObject* control, HWND window, bool styled)
+{
+#define MOTION_PAGE L"<!doctype html><style>body{margin:0}#a,#b{width:80px;height:36px;background:teal}"
+#define MOTION_ROWS L"#pad{height:40px}#end{height:1200px}</style><div id='pad'></div>" \
+	L"<div id='list'><div id='a'></div><div id='b'></div></div><dialog id='modal'>Busy</dialog><div id='end'></div>"
+	static const WCHAR hover[] = MOTION_PAGE L"#a:hover,#b:hover{width:120px}" MOTION_ROWS;
+	static const WCHAR plain[] = MOTION_PAGE MOTION_ROWS;
+#undef MOTION_PAGE
+#undef MOTION_ROWS
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> dispatch;
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<IHTMLWindow2> view;
+	TStackRef<ITritonElementEvents> events;
+	TStackRef<ITritonHtmlDialogElement> modal;
+	TStackRef<ITritonAuthoredMarkup> authored;
+	TStackRef<IPersistStreamInit> persist;
+	TStackRef<CActivationSink> press;
+	TStackRef<CMotionSink> sink;
+	TStackRef<CMotionSink> once;
+	CStackBSTR before;
+	CStackBSTR original;
+	CStackBSTR after;
+	CStackBSTR saved;
+	VARIANT_BOOL state;
+	LPARAM a;
+	LPARAM b;
+	UINT count;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(styled ? hover : plain, styled ? ARRAYSIZE(hover) - 1 : ARRAYSIZE(plain) - 1, L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&document));
+	Check(dispatch.QueryInterface(&dom));
+	Check(dispatch.QueryInterface(&authored));
+	Check(dispatch.QueryInterface(&persist));
+	Check(authored->CopyAuthoredMarkup(&before, &original));
+	Check(FindField(dom, L"list", &events));
+	Check(FindField(dom, L"modal", &modal));
+	Check(document->get_parentWindow(&view));
+	Check(view->scrollTo(0, 36));
+	PumpHostEvents();
+	press.Attach(__new CActivationSink);
+	CheckAlloc(press);
+	Check(ActivationPoint(document, dom, window, L"a", press));
+	a = press->point;
+	VerifyShell(HIWORD(a) < 32);
+	Check(ActivationPoint(document, dom, window, L"b", press));
+	b = press->point;
+	sink.Attach(__new CMotionSink);
+	CheckAlloc(sink);
+	Check(events->AddEventListener(TritonEventPointerEnter, sink, TritonCapture));
+	Check(events->AddEventListener(TritonEventPointerLeave, sink, TritonCapture));
+	Check(events->AddEventListener(TritonEventPointerMove, sink, TritonCapture));
+	Check(events->AddEventListener(TritonEventPointerMove, sink, 0));
+	VerifyShell(S_FALSE == events->AddEventListener(TritonEventPointerMove, sink, 0));
+	Check(CheckMotionOrder(window, dom, sink, a, b, styled));
+	if(styled)
+	{
+		goto Cleanup;
+	}
+
+	sink->count = 0;
+	Check(events->AddEventListener(TritonEventPointerDown, press, 0));
+	Check(events->AddEventListener(TritonEventPointerUp, press, 0));
+	Check(events->AddEventListener(TritonEventClick, press, TritonCapture));
+	Check(events->AddEventListener(TritonEventClick, press, 0));
+	sink->Move(window, b);
+	SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, b);
+	sink->Move(window, b, MK_LBUTTON);
+	SendMessageW(window, WM_LBUTTONUP, 0, b);
+	VerifyShell(1 == press->down && 1 == press->up && 1 == press->clicks && !press->failed);
+	SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, b);
+	sink->Move(window, MAKELPARAM(-4, HIWORD(b)), MK_CONTROL | MK_LBUTTON | MK_MBUTTON);
+	VerifyShell(8 == sink->count && sink->Saw(6, TritonEventPointerLeave, L'B'));
+	VerifyShell(window == GetCapture() && ReleaseCapture());
+	SendMessageW(window, WM_LBUTTONUP, 0, b);
+	sink->Move(window, 0);
+	VerifyShell(8 == sink->count && !sink->failed);
+	VerifyShell(1 == press->clicks && !press->failed);
+	wprintf(L"PASS pointer motion scrolled coordinates, held button, single click and capture loss\n");
+
+	sink->count = 0;
+	sink->stop = true;
+	sink->Move(window, a);
+	VerifyShell(3 == sink->count && sink->Saw(2, TritonEventPointerMove, L'A'));
+	sink->stop = false;
+	Check(events->RemoveEventListener(TritonEventPointerMove, sink, TritonCapture));
+	Check(events->RemoveEventListener(TritonEventPointerMove, sink, 0));
+	VerifyShell(S_FALSE == events->RemoveEventListener(TritonEventPointerMove, sink, 0));
+	sink->Move(window, a);
+	VerifyShell(3 == sink->count);
+	once.Attach(__new CMotionSink);
+	CheckAlloc(once);
+	Check(events->AddEventListener(TritonEventPointerMove, once, TritonOnce | TritonPassive));
+	once->Move(window, a);
+	once->Move(window, a);
+	VerifyShell(1 == once->count && once->Saw(0, TritonEventPointerMove, L'A', 0, TritonPhaseBubble));
+	Check(events->AddEventListener(TritonEventPointerMove, sink, 0));
+	Check(modal->ShowModal());
+	SendMessageW(window, WM_PAINT, 0, 0);
+	sink->Move(window, b);
+	VerifyShell(3 == sink->count && !sink->failed);
+	Check(modal->Close(NULL));
+	SendMessageW(window, WM_PAINT, 0, 0);
+	wprintf(L"PASS pointer motion stop propagation, passive once, removal and modal exclusion\n");
+
+	sink->count = 0;
+	sink->replace = true;
+	Check(ActivationPoint(document, dom, window, L"a", press));
+	a = press->point;
+	sink->Move(window, a);
+	VerifyShell(!sink->replace && 2 == sink->count && sink->Saw(1, TritonEventPointerEnter, L'A'));
+	SendMessageW(window, WM_PAINT, 0, 0);
+	sink->Move(window, a);
+	VerifyShell(5 == sink->count && sink->Saw(3, TritonEventPointerEnter, L'A'));
+	VerifyShell(sink->Saw(4, TritonEventPointerMove, L'A', 0, TritonPhaseBubble));
+	Check(authored->CopyAuthoredMarkup(&after, &saved));
+	VerifyShell(!lstrcmpW(before, after) && !lstrcmpW(original, saved));
+	VerifyShell(S_FALSE == persist->IsDirty() && !GetModuleHandleW(L"chakra.dll"));
+	VerifyShell(S_OK == document->queryCommandEnabled(CStackBSTR(L"Undo"), &state) && !state);
+	VerifyShell(S_OK == document->queryCommandEnabled(CStackBSTR(L"Redo"), &state) && !state);
+	count = sink->count;
+	Check(loader->LoadHtml(SLP(plain), L"about:blank"));
+	PumpHostEvents();
+	sink->Move(window, 0);
+	sink->Move(window, a);
+	VerifyShell(count == sink->count && !sink->failed);
+	VerifyShell(FAILED(events->AddEventListener(TritonEventPointerMove, sink, 0)));
+	wprintf(L"PASS pointer motion same-ID replacement during enter, reload, source and editor history\n");
+
+Cleanup:
+	return hr;
+}
+
 static HRESULT TestClassList (IHTMLDocument3* dom, IHTMLElement* tile, ITritonClassList* classes)
 {
 	HRESULT hr;
@@ -5459,6 +5744,8 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	VerifyShell(srObject->DoVerb(OLEIVERB_UIACTIVATE, NULL, NULL, 0, NULL, NULL) == S_OK);
 	Check(srWindow->GetWindow(&hwndChild));
 	Check(TestElementPress(srObject, hwndChild));
+	Check(TestPointerMotion(srObject, hwndChild, false));
+	Check(TestPointerMotion(srObject, hwndChild, true));
 	Check(TestNativeStyle(srObject));
 	Check(TestCustomValidity(srObject, hwndChild));
 	Check(TestSelectSize(srObject, hwndChild));

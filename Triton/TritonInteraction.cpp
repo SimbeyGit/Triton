@@ -235,6 +235,106 @@ sysint CTritonDocument::FindDomIdentity (ULONG identity) const
 	return -1;
 }
 
+// Snapshot edit IDs, not element indices. A listener can rebuild the live
+// tree between two boundary events, even while updating a tooltip.
+static HRESULT PointerPath (CTritonTextContent* content, sysint hit, sysint modal, TArray<ULONG>& path)
+{
+	HRESULT hr = S_OK;
+	while(hit >= 0)
+	{
+		const TritonStyledElement& element = content->GetElement(hit);
+		Check(path.Append(element.editId));
+		if(hit == modal)
+		{
+			break;
+		}
+		hit = element.iParent;
+	}
+
+Cleanup:
+	return hr;
+}
+
+bool CTritonDocument::DispatchPointerMotion (sysint hit, const LPARAM* point, WPARAM keys)
+{
+	PointerListeners& listeners = m_pointerListeners;
+	if(!listeners.Active())
+	{
+		return true;
+	}
+	if(!IsNativeDomActive())
+	{
+		listeners.ResetTarget();
+		return true;
+	}
+	TStackRef<CTritonDocument> self(this);
+	TStackRef<CTritonControl> control(m_pControl);
+	const HWND window = control->PresentationWindow();
+	const ULONG_PTR load = control->m_nDocumentLoad;
+	const ULONG generation = m_domGeneration;
+	const ULONG serial = ++listeners.serial;
+	const sysint previous = listeners.target;
+	if(!IsOrdinaryTarget(hit))
+	{
+		hit = -1;
+	}
+	listeners.target = hit;
+	if(previous != hit && (listeners.enter || listeners.leave))
+	{
+		TArray<ULONG> from;
+		TArray<ULONG> to;
+		const sysint modal = ModalDialog();
+		if(FAILED(PointerPath(m_srTextContent, previous, modal, from)) ||
+			FAILED(PointerPath(m_srTextContent, hit, modal, to)))
+		{
+			return true;
+		}
+		sysint exits = from.Length();
+		sysint entries = to.Length();
+		while(exits && entries && from[exits - 1] == to[entries - 1])
+		{
+			--exits;
+			--entries;
+		}
+		// Leave inside out, then enter outside in. The common ancestors
+		// observe capture without becoming boundary targets themselves.
+		for(sysint i = 0; i < exits + entries; ++i)
+		{
+			const bool leave = i < exits;
+			if(leave ? !listeners.leave : !listeners.enter)
+			{
+				continue;
+			}
+			const ULONG id = leave ? from[i] : to[entries - 1 - (i - exits)];
+			const sysint element = FindDomIdentity(id);
+			if(!IsOrdinaryTarget(element))
+			{
+				continue;
+			}
+			CTritonDomEvent event(leave ? L"pointerleave" : L"pointerenter", TritonEventPointer, false, false);
+			event.related = leave ? (to.Length() ? to[0] : 0) : (from.Length() ? from[0] : 0);
+			if(point)
+			{
+				event.CapturePointer(*point, keys);
+			}
+			DispatchDomEvent(element, event);
+			if(serial != listeners.serial || !control->IsCurrentPress(this, window, load, generation) || !IsNativeDomActive())
+			{
+				return false;
+			}
+		}
+	}
+	// The publication path remaps the hit or retires it on removal.
+	if(point && listeners.move && IsOrdinaryTarget(listeners.target))
+	{
+		CTritonDomEvent move(L"pointermove", TritonEventPointer, true, false);
+		move.CapturePointer(*point, keys);
+		DispatchDomEvent(listeners.target, move);
+		return serial == listeners.serial && control->IsCurrentPress(this, window, load, generation) && IsNativeDomActive();
+	}
+	return true;
+}
+
 sysint CTritonDocument::FocusedDomElement () const
 {
 	return FindDomIdentity(m_pointerState.focused);

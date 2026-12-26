@@ -863,6 +863,10 @@ HRESULT CTritonControl::DeactivateInPlace ()
 HRESULT CTritonControl::DeactivateUI ()
 {
 	HRESULT hr = S_OK;
+	if(m_srDocument)
+	{
+		m_srDocument->m_pointerListeners.ResetTarget();
+	}
 	if(m_fUIActive)
 	{
 		m_fUIActive = false;
@@ -1067,13 +1071,24 @@ bool CTritonControl::SelectWordAtPoint (LPARAM point)
 	return true;
 }
 
-VOID CTritonControl::UpdatePointerStyles (UINT message, LPARAM point)
+// Share the hit test with CSS, but also track native motion on plain pages.
+// A false result means a callback superseded the input being processed.
+bool CTritonControl::UpdatePointer (UINT message, LPARAM point, WPARAM keys)
 {
-	if(!m_srDocument || (!m_srDocument->GetTextContent()->HasPointerRules() && !m_srDocument->GetTextContent()->HasWindowlessForms()))
+	if(!m_srDocument)
 	{
-		return;
+		return true;
 	}
 	CTritonTextContent* content = m_srDocument->GetTextContent();
+	const bool style = content->HasPointerRules() || content->HasWindowlessForms();
+	const bool motion = WM_MOUSEMOVE == message || WM_MOUSELEAVE == message;
+	if(!style && !m_srDocument->m_pointerListeners.Active())
+	{
+		m_srDocument->m_pointerState.hovered = 0;
+		m_srDocument->m_pointerState.active = 0;
+		return true;
+	}
+	sysint hit = -1;
 	TritonPointerState state = m_srDocument->m_pointerState;
 	if(WM_MOUSELEAVE == message)
 	{
@@ -1093,10 +1108,10 @@ VOID CTritonControl::UpdatePointerStyles (UINT message, LPARAM point)
 			TRACKMOUSEEVENT tracking = {sizeof(tracking), TME_LEAVE, PresentationWindow(), 0};
 			TrackMouseEvent(&tracking);
 			bool text;
-			sysint index = m_renderer.ElementAtPoint(content, at.x, at.y, &text);
-			if(index >= 0)
+			hit = m_renderer.ElementAtPoint(content, at.x, at.y, &text);
+			if(hit >= 0)
 			{
-				state.hovered = content->GetElement(index).editId;
+				state.hovered = content->GetElement(hit).editId;
 			}
 		}
 		if(WM_LBUTTONDOWN == message || WM_LBUTTONDBLCLK == message)
@@ -1111,8 +1126,12 @@ VOID CTritonControl::UpdatePointerStyles (UINT message, LPARAM point)
 	if(!(state == m_srDocument->m_pointerState))
 	{
 		m_srDocument->m_pointerState = state;
-		InvalidatePresentation();
+		if(style)
+		{
+			InvalidatePresentation();
+		}
 	}
+	return !motion || m_srDocument->DispatchPointerMotion(hit, WM_MOUSEMOVE == message ? &point : NULL, keys);
 }
 
 VOID CTritonControl::CancelSelectionDrag ()
@@ -1903,7 +1922,7 @@ LRESULT CTritonControl::HandleViewInput (CTritonControl* pControl, HWND hwnd, UI
 			{
 				return 0;
 			}
-			pControl->UpdatePointerStyles(uMsg, lParam);
+			pControl->UpdatePointer(uMsg, lParam);
 			if(pControl->m_inlineSpelling)
 			{
 				pControl->m_inlineSpelling->CancelMenu();
@@ -2016,11 +2035,15 @@ LRESULT CTritonControl::HandleViewInput (CTritonControl* pControl, HWND hwnd, UI
 		TStackRef<CTritonControl> pickerOwner(pControl);
 		if(pControl && pControl->HandleFormPickerPointer(uMsg, lParam))
 		{
+			if(WM_MOUSEMOVE == uMsg && pControl->m_srDocument)
+			{
+				pControl->m_srDocument->DispatchPointerMotion(-1, &lParam, wParam);
+			}
 			return 0;
 		}
-		if(pControl)
+		if(pControl && !pControl->UpdatePointer(uMsg, lParam, wParam))
 		{
-			pControl->UpdatePointerStyles(uMsg, lParam);
+			return 0;
 		}
 		if(WM_MOUSELEAVE == uMsg)
 		{
@@ -2145,7 +2168,7 @@ LRESULT CTritonControl::HandleViewInput (CTritonControl* pControl, HWND hwnd, UI
 	{
 		if(pControl)
 		{
-			pControl->UpdatePointerStyles(uMsg, lParam);
+			pControl->UpdatePointer(uMsg, lParam);
 			if(WM_CANCELMODE == uMsg)
 			{
 				pControl->CloseFormPicker();

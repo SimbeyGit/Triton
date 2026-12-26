@@ -450,6 +450,43 @@ static void SetSelectSize (CSink* sink, const TritonElementEvent*)
 	REQUIRE((1 == sink->count ? S_OK : E_ACCESSDENIED) == hr);
 }
 
+static void VerifyNativeMotion (View& view, bool mixed)
+{
+	Element row(view.dom, L"motion");
+	TStackRef<IHTMLElement2> geometry;
+	TStackRef<IHTMLRect> rect;
+	TStackRef<CSink> sink;
+	POINT at;
+	REQUIRE(S_OK == row.html.QueryInterface(&geometry));
+	REQUIRE(S_OK == geometry->getBoundingClientRect(&rect));
+	REQUIRE(S_OK == rect->get_left(&at.x) && S_OK == rect->get_top(&at.y));
+	sink.Attach(__new CSink);
+	sink->target = row.html;
+	row.Add(TritonEventPointerEnter, sink);
+	row.Add(TritonEventPointerMove, sink);
+	row.Add(TritonEventPointerLeave, sink);
+	HWND control = view.Control();
+	SendMessageW(control, WM_MOUSEMOVE, 0, MAKELPARAM(at.x + 4, at.y + 4));
+	REQUIRE(2 == sink->count && TritonEventPointerMove == sink->kind);
+	REQUIRE(TritonOriginPointer == sink->origin && !(sink->state & TritonCancelable));
+	SendMessageW(control, WM_MOUSELEAVE, 0, 0);
+	REQUIRE(3 == sink->count && TritonEventPointerLeave == sink->kind);
+	row.Remove(TritonEventPointerEnter, sink);
+	row.Remove(TritonEventPointerMove, sink);
+	row.Remove(TritonEventPointerLeave, sink);
+	if(mixed)
+	{
+		view.CheckValue(L"moved");
+		REQUIRE(S_OK == view.text->put_value(CStackBSTR(L"initial")));
+	}
+	else
+	{
+		view.CheckValue(L"initial");
+		view.CheckDenied(1);
+	}
+	wprintf(L"PASS pointer motion original sink and script authorization\n");
+}
+
 static void VerifySelectSize (View& view, bool mixed)
 {
 	Element line(view.dom, L"line");
@@ -611,10 +648,13 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 static void NativeDom (IClassFactory* factory, bool mixed)
 {
 	static const char markup[] = FORM
+		"<div id='motion' style='width:80px;height:24px;background:teal'></div>"
 		"<div id='markup'></div><table><tbody id='rows'></tbody></table>"
 		"<style id='css'>.wide{width:123px}</style><div id='line'><b>A</b>old<i>B</i></div>"
 		"<select id='sizes'><option>A</option></select>"
 		"<dialog id='shared'></dialog><script>var line=document.getElementById('line');"
+		"document.getElementById('motion').addEventListener('pointermove',function(e){"
+		"document.getElementById('text').value=e.isTrusted?'moved':'unexpected';});"
 		"function tritonCommand(x){"
 		"if(x==='sizes'){var list=document.getElementById('sizes');"
 		"try{list.setAttribute('size','9');}catch(err){}"
@@ -654,6 +694,7 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 	REQUIRE(S_OK == view.dom.QueryInterface(&authored));
 	REQUIRE(S_OK == view.dom.QueryInterface(&persist));
 	REQUIRE(S_OK == authored->CopyAuthoredMarkup(&root, &source));
+	VerifyNativeMotion(view, mixed);
 	VerifyTextNode(view);
 	VerifyAttributes(view);
 	VerifyStyle(view);

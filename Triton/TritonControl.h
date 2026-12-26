@@ -253,7 +253,7 @@ private:
 	sysint WindowlessFormAtPoint (LPARAM point, sysint& target, sysint& label) const;
 	sysint FindDisclosureTabStop (sysint previous, bool backward);
 	sysint LinkAtPoint (LPARAM point) const;
-	VOID UpdatePointerStyles (UINT message, LPARAM point);
+	bool UpdatePointer (UINT message, LPARAM point, WPARAM keys = 0);
 	VOID CancelSelectionDrag ();
 	VOID StopSelectionScroll ();
 	VOID TrackSelectionScroll (LPARAM point);

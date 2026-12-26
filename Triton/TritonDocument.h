@@ -174,6 +174,36 @@ private:
 	HRESULT PrepareLiveEdit ();
 	CNativeElementListener* m_elementListeners;
 	bool m_retiringListeners;
+
+	// The last ordinary hit is independent of CSS hover and button capture.
+	struct PointerListeners
+	{
+		UINT move;
+		UINT enter;
+		UINT leave;
+		sysint target;
+		ULONG serial;
+
+		PointerListeners () : move(0), enter(0), leave(0), target(-1), serial(0)
+		{
+		}
+
+		bool Active () const
+		{
+			return move || enter || leave;
+		}
+
+		VOID ResetTarget ()
+		{
+			target = -1;
+			++serial;
+		}
+
+		VOID Change (DWORD kind, bool add);
+	} m_pointerListeners;
+
+	bool DispatchPointerMotion (sysint hit, const LPARAM* point, WPARAM keys);
+
 	VOID RemoveElementListener (CNativeElementListener* listener);
 	CNativeElementListener* UnlinkElementListeners (const TArray<sysint>* mapping);
 	static VOID ReleaseElementListeners (CNativeElementListener* listeners);
