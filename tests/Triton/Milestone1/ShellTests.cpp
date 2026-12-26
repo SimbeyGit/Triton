@@ -618,7 +618,7 @@ public:
 		VerifyShell(S_OK == output->get_innerHTML(&markup) && wcsstr(markup, L"<b>"));
 		markup.Clear();
 		VerifyShell(E_ACCESSDENIED == output->put_outerHTML(CStackBSTR(L"<script>blocked()</script>")));
-		VerifyShell(E_ACCESSDENIED == output->insertAdjacentText(placement, literal));
+		VerifyShell(S_OK == output->insertAdjacentText(placement, literal));
 		VerifyShell(E_ACCESSDENIED == style->put_innerText(literal));
 		VerifyShell(S_OK == output->put_innerText(1 == calls ? (BSTR)literal : NULL));
 		VerifyShell(S_OK == output->get_innerHTML(&markup));
@@ -739,6 +739,17 @@ static HRESULT TestChoiceLimit (IHTMLDocument2* document, IHTMLElement* output)
 	Check(parent->get_firstChild(&child));
 	VerifyShell(child);
 	Check(child.QueryInterface(&select));
+	{
+		TStackRef<IElementSelector> scope;
+		TStackRef<IHTMLDOMChildrenCollection> matches;
+		TStackRef<IHTMLElement> first;
+		Check(output->QueryInterface(&scope));
+		VerifyShell(HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA) == scope->querySelectorAll(CStackBSTR(L"*"), &matches) && !matches);
+		CStackBSTR expensive(L".a,.b,.c,.d,.e,.f,.g,.h,.i,.j,.k,.l,.m,.n,.o,.p");
+		VerifyShell(HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA) == scope->querySelector(expensive, &first) && !first);
+		VerifyShell(S_OK == scope->querySelector(CStackBSTR(L"option"), &first) && first);
+		wprintf(L"PASS selectors bound work and result size without partial output\n");
+	}
 	Check(select->put_selectedIndex(13));
 	Check(document->createElement(CStackBSTR(L"option"), &extra));
 	Check(extra.QueryInterface(&option));
@@ -1692,6 +1703,400 @@ Cleanup:
 	return hr;
 }
 
+static DWORD WINAPI WrongThreadSelector (void* data)
+{
+	TStackRef<IHTMLElement> result;
+	return static_cast<IDocumentSelector*>(data)->querySelector(CStackBSTR(L"body"), &result);
+}
+
+static bool MatchAt (IHTMLDOMChildrenCollection* list, LONG index, IHTMLElement* expected)
+{
+	TStackRef<IDispatch> item;
+	TStackRef<IHTMLElement> element;
+	return S_OK == list->item(index, &item) && item && S_OK == item.QueryInterface(&element) && element == expected;
+}
+
+static HRESULT TestSelectors (IHTMLDocument3* dom, IDocumentSelector* document)
+{
+	HRESULT hr;
+	TStackRef<IElementSelector> scope;
+	TStackRef<IHTMLElement> first;
+	TStackRef<IHTMLElement> second;
+	TStackRef<IHTMLElement> found;
+	TStackRef<IHTMLDOMChildrenCollection> list;
+	TStackRef<IHTMLDOMChildrenCollection> empty;
+	TStackRef<IHTMLDOMChildrenCollection> replaced;
+	TStackRef<IHTMLInputElement> box;
+	TStackRef<IDispatch> item;
+	TStackRef<IUnknown> enumeration;
+	TStackRef<IEnumVARIANT> iterator;
+	CStackBSTR selector(L".match");
+	CStackBSTR invalid;
+	VARIANT value = {0};
+	VARIANT arg = {VT_BSTR};
+	DISPPARAMS args = {&arg, NULL, 1, 0};
+	LPOLESTR name = L"querySelector";
+	DISPID id;
+	LONG n;
+	DWORD result;
+	HANDLE worker = NULL;
+	Check(FindField(dom, L"group", &scope));
+	Check(FindField(dom, L"first", &first));
+	Check(FindField(dom, L"second", &second));
+	Check(document->querySelector(selector, &found));
+	VerifyShell(HostElementId(found, L"outside"));
+	found.Release();
+	Check(scope->querySelector(CStackBSTR(L":scope > span[data-key='one']"), &found));
+	VerifyShell(found == static_cast<IHTMLElement*>(first));
+	found.Release();
+	VerifyShell(S_OK == scope->querySelector(CStackBSTR(L"#outside, #group"), &found) && !found);
+	Check(scope->querySelectorAll(CStackBSTR(L"#second, .match, #first"), &list));
+	VerifyShell(list && S_OK == list->get_length(&n) && n == 2);
+	VerifyShell(MatchAt(list, 0, first) && MatchAt(list, 1, second));
+	VerifyShell(S_OK == list->item(2, &item) && !item);
+	Check(list->get__newEnum(&enumeration));
+	Check(enumeration.QueryInterface(&iterator));
+	VerifyShell(S_OK == iterator->Next(1, &value, NULL) && value.vt == VT_DISPATCH);
+	VariantClear(&value);
+	Check(document->querySelectorAll(CStackBSTR(L".not-present"), &empty));
+	VerifyShell(empty && S_OK == empty->get_length(&n) && !n);
+	empty.Release();
+	VerifyShell(E_INVALIDARG == document->querySelectorAll(CStackBSTR(L"div, ["), &empty) && !empty);
+	VerifyShell(E_INVALIDARG == scope->querySelector(NULL, &found) && !found);
+	invalid.Attach(SysAllocStringLen(L"a\0b", 3));
+	VerifyShell(E_INVALIDARG == scope->querySelector(invalid, &found) && !found);
+	invalid.Clear();
+	invalid.Attach(SysAllocStringLen(NULL, 4097));
+	CheckAlloc(invalid);
+	VerifyShell(E_INVALIDARG == document->querySelector(invalid, &found) && !found);
+	worker = CreateThread(NULL, 0, WrongThreadSelector, document, 0, NULL);
+	VerifyShell(worker && WAIT_OBJECT_0 == WaitForSingleObject(worker, 5000));
+	VerifyShell(GetExitCodeThread(worker, &result) && RPC_E_WRONG_THREAD == static_cast<HRESULT>(result));
+	Check(scope->GetIDsOfNames(IID_NULL, &name, 1, LOCALE_USER_DEFAULT, &id));
+	arg.bstrVal = selector;
+	Check(scope->Invoke(id, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_METHOD, &args, &value, NULL, NULL));
+	VerifyShell(VT_DISPATCH == value.vt && value.pdispVal);
+	Check(value.pdispVal->QueryInterface(&found));
+	VerifyShell(found == static_cast<IHTMLElement*>(first));
+	VariantClear(&value);
+	found.Release();
+	Check(document->GetIDsOfNames(IID_NULL, &name, 1, LOCALE_USER_DEFAULT, &id));
+	Check(document->Invoke(id, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_METHOD, &args, &value, NULL, NULL));
+	VerifyShell(VT_DISPATCH == value.vt && value.pdispVal);
+	Check(value.pdispVal->QueryInterface(&found));
+	VerifyShell(HostElementId(found, L"outside"));
+	VariantClear(&value);
+	found.Release();
+	Check(FindField(dom, L"box", &box));
+	Check(box->put_checked(VARIANT_TRUE));
+	Check(document->querySelector(CStackBSTR(L"input:checked"), &found));
+	VerifyShell(HostElementId(found, L"box"));
+	found.Release();
+	Check(first->put_outerHTML(CStackBSTR(L"<span id='new' class='match'>Replacement</span>")));
+	Check(scope->querySelectorAll(selector, &replaced));
+	VerifyShell(S_OK == replaced->get_length(&n) && n == 2);
+	Check(FindField(dom, L"new", &found));
+	VerifyShell(MatchAt(replaced, 0, found) && MatchAt(replaced, 1, second));
+	VerifyShell(MatchAt(list, 0, first) && MatchAt(list, 1, second));
+	wprintf(L"PASS selectors scope, order, deduplication, Automation, state, invalid input, STA and static snapshots\n");
+
+Cleanup:
+	if(worker)
+	{
+		CloseHandle(worker);
+	}
+	VariantClear(&value);
+	return hr;
+}
+
+static HRESULT TestHostRange (IHTMLDocument3* dom, PCWSTR id)
+{
+	HRESULT hr;
+	TStackRef<ITritonTextControl> range;
+	TStackRef<IHTMLElement> element;
+	CStackBSTR backward(L"backward");
+	CStackBSTR direction;
+	LONG n;
+	LPOLESTR method = L"setSelectionRange";
+	LPOLESTR property = L"selectionDirection";
+	DISPID member;
+	VARIANT arguments[3] = {0};
+	VARIANT result = {0};
+	DISPPARAMS args = {arguments, NULL, 3, 0};
+	DISPPARAMS empty = {0};
+	Check(FindField(dom, id, &element));
+	Check(element.QueryInterface(&range));
+	Check(range->setSelectionRange(2, 99, backward));
+	VerifyShell(S_OK == range->get_selectionStart(&n) && 2 == n);
+	VerifyShell(S_OK == range->get_selectionEnd(&n) && 6 == n);
+	Check(range->get_selectionDirection(&direction));
+	VerifyShell(!lstrcmpW(direction, backward));
+	Check(range->put_selectionEnd(4));
+	Check(range->put_selectionStart(1));
+	VerifyShell(S_OK == range->get_selectionStart(&n) && 1 == n);
+	VerifyShell(S_OK == range->get_selectionEnd(&n) && 4 == n);
+	VerifyShell(E_INVALIDARG == range->setSelectionRange(0, 1, CStackBSTR(L"sideways")));
+	Check(element->GetIDsOfNames(IID_NULL, &property, 1, LOCALE_USER_DEFAULT, &member));
+	Check(element->Invoke(member, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYGET, &empty, &result, NULL, NULL));
+	VerifyShell(VT_BSTR == result.vt && !lstrcmpW(result.bstrVal, backward));
+	Check(range->put_selectionDirection(CStackBSTR(L"forward")));
+	direction.Clear();
+	VerifyShell(S_OK == range->get_selectionDirection(&direction) && !lstrcmpW(direction, L"forward"));
+	Check(element->GetIDsOfNames(IID_NULL, &method, 1, LOCALE_USER_DEFAULT, &member));
+	arguments[0].vt = VT_BSTR;
+	arguments[0].bstrVal = backward;
+	arguments[1].vt = VT_I4;
+	arguments[1].lVal = 5;
+	arguments[2].vt = VT_I4;
+	arguments[2].lVal = 3;
+	Check(element->Invoke(member, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_METHOD, &args, NULL, NULL, NULL));
+	Check(element->put_title(CStackBSTR(L"Range")));
+	VerifyShell(S_OK == range->get_selectionStart(&n) && 3 == n);
+	VerifyShell(S_OK == range->get_selectionEnd(&n) && 5 == n);
+	direction.Clear();
+	VerifyShell(S_OK == range->get_selectionDirection(&direction) && !lstrcmpW(direction, backward));
+	Check(range->put_selectionStart(8));
+	VerifyShell(S_OK == range->get_selectionStart(&n) && 6 == n);
+	VerifyShell(S_OK == range->get_selectionEnd(&n) && 6 == n);
+	args.cArgs = 2;
+	args.rgvarg = arguments + 1;
+	arguments[2].lVal = -1;
+	Check(element->Invoke(member, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_METHOD, &args, NULL, NULL, NULL));
+	VerifyShell(S_OK == range->get_selectionStart(&n) && 0 == n);
+	VerifyShell(S_OK == range->get_selectionEnd(&n) && 5 == n);
+	wprintf(L"PASS native range %ls, direction, clamping, Automation and live edit preservation\n", id);
+
+Cleanup:
+	VariantClear(&result);
+	return hr;
+}
+
+static HRESULT TestLiteralEdits (IHTMLDocument3* dom)
+{
+	HRESULT hr;
+	TStackRef<IHTMLElement> target;
+	TStackRef<IHTMLElement> holder;
+	TStackRef<IHTMLElement> protectedTag;
+	TStackRef<IHTMLDOMNode> node;
+	TStackRef<IHTMLDOMNode> removed;
+	TStackRef<IHTMLDOMNode> parent;
+	TStackRef<IHTMLDOMNode> child;
+	TStackRef<IHTMLDOMNode> blocked;
+	CStackBSTR title(L"Native & <literal>");
+	CStackBSTR read;
+	CStackBSTR markup;
+	Check(FindField(dom, L"target", &target));
+	Check(FindField(dom, L"holder", &holder));
+	Check(FindField(dom, L"css", &protectedTag));
+	Check(target->put_title(title));
+	Check(target->get_title(&read));
+	VerifyShell(!lstrcmpW(title, read));
+	Check(target->insertAdjacentText(CStackBSTR(L"beforebegin"), CStackBSTR(L"left")));
+	Check(target->insertAdjacentText(CStackBSTR(L"afterbegin"), CStackBSTR(L"<b>&")));
+	Check(target->insertAdjacentText(CStackBSTR(L"beforeend"), CStackBSTR(L"end")));
+	Check(target->insertAdjacentText(CStackBSTR(L"afterend"), CStackBSTR(L"right")));
+	Check(holder->get_innerHTML(&markup));
+	VerifyShell(markup && wcsstr(markup, L"left<span") && wcsstr(markup, L"&lt;b") &&
+		wcsstr(markup, L"&amp;<i>old</i>end</span>right"));
+	VerifyShell(E_INVALIDARG == target->insertAdjacentText(CStackBSTR(L"invalid"), title));
+	VerifyShell(E_ACCESSDENIED == protectedTag->insertAdjacentText(CStackBSTR(L"beforeend"), title));
+	Check(protectedTag.QueryInterface(&blocked));
+	VerifyShell(FAILED(blocked->removeNode(VARIANT_TRUE, &removed)) && !removed);
+	Check(target.QueryInterface(&node));
+	VerifyShell(E_NOTIMPL == node->removeNode(VARIANT_FALSE, &removed));
+	Check(node->removeNode(VARIANT_TRUE, &removed));
+	VerifyShell(removed == static_cast<IHTMLDOMNode*>(node));
+	VerifyShell(S_OK == node->get_parentNode(&parent) && !parent);
+	VerifyShell(S_OK == node->get_firstChild(&child) && child);
+	markup.Clear();
+	Check(holder->get_innerHTML(&markup));
+	VerifyShell(!lstrcmpW(markup, L"leftright"));
+	Check(holder.QueryInterface(&parent));
+	removed.Release();
+	Check(parent->appendChild(node, &removed));
+	VerifyShell(removed == static_cast<IHTMLDOMNode*>(node));
+	wprintf(L"PASS native literal adjacent text, title, deep removal, protected branches and reattachment\n");
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT TestSelectConfiguration (IHTMLDocument2* document, IHTMLDocument3* dom, IDocumentSelector* query)
+{
+	HRESULT hr;
+	TStackRef<IHTMLFormElement> form;
+	TStackRef<IHTMLSelectElement> select;
+	TStackRef<IHTMLOptionElement> first;
+	TStackRef<IHTMLOptionElement> second;
+	TStackRef<IHTMLElement3> own;
+	TStackRef<IHTMLElement3> group;
+	TStackRef<IHTMLElement> found;
+	TStackRef<IDispatch> options;
+	TStackRef<IHTMLElementCollection> collection;
+	TStackRef<IHTMLElement> detached;
+	TStackRef<IHTMLSelectElement> built;
+	TStackRef<IElementSelector> scope;
+	TStackRef<IHTMLDOMNode> child;
+	TStackRef<IHTMLDOMNode> parent;
+	TStackRef<IHTMLDOMNode> moved;
+	TStackRef<IHTMLDOMNode> option;
+	CStackBSTR type;
+	VARIANT_BOOL state;
+	LONG n;
+	Check(FindField(dom, L"settings", &form));
+	Check(FindField(dom, L"list", &select));
+	Check(FindField(dom, L"one", &first));
+	Check(FindField(dom, L"two", &second));
+	Check(first.QueryInterface(&own));
+	Check(FindField(dom, L"three", &group));
+	Check(select->get_options(&options));
+	Check(options.QueryInterface(&collection));
+	VerifyShell(S_OK == group->get_disabled(&state) && !state);
+	VerifyShell(S_OK == group->get_isDisabled(&state) && state);
+	Check(own->put_disabled(VARIANT_TRUE));
+	VerifyShell(S_OK == own->get_disabled(&state) && state);
+	Check(query->querySelector(CStackBSTR(L"#one:disabled"), &found));
+	VerifyShell(HostElementId(found, L"one"));
+	found.Release();
+	Check(own->put_disabled(VARIANT_FALSE));
+	Check(group->put_disabled(VARIANT_TRUE));
+	Check(group->put_disabled(VARIANT_FALSE));
+	VerifyShell(S_OK == group->get_isDisabled(&state) && state);
+	Check(select->put_multiple(VARIANT_TRUE));
+	VerifyShell(S_OK == select->get_multiple(&state) && state);
+	VerifyShell(S_OK == select->get_type(&type) && !lstrcmpW(type, L"select-multiple"));
+	Check(second->put_selected(VARIANT_TRUE));
+	VerifyShell(S_OK == first->get_selected(&state) && state);
+	VerifyShell(S_OK == second->get_selected(&state) && state);
+	Check(select->put_multiple(VARIANT_FALSE));
+	VerifyShell(S_OK == select->get_selectedIndex(&n) && 1 == n);
+	VerifyShell(S_OK == first->get_selected(&state) && !state);
+	Check(form->reset());
+	VerifyShell(S_OK == select->get_selectedIndex(&n) && 0 == n);
+	Check(select->put_multiple(VARIANT_TRUE));
+	Check(second->put_defaultSelected(VARIANT_TRUE));
+	Check(form->reset());
+	VerifyShell(S_OK == first->get_selected(&state) && state);
+	VerifyShell(S_OK == second->get_selected(&state) && state);
+	Check(select->put_length(6));
+	VerifyShell(S_OK == collection->get_length(&n) && 6 == n);
+	{
+		TStackRef<IHTMLOptionElement> blank;
+		CStackBSTR text;
+		Check(query->querySelector(CStackBSTR(L"#list > option:last-child"), &found));
+		VerifyShell(found);
+		Check(found.QueryInterface(&blank));
+		VerifyShell(S_OK == blank->get_index(&n) && 5 == n);
+		VerifyShell(S_OK == blank->get_text(&text) && !text.Length());
+		VerifyShell(S_OK == blank->get_selected(&state) && !state);
+		found.Release();
+	}
+	VerifyShell(E_INVALIDARG == select->put_length(-1));
+	VerifyShell(HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE) == select->put_length(4097));
+	VerifyShell(S_OK == select->get_length(&n) && 6 == n);
+	VerifyShell(S_OK == second->get_selected(&state) && state);
+	Check(group.QueryInterface(&option));
+	Check(collection->put_length(2));
+	VerifyShell(S_OK == select->get_length(&n) && 2 == n);
+	VerifyShell(S_OK == option->get_parentNode(&parent) && !parent);
+	VerifyShell(S_OK == group->get_isDisabled(&state) && !state);
+	VerifyShell(S_OK == second->get_index(&n) && 1 == n);
+	Check(select->put_length(0));
+	VerifyShell(S_OK == collection->get_length(&n) && !n);
+	Check(select->put_length(3));
+	VerifyShell(S_OK == select->get_selectedIndex(&n) && -1 == n);
+	Check(select->put_multiple(VARIANT_FALSE));
+	VerifyShell(S_OK == select->get_selectedIndex(&n) && !n);
+	Check(form->reset());
+	VerifyShell(S_OK == select->get_selectedIndex(&n) && !n);
+	Check(document->createElement(CStackBSTR(L"select"), &detached));
+	Check(detached.QueryInterface(&built));
+	Check(built->put_multiple(VARIANT_TRUE));
+	Check(built->put_length(2));
+	Check(detached.QueryInterface(&scope));
+	Check(scope->querySelector(CStackBSTR(L":scope > option"), &found));
+	VerifyShell(found);
+	own.Release();
+	Check(found.QueryInterface(&own));
+	Check(own->put_disabled(VARIANT_TRUE));
+	Check(FindField(dom, L"holder", &parent));
+	Check(detached.QueryInterface(&child));
+	Check(parent->appendChild(child, &moved));
+	VerifyShell(S_OK == built->get_multiple(&state) && state);
+	VerifyShell(S_OK == own->get_isDisabled(&state) && state);
+	Check(built->put_multiple(VARIANT_FALSE));
+	VerifyShell(S_OK == built->get_selectedIndex(&n) && 1 == n);
+	wprintf(L"PASS select configuration, mode changes, Reset, disabled groups, atomic resize and retained options\n");
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT TestNativeDiscovery (IOleObject* control)
+{
+	static const WCHAR html[] = L"<!doctype html><style id='css'>span{color:teal}</style>"
+		L"<span class='match' id='outside'>Outside</span><div id='group'>"
+		L"<span class='match' id='first' data-key='one'>First</span>"
+		L"<div><span class='match' id='second' hidden>Second</span></div></div>"
+		L"<input type='checkbox' id='box'><input id='field' value='abcdef'><textarea id='area'>abcdef</textarea>"
+		L"<div id='holder'><span id='target'><i>old</i></span></div>"
+		L"<form id='settings'><select id='list'><option id='one' selected>One</option>"
+		L"<optgroup label='Active'><option id='two'>Two</option></optgroup>"
+		L"<optgroup disabled><option id='three'>Three</option></optgroup><option>Four</option></select></form>";
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> document;
+	TStackRef<IHTMLDocument2> mode;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<IDocumentSelector> query;
+	TStackRef<ITritonAuthoredMarkup> authored;
+	TStackRef<IPersistStreamInit> persist;
+	TStackRef<IElementSelector> group;
+	TStackRef<IHTMLSelectElement> list;
+	TStackRef<ITritonTextControl> range;
+	TStackRef<IHTMLElement> found;
+	CStackBSTR before;
+	CStackBSTR source;
+	CStackBSTR after;
+	CStackBSTR saved;
+	VARIANT_BOOL enabled;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(html), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&document));
+	Check(document.QueryInterface(&dom));
+	Check(document.QueryInterface(&mode));
+	Check(document.QueryInterface(&query));
+	Check(document.QueryInterface(&authored));
+	Check(document.QueryInterface(&persist));
+	Check(authored->CopyAuthoredMarkup(&before, &source));
+	Check(TestSelectors(dom, query));
+	Check(TestHostRange(dom, L"field"));
+	Check(TestHostRange(dom, L"area"));
+	Check(TestLiteralEdits(dom));
+	Check(TestSelectConfiguration(mode, dom, query));
+	Check(authored->CopyAuthoredMarkup(&after, &saved));
+	VerifyShell(!lstrcmpW(before, after) && !lstrcmpW(source, saved));
+	VerifyShell(S_FALSE == persist->IsDirty() && !GetModuleHandleW(L"chakra.dll"));
+	VerifyShell(S_OK == mode->queryCommandEnabled(CStackBSTR(L"Undo"), &enabled) && !enabled);
+	VerifyShell(S_OK == mode->queryCommandEnabled(CStackBSTR(L"Redo"), &enabled) && !enabled);
+	Check(FindField(dom, L"group", &group));
+	Check(FindField(dom, L"list", &list));
+	VerifyShell(E_NOINTERFACE == list.QueryInterface(&range));
+	Check(FindField(dom, L"field", &range));
+	Check(loader->LoadHtml(SLP(L"<!doctype html><div id='group'></div>"), L"about:blank"));
+	PumpHostEvents();
+	VerifyShell(FAILED(group->querySelector(CStackBSTR(L"*"), &found)) && !found);
+	VerifyShell(FAILED(range->setSelectionRange(0, 1, NULL)));
+	VerifyShell(FAILED(list->put_length(3)) && FAILED(list->put_multiple(VARIANT_TRUE)));
+	wprintf(L"PASS discovery and compatibility operations preserve authored state and reject obsolete bindings\n");
+
+Cleanup:
+	return hr;
+}
+
 static HRESULT TestNativeText (IOleObject* control, HWND child)
 {
 	static const WCHAR html[] = L"<!doctype html><style id='css'>div{color:teal}</style>"
@@ -1926,7 +2331,7 @@ static HRESULT TestApplicationText (HWND parent, IHTMLDocument2* document, IHTML
 	VerifyShell(S_OK == output->get_innerText(&read) && !lstrcmpW(read, L"Ready"));
 	VerifyShell(E_ACCESSDENIED == output->put_innerHTML(literal));
 	VerifyShell(E_ACCESSDENIED == output->put_outerHTML(literal));
-	VerifyShell(E_ACCESSDENIED == output->insertAdjacentText(position, literal));
+	VerifyShell(S_OK == output->insertAdjacentText(position, literal));
 	VerifyShell(S_OK == output->put_className(literal));
 	VARIANT_BOOL removed;
 	VerifyShell(S_OK == output->removeAttribute(CStackBSTR(L"class"), 0, &removed) && removed);
@@ -2373,6 +2778,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	VerifyShell(srObject->DoVerb(OLEIVERB_INPLACEACTIVATE, NULL, srSite.StaticCast<IOleClientSite>(), 0, NULL, NULL) == S_OK);
 	VerifyShell(srObject->DoVerb(OLEIVERB_UIACTIVATE, NULL, NULL, 0, NULL, NULL) == S_OK);
 	Check(srWindow->GetWindow(&hwndChild));
+	Check(TestNativeDiscovery(srObject));
 	Check(TestNativeUI(srObject, hwndChild));
 	Check(TestNativeText(srObject, hwndChild));
 	Check(TestAutoMargins(srObject, srInPlace, hwndChild));

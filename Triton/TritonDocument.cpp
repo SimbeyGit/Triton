@@ -2689,14 +2689,19 @@ IFACEMETHODIMP CTritonDocument::GetTypeInfo (UINT index, LCID, ITypeInfo** resul
 
 IFACEMETHODIMP CTritonDocument::GetIDsOfNames (REFIID iid, LPOLESTR* names, UINT count, LCID, DISPID* ids)
 {
-	return TritonDispatchNames(__uuidof(DispHTMLDocument), iid, names, count, ids);
+	HRESULT hr = TritonDispatchNames(__uuidof(DispHTMLDocument), iid, names, count, ids);
+	if(DISP_E_UNKNOWNNAME == hr && !m_fragment)
+	{
+		hr = TritonDispatchNames(__uuidof(IDocumentSelector), iid, names, count, ids);
+	}
+	return hr;
 }
 
 IFACEMETHODIMP CTritonDocument::Invoke (DISPID member, REFIID iid, LCID, WORD flags, DISPPARAMS* arguments,
 	VARIANT* result, EXCEPINFO* exception, UINT* argumentError)
 {
 	HRESULT hr;
-	static const IID interfaces[] = {__uuidof(IHTMLDocument2), __uuidof(IHTMLDocument3), __uuidof(IHTMLDocument5)};
+	static const IID interfaces[] = {__uuidof(IHTMLDocument2), __uuidof(IHTMLDocument3), __uuidof(IHTMLDocument5), __uuidof(IDocumentSelector)};
 	CheckIf(m_dwThread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
 	hr = TritonDispatchInvoke(static_cast<IHTMLDocument2*>(this), interfaces, ARRAYSIZE(interfaces),
 		member, iid, flags, arguments, result, exception, argumentError);

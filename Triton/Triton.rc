@@ -5,8 +5,9 @@
 #include "TritonScriptResources.h"
 
 // VC9 scans include directives for incremental resource dependencies.
-// The resource compiler consumes the files only through RCDATA below.
+// The resource compiler embeds the generated type library and script data below.
 #if 0
+#include "TritonBrowser.idl"
 #include "JavaScript/Factory.js"
 #include "JavaScript/Primitives.js"
 #include "JavaScript/Node.js"

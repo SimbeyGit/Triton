@@ -197,9 +197,9 @@ HRESULT CTritonDocument::ProjectLiveEdit (CTritonDomMoves& moves)
 			if(old.kind == TritonFormControl::Select && mapping[old.element] >= 0)
 			{
 				TritonFormControl& field = staged->Forms()->Control(staged->GetElement(mapping[old.element]).iField);
-				if(!field.fMultiple && field.choices.Length() != old.choices.Length())
+				if(!field.fMultiple && (old.fMultiple || field.choices.Length() != old.choices.Length()))
 				{
-					const sysint selected = old.SelectedOption();
+					const sysint selected = old.fMultiple ? -1 : old.SelectedOption();
 					const sysint element = selected < 0 ? -1 : old.choices[selected]->element;
 					field.ReconcileChoices(old, element < 0 ? -1 : mapping[element]);
 				}

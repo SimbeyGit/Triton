@@ -75,6 +75,8 @@ struct TritonFormOptions
 	TritonFormOptions ();
 };
 
+const LONG TritonMaxOptions = 4096;
+
 struct TritonFormOption
 {
 	const GumboInternalNode* pSource;

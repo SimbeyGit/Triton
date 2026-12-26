@@ -1,11 +1,58 @@
 #pragma once
 
+#include <mshtml.h>
 #include "TritonPrintAPI.h"
 
 // On the owning STA, eligible Normal mode MSHTML DOM writes update the
 // live presentation independently of script permission and event delivery.
 // They leave authored content and editor history unchanged.
-interface IHTMLElement;
+// Query the document for IDocumentSelector or an element for IElementSelector.
+// The VS2008 SDK predates these IE8 interfaces. Use the SDK ABI on both builds.
+// querySelector returns S_OK and NULL for no match. querySelectorAll returns a
+// static collection in tree order. Invalid selectors return E_INVALIDARG.
+// Limits are 4096 UTF-8 bytes, 65536 matching steps and 4096 results.
+#ifndef __IDocumentSelector_INTERFACE_DEFINED__
+#define __IDocumentSelector_INTERFACE_DEFINED__
+MIDL_INTERFACE("30510462-98b5-11cf-bb82-00aa00bdce0b")
+IDocumentSelector : public IDispatch
+{
+public:
+	IFACEMETHOD(querySelector)(BSTR selector, IHTMLElement** result) = 0;
+	IFACEMETHOD(querySelectorAll)(BSTR selector, IHTMLDOMChildrenCollection** result) = 0;
+};
+
+extern __declspec(selectany) const IID IID_IDocumentSelector = __uuidof(IDocumentSelector);
+#endif
+
+#ifndef __IElementSelector_INTERFACE_DEFINED__
+#define __IElementSelector_INTERFACE_DEFINED__
+MIDL_INTERFACE("30510463-98b5-11cf-bb82-00aa00bdce0b")
+IElementSelector : public IDispatch
+{
+public:
+	IFACEMETHOD(querySelector)(BSTR selector, IHTMLElement** result) = 0;
+	IFACEMETHOD(querySelectorAll)(BSTR selector, IHTMLDOMChildrenCollection** result) = 0;
+};
+
+extern __declspec(selectany) const IID IID_IElementSelector = __uuidof(IElementSelector);
+#endif
+
+// Query a text input or textarea. Offsets are UTF-16 code units. The
+// direction is "forward" or "backward". NULL and "none" use forward.
+// Options expose their own disabled flag and effective isDisabled through
+// IHTMLElement3. IHTMLSelectElement supports put_multiple and put_length.
+interface __declspec(uuid("AF84D777-459A-46BB-AEC0-92015AE8D30C")) ITritonTextControl : IUnknown
+{
+	IFACEMETHOD(get_selectionStart)(LONG* value) = 0;
+	IFACEMETHOD(put_selectionStart)(LONG value) = 0;
+	IFACEMETHOD(get_selectionEnd)(LONG* value) = 0;
+	IFACEMETHOD(put_selectionEnd)(LONG value) = 0;
+	IFACEMETHOD(get_selectionDirection)(BSTR* value) = 0;
+	IFACEMETHOD(put_selectionDirection)(BSTR value) = 0;
+	IFACEMETHOD(setSelectionRange)(LONG start, LONG end, BSTR direction) = 0;
+};
+
+extern __declspec(selectany) const IID IID_ITritonTextControl = __uuidof(ITritonTextControl);
 
 // Element event kinds are extensible DWORD values. Registration does not
 // change which events the element emits or which events bubble to it.

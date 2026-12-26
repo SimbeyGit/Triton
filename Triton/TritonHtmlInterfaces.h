@@ -557,6 +557,52 @@ public:
 	TRITON_HTML_UNSUPPORTED(get_frameBorder, (BSTR *))
 };
 
+// Options expose the MSHTML disabled and isDisabled properties.
+class CTritonHtmlElement3Base : public IHTMLElement3
+{
+public:
+	TRITON_HTML_UNSUPPORTED(mergeAttributes, (IHTMLElement*, VARIANT*))
+	TRITON_HTML_UNSUPPORTED(get_isMultiLine, (VARIANT_BOOL*))
+	TRITON_HTML_UNSUPPORTED(get_canHaveHTML, (VARIANT_BOOL*))
+	TRITON_HTML_UNSUPPORTED(put_onlayoutcomplete, (VARIANT))
+	TRITON_HTML_UNSUPPORTED(get_onlayoutcomplete, (VARIANT*))
+	TRITON_HTML_UNSUPPORTED(put_onpage, (VARIANT))
+	TRITON_HTML_UNSUPPORTED(get_onpage, (VARIANT*))
+	TRITON_HTML_UNSUPPORTED(put_inflateBlock, (VARIANT_BOOL))
+	TRITON_HTML_UNSUPPORTED(get_inflateBlock, (VARIANT_BOOL*))
+	TRITON_HTML_UNSUPPORTED(put_onbeforedeactivate, (VARIANT))
+	TRITON_HTML_UNSUPPORTED(get_onbeforedeactivate, (VARIANT*))
+	TRITON_HTML_UNSUPPORTED(setActive, ())
+	TRITON_HTML_UNSUPPORTED(put_contentEditable, (BSTR))
+	TRITON_HTML_UNSUPPORTED(get_contentEditable, (BSTR*))
+	TRITON_HTML_UNSUPPORTED(get_isContentEditable, (VARIANT_BOOL*))
+	TRITON_HTML_UNSUPPORTED(put_hideFocus, (VARIANT_BOOL))
+	TRITON_HTML_UNSUPPORTED(get_hideFocus, (VARIANT_BOOL*))
+	TRITON_HTML_UNSUPPORTED(put_onmove, (VARIANT))
+	TRITON_HTML_UNSUPPORTED(get_onmove, (VARIANT*))
+	TRITON_HTML_UNSUPPORTED(put_oncontrolselect, (VARIANT))
+	TRITON_HTML_UNSUPPORTED(get_oncontrolselect, (VARIANT*))
+	TRITON_HTML_UNSUPPORTED(fireEvent, (BSTR, VARIANT*, VARIANT_BOOL*))
+	TRITON_HTML_UNSUPPORTED(put_onresizestart, (VARIANT))
+	TRITON_HTML_UNSUPPORTED(get_onresizestart, (VARIANT*))
+	TRITON_HTML_UNSUPPORTED(put_onresizeend, (VARIANT))
+	TRITON_HTML_UNSUPPORTED(get_onresizeend, (VARIANT*))
+	TRITON_HTML_UNSUPPORTED(put_onmovestart, (VARIANT))
+	TRITON_HTML_UNSUPPORTED(get_onmovestart, (VARIANT*))
+	TRITON_HTML_UNSUPPORTED(put_onmoveend, (VARIANT))
+	TRITON_HTML_UNSUPPORTED(get_onmoveend, (VARIANT*))
+	TRITON_HTML_UNSUPPORTED(put_onmouseenter, (VARIANT))
+	TRITON_HTML_UNSUPPORTED(get_onmouseenter, (VARIANT*))
+	TRITON_HTML_UNSUPPORTED(put_onmouseleave, (VARIANT))
+	TRITON_HTML_UNSUPPORTED(get_onmouseleave, (VARIANT*))
+	TRITON_HTML_UNSUPPORTED(put_onactivate, (VARIANT))
+	TRITON_HTML_UNSUPPORTED(get_onactivate, (VARIANT*))
+	TRITON_HTML_UNSUPPORTED(put_ondeactivate, (VARIANT))
+	TRITON_HTML_UNSUPPORTED(get_ondeactivate, (VARIANT*))
+	TRITON_HTML_UNSUPPORTED(dragDrop, (VARIANT_BOOL*))
+	TRITON_HTML_UNSUPPORTED(get_glyphMode, (LONG*))
+};
+
 class CTritonHtmlControlElementBase : public IHTMLControlElement
 {
 public:

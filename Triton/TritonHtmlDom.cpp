@@ -648,7 +648,7 @@ static HRESULT WriteDomAttribute (CTritonDomArena* arena, GumboNode* node, BSTR 
 static HRESULT ReplaceDomMarkup (CTritonDomArena* arena, GumboNode* node, PCWSTR placement, BSTR value, bool html);
 
 class CTritonHtmlElement : public CBaseUnknown, public CTritonHtmlElementBase, public CTritonHtmlElement2Base, public CTritonDomBinding,
-	public CTritonHtmlControlElementBase,
+	public CTritonHtmlControlElementBase, public CTritonHtmlElement3Base, public IElementSelector, public ITritonTextControl,
 	public CTritonFrameBase, public CTritonFrameBase2, public CTritonIFrameElementBase, public CTritonIFrameElement2Base,
 	public CTritonIFrameElement3Base,
 	public CTritonHTMLFormElementBase, public CTritonHTMLInputElementBase, public CTritonHTMLTextAreaElementBase,
@@ -718,8 +718,9 @@ private:
 	}
 
 	HRESULT EditChoice (CTritonDomBinding* added, GumboNode* option);
+	HRESULT SetChoiceFlag (bool enabled);
 
-	HRESULT CheckChoiceWrite () const
+	HRESULT CheckFieldAccess (bool write = true) const
 	{
 		HRESULT hr = S_OK;
 		CheckIf(!m_arena->owner || m_arena->owner->thread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
@@ -727,7 +728,7 @@ private:
 		CheckIf(!document, OLE_E_NOCONNECTION);
 		CheckIf(!m_arena->Detached() && (AttachedDocument(m_arena, m_node) != document ||
 			document->GetTextContent() != static_cast<CTritonTextContent*>(m_srContent)), OLE_E_NOCONNECTION);
-		CheckIf(!document->CanWriteNativeDom(), E_ACCESSDENIED);
+		CheckIf(write && !document->CanWriteNativeDom(), E_ACCESSDENIED);
 
 	Cleanup:
 		return hr;
@@ -823,6 +824,11 @@ public:
 		UNK_INTERFACE_PATH(IHTMLElement, CTritonHtmlElementBase)
 		UNK_INTERFACE_PATH(IHTMLElement2, CTritonHtmlElement2Base)
 		UNK_INTERFACE(ITritonElementEvents)
+		UNK_INTERFACE(IElementSelector)
+		if(Entry().iField >= 0 && Entry().iOption < 0 && Field().IsText())
+		{
+			UNK_INTERFACE(ITritonTextControl)
+		}
 		if(IsTritonDialog(m_node))
 		{
 			UNK_INTERFACE(ITritonHtmlDialogElement)
@@ -868,6 +874,7 @@ public:
 		if(Entry().iOption >= 0)
 		{
 			UNK_INTERFACE_PATH(IHTMLOptionElement, CTritonHTMLOptionElementBase)
+			UNK_INTERFACE_PATH(IHTMLElement3, CTritonHtmlElement3Base)
 		}
 		*ppvObj = NULL;
 	END_UNK_MAP
@@ -968,6 +975,24 @@ public:
 
 	Cleanup:
 		return hr;
+	}
+
+	IFACEMETHOD(querySelector)(BSTR selector, IHTMLElement** result);
+	IFACEMETHOD(querySelectorAll)(BSTR selector, IHTMLDOMChildrenCollection** result);
+
+	IFACEMETHODIMP get_title (BSTR* value)
+	{
+		if(!m_arena->owner || m_arena->owner->thread != GetCurrentThreadId())
+		{
+			return RPC_E_WRONG_THREAD;
+		}
+		return GetAttributeString("title", value);
+	}
+
+	IFACEMETHODIMP put_title (BSTR value)
+	{
+		CStackBSTR name(SLP(L"title"));
+		return name ? WriteDomAttribute(m_arena, m_node, name, value, 0, NULL) : E_OUTOFMEMORY;
 	}
 
 	IFACEMETHODIMP get_id (BSTR* pbstrId)
@@ -1338,16 +1363,49 @@ public:
 
 	IFACEMETHODIMP get_disabled (VARIANT_BOOL* value)
 	{
+		if(!m_arena->owner || m_arena->owner->thread != GetCurrentThreadId())
+		{
+			return RPC_E_WRONG_THREAD;
+		}
 		if(!value)
 		{
 			return E_POINTER;
 		}
-		*value = Field().fDisabled ? VARIANT_TRUE : VARIANT_FALSE;
+		if(Entry().iOption >= 0)
+		{
+			*value = gumbo_get_attribute(&m_node->v.element.attributes, "disabled") ? VARIANT_TRUE : VARIANT_FALSE;
+		}
+		else
+		{
+			*value = Field().fDisabled ? VARIANT_TRUE : VARIANT_FALSE;
+		}
+		return S_OK;
+	}
+
+	IFACEMETHODIMP get_isDisabled (VARIANT_BOOL* value)
+	{
+		if(!m_arena->owner || m_arena->owner->thread != GetCurrentThreadId())
+		{
+			return RPC_E_WRONG_THREAD;
+		}
+		if(!value)
+		{
+			return E_POINTER;
+		}
+		*value = (Option().fDisabled || (Entry().iField >= 0 && Field().fDisabled)) ? VARIANT_TRUE : VARIANT_FALSE;
 		return S_OK;
 	}
 
 	IFACEMETHODIMP put_disabled (VARIANT_BOOL value)
 	{
+		if(!m_arena->owner || m_arena->owner->thread != GetCurrentThreadId())
+		{
+			return RPC_E_WRONG_THREAD;
+		}
+		if(Entry().iOption >= 0)
+		{
+			return SetChoiceFlag(VARIANT_FALSE != value);
+		}
 		Field().SetDisabled(VARIANT_FALSE != value);
 		m_srContent->Forms()->Changed(Entry().iField);
 		return S_OK;
@@ -1435,6 +1493,13 @@ public:
 	IFACEMETHOD(remove)(LONG index);
 	IFACEMETHOD(put_text)(BSTR value);
 
+	IFACEMETHOD(put_length)(LONG length);
+
+	IFACEMETHODIMP put_multiple (VARIANT_BOOL value)
+	{
+		return SetChoiceFlag(VARIANT_FALSE != value);
+	}
+
 	IFACEMETHODIMP get_multiple (VARIANT_BOOL* value)
 	{
 		if(!value)
@@ -1483,7 +1548,7 @@ public:
 		HRESULT hr;
 		if(Entry().iField < 0)
 		{
-			Check(CheckChoiceWrite());
+			Check(CheckFieldAccess());
 			Option().fSelected = VARIANT_FALSE != value;
 		}
 		else
@@ -1508,7 +1573,7 @@ public:
 	IFACEMETHODIMP put_defaultSelected (VARIANT_BOOL value)
 	{
 		HRESULT hr;
-		Check(CheckChoiceWrite());
+		Check(CheckFieldAccess());
 		Option().fDefaultSelected = VARIANT_FALSE != value;
 		Option().fDefaultSelectedOverride = true;
 
@@ -1566,6 +1631,86 @@ public:
 			}
 		}
 		return E_NOTIMPL;
+	}
+
+	IFACEMETHODIMP get_selectionStart (LONG* value)
+	{
+		HRESULT hr;
+		CheckIf(!value, E_POINTER);
+		Check(CheckFieldAccess(false));
+		*value = Field().selectionStart;
+
+	Cleanup:
+		return hr;
+	}
+
+	IFACEMETHODIMP put_selectionStart (LONG value)
+	{
+		HRESULT hr;
+		Check(CheckFieldAccess());
+		DWORD start = max(0L, value);
+		hr = m_srContent->Forms()->SetSelection(Entry().iField, start, max(start, Field().selectionEnd), Field().selectionBackward);
+
+	Cleanup:
+		return hr;
+	}
+
+	IFACEMETHODIMP get_selectionEnd (LONG* value)
+	{
+		HRESULT hr;
+		CheckIf(!value, E_POINTER);
+		Check(CheckFieldAccess(false));
+		*value = Field().selectionEnd;
+
+	Cleanup:
+		return hr;
+	}
+
+	IFACEMETHODIMP put_selectionEnd (LONG value)
+	{
+		HRESULT hr;
+		Check(CheckFieldAccess());
+		hr = m_srContent->Forms()->SetSelection(Entry().iField, Field().selectionStart, max(0L, value), Field().selectionBackward);
+
+	Cleanup:
+		return hr;
+	}
+
+	IFACEMETHODIMP get_selectionDirection (BSTR* value)
+	{
+		HRESULT hr;
+		CheckIf(!value, E_POINTER);
+		*value = NULL;
+		Check(CheckFieldAccess(false));
+		*value = SysAllocString(Field().selectionBackward ? L"backward" : L"forward");
+		CheckAlloc(*value);
+
+	Cleanup:
+		return hr;
+	}
+
+	IFACEMETHODIMP put_selectionDirection (BSTR value)
+	{
+		HRESULT hr;
+		Check(CheckFieldAccess());
+		hr = setSelectionRange(Field().selectionStart, Field().selectionEnd, value);
+
+	Cleanup:
+		return hr;
+	}
+
+	IFACEMETHODIMP setSelectionRange (LONG start, LONG end, BSTR direction)
+	{
+		HRESULT hr;
+		Check(CheckFieldAccess());
+		const UINT length = SysStringLen(direction);
+		const bool backward = length == StaticLength(L"backward") && !lstrcmpW(direction, L"backward");
+		CheckIf(length && !backward && !(length == StaticLength(L"forward") && !lstrcmpW(direction, L"forward")) &&
+			!(length == StaticLength(L"none") && !lstrcmpW(direction, L"none")), E_INVALIDARG);
+		hr = m_srContent->Forms()->SetSelection(Entry().iField, max(0L, start), max(0L, end), backward);
+
+	Cleanup:
+		return hr;
 	}
 
 	IFACEMETHODIMP select ()
@@ -2642,9 +2787,8 @@ static HRESULT ReplaceDomMarkup (CTritonDomArena* arena, GumboNode* node, PCWSTR
 		}
 	}
 	CheckIf(IsVoidElement(parent->v.element), E_INVALIDARG);
-	// Only put_innerText replaces all children with literal text.
 	bool nativeLive = false;
-	Check(CheckMutation(arena, parent, &document, html || !placement ? &nativeLive : NULL));
+	Check(CheckMutation(arena, parent, &document, &nativeLive));
 	if(nativeLive && html)
 	{
 		GumboNode* before = placement ? DomChildAt(DomChildren(parent), index) : NULL;
@@ -2652,7 +2796,22 @@ static HRESULT ReplaceDomMarkup (CTritonDomArena* arena, GumboNode* node, PCWSTR
 		goto Cleanup;
 	}
 	CheckIf(nativeLive && !NativeTextTarget(arena, parent), E_ACCESSDENIED);
-	Check(ParseTritonDomChildren(arena, value, html, parent, children));
+	if(nativeLive && placement)
+	{
+		// Adjacent text is one literal node, even for markup and line feeds.
+		CheckIfIgnore(!SysStringLen(value), S_OK);
+		CheckIf(SysStringLen(value) > TRITON_MAX_INPUT_BYTES, HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
+		GumboNode* text = static_cast<GumboNode*>(arena->Allocate(sizeof(GumboNode)));
+		CheckAlloc(text);
+		text->type = GUMBO_NODE_TEXT;
+		text->v.text.start_pos.offset = arena->NextTextPosition();
+		Check(arena->CopyUtf8(value, &text->v.text.text));
+		Check(children.Append(text));
+	}
+	else
+	{
+		Check(ParseTritonDomChildren(arena, value, html, parent, children));
+	}
 	CheckIfIgnore(!children.Length() && !remove, S_OK);
 	UINT depth = 0;
 	for(GumboNode* ancestor = parent; ancestor; ancestor = ancestor->parent)
@@ -2743,7 +2902,17 @@ IFACEMETHODIMP CTritonDomBinding::removeNode (VARIANT_BOOL deep, IHTMLDOMNode** 
 	HRESULT hr;
 	CheckIf(!result, E_POINTER);
 	*result = NULL;
+	CheckIf(!m_arena->owner || m_arena->owner->thread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
 	CheckIf(m_node->parent && !IsElement(m_node->parent), E_INVALIDARG);
+	CTritonDocument* document = AttachedDocument(m_arena, m_node);
+	if(deep && m_node->parent && document && document->CanWriteNativeDom())
+	{
+		TStackRef<IHTMLDOMNode> parent;
+		Check(get_parentNode(&parent));
+		CheckIf(!parent, E_INVALIDARG);
+		hr = parent->removeChild(this, result);
+		goto Cleanup;
+	}
 	const GumboVector* children = DomChildren(m_node);
 	CheckIf(!deep && children && children->length, E_NOTIMPL);
 	if(m_node->parent)
@@ -2963,10 +3132,35 @@ class CTritonDomChildren : public CBaseUnknown, public IHTMLDOMChildrenCollectio
 {
 private:
 	TStackRef<ITritonDomBinding> m_parent;
+	// childNodes follows its parent. A selector snapshot instead pins each
+	// matching identity, never indices which could point at replacement nodes.
+	TArray<IHTMLElement*> m_matches;
+	DWORD m_thread;
 
 public:
-	explicit CTritonDomChildren (ITritonDomBinding* parent) : m_parent(parent)
+	explicit CTritonDomChildren (ITritonDomBinding* parent) : m_parent(parent), m_thread(GetCurrentThreadId())
 	{
+	}
+
+	~CTritonDomChildren ()
+	{
+		for(sysint i = 0; i < m_matches.Length(); ++i)
+		{
+			m_matches[i]->Release();
+		}
+	}
+
+	HRESULT AddMatch (CTritonTextContent* content, sysint index)
+	{
+		HRESULT hr;
+		TStackRef<IHTMLElement> element;
+		CheckIf(m_matches.Length() >= 4096, HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA));
+		Check(CreateTritonElement(content, index, &element));
+		Check(m_matches.Append(element));
+		element.Detach();
+
+	Cleanup:
+		return hr;
 	}
 
 	IMP_BASE_UNKNOWN
@@ -2982,6 +3176,15 @@ public:
 		{
 			return E_POINTER;
 		}
+		if(!m_parent)
+		{
+			if(m_thread != GetCurrentThreadId())
+			{
+				return RPC_E_WRONG_THREAD;
+			}
+			*length = static_cast<LONG>(m_matches.Length());
+			return S_OK;
+		}
 		const GumboVector* list = DomChildren(m_parent->GetBinding()->m_node);
 		*length = list ? list->length : 0;
 		return S_OK;
@@ -2994,6 +3197,16 @@ public:
 		CheckIf(!result, E_POINTER);
 		*result = NULL;
 		CheckIf(index < 0, DISP_E_BADINDEX);
+		if(!m_parent)
+		{
+			CheckIf(m_thread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
+			if(index < m_matches.Length())
+			{
+				SetInterface(*result, static_cast<IDispatch*>(m_matches[index]));
+			}
+			hr = S_OK;
+			goto Cleanup;
+		}
 		CTritonDomBinding* parent = m_parent->GetBinding();
 		Check(CreateBoundNode(parent->m_arena, DomChildAt(DomChildren(parent->m_node), index), &child));
 		if(child)
@@ -3034,6 +3247,128 @@ public:
 			arguments, result, exception, argumentError);
 	}
 };
+
+// The projected elements form a preorder array. iAfter bounds a subtree
+// even when a descendant is hidden. Each match uses the same CSS engine,
+// live pseudo-class state and matching budget as the script query bridge.
+HRESULT CTritonDocument::QueryElements (CTritonTextContent* content, sysint root, BSTR selector,
+	IHTMLElement** first, IHTMLDOMChildrenCollection** all)
+{
+	HRESULT hr;
+	TStackRef<CTritonDomChildren> matches;
+	TritonCssFormStates states;
+	CHAR query[4097];
+	UINT budget = 65536;
+	CheckIf(m_dwThread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
+	CheckIf(!content || !content->DomArena() || !m_srDomOwner || !m_srTextContent || m_fragment ||
+		content->DomArena()->owner != static_cast<CTritonDomOwner*>(m_srDomOwner) ||
+		m_srDomOwner->document != this, OLE_E_NOCONNECTION);
+	bool attached = !content->DomArena()->Detached();
+	CheckIf(attached && content != static_cast<CTritonTextContent*>(m_srTextContent), OLE_E_NOCONNECTION);
+	CheckIf(!IsNativeDomActive() || m_srDomOwner->guard, E_ACCESSDENIED);
+	UINT units = SysStringLen(selector);
+	CheckIf(!units || units > 4096, E_INVALIDARG);
+	int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, selector, units, query, 4096, NULL, NULL);
+	CheckIf(!bytes || memchr(query, 0, bytes), E_INVALIDARG);
+	query[bytes] = 0;
+	{
+		TritonCssPointerTargets targets = m_srTextContent->ResolvePointerTargets(m_pointerState);
+		CTritonCssSheet sheet(false, CssScreen, -1, -1, attached ? &targets : NULL);
+		Check(sheet.CompileQuery(query, query + bytes));
+		if(strchr(query, ':'))
+		{
+			if(attached)
+			{
+				sheet.SetDisclosureStates(&m_disclosureView);
+				sheet.SetDialogView(&m_dialogView);
+			}
+			if(content->Forms())
+			{
+				Check(content->CollectFormStates(NULL, states));
+				sheet.SetFormStates(&states);
+			}
+		}
+		if(all)
+		{
+			matches.Attach(__new CTritonDomChildren(NULL));
+			CheckAlloc(matches);
+		}
+		const sysint end = root >= 0 ? content->GetElement(root).iAfter : content->ElementCount();
+		const GumboNode* scope = root >= 0 ? content->GetElement(root).node : content->DomTree()->root;
+		for(sysint i = root + 1; i < end; ++i)
+		{
+			bool found = sheet.QueryMatches(content->GetElement(i).node, scope, budget);
+			CheckIf(!budget, HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA));
+			if(found)
+			{
+				if(first)
+				{
+					hr = CreateTritonElement(content, i, first);
+					goto Cleanup;
+				}
+				Check(matches->AddMatch(content, i));
+			}
+		}
+		if(all)
+		{
+			*all = matches.Detach();
+		}
+	}
+	hr = S_OK;
+
+Cleanup:
+	return hr;
+}
+
+IFACEMETHODIMP CTritonDocument::querySelector (BSTR selector, IHTMLElement** result)
+{
+	if(!result)
+	{
+		return E_POINTER;
+	}
+	*result = NULL;
+	return QueryElements(m_srTextContent, -1, selector, result, NULL);
+}
+
+IFACEMETHODIMP CTritonDocument::querySelectorAll (BSTR selector, IHTMLDOMChildrenCollection** result)
+{
+	if(!result)
+	{
+		return E_POINTER;
+	}
+	*result = NULL;
+	return QueryElements(m_srTextContent, -1, selector, NULL, result);
+}
+
+IFACEMETHODIMP CTritonHtmlElement::querySelector (BSTR selector, IHTMLElement** result)
+{
+	if(!result)
+	{
+		return E_POINTER;
+	}
+	*result = NULL;
+	if(!m_arena->owner || m_arena->owner->thread != GetCurrentThreadId())
+	{
+		return RPC_E_WRONG_THREAD;
+	}
+	CTritonDocument* document = m_arena->owner->document;
+	return document ? document->QueryElements(m_srContent, m_iElement, selector, result, NULL) : OLE_E_NOCONNECTION;
+}
+
+IFACEMETHODIMP CTritonHtmlElement::querySelectorAll (BSTR selector, IHTMLDOMChildrenCollection** result)
+{
+	if(!result)
+	{
+		return E_POINTER;
+	}
+	*result = NULL;
+	if(!m_arena->owner || m_arena->owner->thread != GetCurrentThreadId())
+	{
+		return RPC_E_WRONG_THREAD;
+	}
+	CTritonDocument* document = m_arena->owner->document;
+	return document ? document->QueryElements(m_srContent, m_iElement, selector, NULL, result) : OLE_E_NOCONNECTION;
+}
 
 IFACEMETHODIMP CTritonDomBinding::get_childNodes (IDispatch** children)
 {
@@ -3341,12 +3676,172 @@ static HRESULT CheckInertBranch (CTritonDomArena* arena, const GumboNode* node, 
 #include "TritonDetached.inl"
 #include "TritonInertMarkup.inl"
 
+// Prepare all new bindings and form state before publishing a choice edit.
+// A detached select has a private projection and no live document to refresh.
+static HRESULT PublishChoices (CTritonDomArena* arena)
+{
+	HRESULT hr;
+	CTritonDomMoves moves;
+	Check(moves.Split(arena));
+	if(arena->Detached())
+	{
+		Check(moves.Prepare(NULL));
+		moves.Commit(NULL);
+	}
+	else
+	{
+		hr = arena->owner->document->ProjectNativeEdit(moves);
+	}
+
+Cleanup:
+	return hr;
+}
+
+HRESULT CTritonHtmlElement::SetChoiceFlag (bool enabled)
+{
+	HRESULT hr;
+	TStackRef<CTritonHtmlElement> self(this);
+	TritonLiveBatch batch = {0};
+	VARIANT_BOOL removed;
+	Check(CheckFieldAccess());
+	const bool option = Entry().iOption >= 0;
+	CheckIf(!ChoiceTag(m_node, option ? GUMBO_TAG_OPTION : GUMBO_TAG_SELECT), E_INVALIDARG);
+	CheckIf(!m_arena->Detached() && !ChoiceContainer(option ? m_node->parent : m_node), E_ACCESSDENIED);
+	CheckIfIgnore(enabled == (NULL != gumbo_get_attribute(&m_node->v.element.attributes, option ? "disabled" : "multiple")), S_OK);
+	{
+		// The property reflects a single boolean attribute. Keep the generic
+		// attribute policy closed and rebuild inherited state and layout.
+		CStackBSTR name(option ? L"disabled" : L"multiple");
+		CheckAlloc(name);
+		CTritonDomArena* arena = m_arena;
+		CTritonDomEditScope storage(arena);
+		GumboNode* node = m_node;
+		GumboVector original = node->v.element.attributes;
+		Check(WriteDomAttribute(arena, node, name, NULL, 0, enabled ? NULL : &removed, &batch));
+		hr = PublishChoices(arena);
+		if(FAILED(hr))
+		{
+			node->v.element.attributes = original;
+			goto Cleanup;
+		}
+	}
+	if(Entry().iField >= 0)
+	{
+		m_srContent->Forms()->Changed(Entry().iField);
+	}
+
+Cleanup:
+	return hr;
+}
+
+// Trim the flattened tail in one pass, retaining optgroups, whitespace,
+// non-option children and every surviving identity. Touch saves the original
+// vectors for rollback if validation or projection fails.
+static HRESULT TrimChoices (TritonLiveBatch& batch, GumboNode* parent, LONG& keep)
+{
+	HRESULT hr = S_OK;
+	GumboVector& children = MutableChildren(parent);
+	UINT write = 0;
+	for(UINT i = 0; i < children.length; ++i)
+	{
+		GumboNode* child = DomChildAt(&children, i);
+		if(ChoiceTag(child, GUMBO_TAG_OPTGROUP))
+		{
+			Check(TrimChoices(batch, child, keep));
+		}
+		else if(ChoiceTag(child, GUMBO_TAG_OPTION))
+		{
+			if(!keep)
+			{
+				CheckIf(!LiveBranch(batch.arena, child, false), E_ACCESSDENIED);
+				if(i == write)
+				{
+					Check(batch.Touch(parent, children.length));
+				}
+				child->parent = NULL;
+				child->index_within_parent = 0;
+				continue;
+			}
+			--keep;
+		}
+		children.data[write++] = child;
+	}
+	children.length = write;
+	IndexChildren(parent, 0);
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT ResizeChoices (CTritonDomArena* arena, GumboNode* select, LONG count, LONG length)
+{
+	HRESULT hr;
+	CTritonDomEditScope storage(arena);
+	TritonLiveBatch batch = {0};
+	batch.arena = arena;
+	if(length < count)
+	{
+		Check(TrimChoices(batch, select, length));
+	}
+	else
+	{
+		GumboVector& children = MutableChildren(select);
+		UINT depth = 1;
+		for(GumboNode* parent = select; parent; parent = parent->parent)
+		{
+			++depth;
+		}
+		CheckIf(depth > 256, HRESULT_FROM_WIN32(ERROR_STACK_OVERFLOW));
+		Check(batch.Touch(select, children.length + length - count));
+		for(LONG i = count; i < length; ++i)
+		{
+			GumboNode* option = static_cast<GumboNode*>(arena->Allocate(sizeof(GumboNode)));
+			CheckAlloc(option);
+			option->type = GUMBO_NODE_ELEMENT;
+			option->v.element.tag = GUMBO_TAG_OPTION;
+			option->v.element.start_pos.offset = arena->NextTextPosition();
+			option->parent = select;
+			option->index_within_parent = children.length;
+			children.data[children.length++] = option;
+		}
+	}
+	hr = PublishChoices(arena);
+
+Cleanup:
+	if(FAILED(hr))
+	{
+		for(TritonLiveBatch::Saved* item = batch.saved; item; item = item->next)
+		{
+			BindDomChildren(item->parent, item->original);
+		}
+	}
+	return hr;
+}
+
+IFACEMETHODIMP CTritonHtmlElement::put_length (LONG length)
+{
+	HRESULT hr;
+	TStackRef<CTritonHtmlElement> self(this);
+	Check(CheckFieldAccess());
+	CheckIf(Entry().tag != GUMBO_TAG_SELECT, E_NOTIMPL);
+	CheckIf(length < 0, E_INVALIDARG);
+	CheckIf(length > TritonMaxOptions, HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
+	CheckIf(!m_arena->Detached() && !ChoiceContainer(m_node), E_ACCESSDENIED);
+	LONG count = static_cast<LONG>(Field().choices.Length());
+	CheckIfIgnore(length == count, S_OK);
+	Check(ResizeChoices(m_arena, m_node, count, length));
+	m_srContent->Forms()->Changed(Entry().iField);
+
+Cleanup:
+	return hr;
+}
+
 IFACEMETHODIMP CTritonHtmlElement::put_text (BSTR value)
 {
 	HRESULT hr;
 	TStackRef<CTritonHtmlElement> self(this);
 	TritonLiveBatch batch = {0};
-	Check(CheckChoiceWrite());
+	Check(CheckFieldAccess());
 	CheckIf(SysStringLen(value) > TRITON_MAX_INPUT_BYTES, HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
 	hr = EditTritonNode(batch, this, NULL, NULL, NULL, true, value, NativeOptionEdit);
 
@@ -3397,7 +3892,7 @@ IFACEMETHODIMP CTritonHtmlElement::add (IHTMLElement* element, VARIANT before)
 	TStackRef<ITritonDomBinding> reference;
 	GumboNode* option = NULL;
 	LONG index = -1;
-	Check(CheckChoiceWrite());
+	Check(CheckFieldAccess());
 	CheckIf(!element, E_INVALIDARG);
 	Check(element->QueryInterface(&child));
 	switch(before.vt)
@@ -3426,7 +3921,7 @@ IFACEMETHODIMP CTritonHtmlElement::add (IHTMLElement* element, VARIANT before)
 		Check(DISP_E_TYPEMISMATCH);
 	}
 	// QueryInterface on host-provided arguments may reenter the document.
-	Check(CheckChoiceWrite());
+	Check(CheckFieldAccess());
 	if(reference)
 	{
 		CheckIf(reference->GetBinding()->Arena() != static_cast<CTritonDomArena*>(m_arena), E_INVALIDARG);
@@ -3446,7 +3941,7 @@ IFACEMETHODIMP CTritonHtmlElement::remove (LONG index)
 {
 	HRESULT hr;
 	TStackRef<CTritonHtmlElement> self(this);
-	Check(CheckChoiceWrite());
+	Check(CheckFieldAccess());
 	CheckIfIgnore(index < 0 || index >= Field().choices.Length(), S_FALSE);
 	hr = EditChoice(NULL, m_srContent->GetElement(Field().choices[index]->element).node);
 
@@ -4341,9 +4836,9 @@ public:
 		return hr;
 	}
 
-	IFACEMETHODIMP put_length (LONG)
+	IFACEMETHODIMP put_length (LONG length)
 	{
-		return E_NOTIMPL;
+		return m_select ? m_select->put_length(length) : E_NOTIMPL;
 	}
 
 	IFACEMETHODIMP tags (VARIANT, IDispatch** ppElements)
@@ -5206,7 +5701,8 @@ enum TritonFormDispatch
 {
 	TritonSelectionStart = DISPID_INPUT + 0x100,
 	TritonSelectionEnd,
-	TritonSelectionRange
+	TritonSelectionRange,
+	TritonSelectionDirection
 };
 
 static const struct
@@ -5220,7 +5716,8 @@ static const struct
 	{L"value", DISPID_IHTMLINPUTELEMENT_VALUE, 2 | 4},
 	{L"type", DISPID_IHTMLINPUTELEMENT_TYPE, 2},
 	{L"form", DISPID_IHTMLINPUTELEMENT_FORM, 2 | 4},
-	{L"disabled", DISPID_IHTMLINPUTELEMENT_DISABLED, 2},
+	{L"disabled", DISPID_IHTMLINPUTELEMENT_DISABLED, 2 | 4},
+	{L"isDisabled", DISPID_IHTMLELEMENT3_ISDISABLED, 4},
 	{L"readOnly", DISPID_IHTMLINPUTELEMENT_READONLY, 2},
 	{L"checked", DISPID_IHTMLINPUTELEMENT_CHECKED, 2},
 	{L"indeterminate", DISPID_IHTMLINPUTELEMENT_INDETERMINATE, 2},
@@ -5229,6 +5726,7 @@ static const struct
 	{L"selectionStart", TritonSelectionStart, 2},
 	{L"selectionEnd", TritonSelectionEnd, 2},
 	{L"setSelectionRange", TritonSelectionRange, 2},
+	{L"selectionDirection", TritonSelectionDirection, 2},
 	{L"selectedIndex", DISPID_IHTMLSELECTELEMENT_SELECTEDINDEX, 8},
 	{L"options", DISPID_IHTMLSELECTELEMENT_OPTIONS, 8},
 	{L"action", DISPID_IHTMLFORMELEMENT_ACTION, 1},
@@ -5279,6 +5777,10 @@ IFACEMETHODIMP CTritonHtmlElement::GetIDsOfNames (REFIID riid, LPOLESTR* ppwzNam
 {
 	HRESULT hr;
 	hr = TritonDispatchNames(AutomationType(), riid, ppwzNames, cNames, pDispIDs);
+	if(DISP_E_UNKNOWNNAME == hr)
+	{
+		hr = TritonDispatchNames(__uuidof(IElementSelector), riid, ppwzNames, cNames, pDispIDs);
+	}
 	if(DISP_E_UNKNOWNNAME != hr)
 	{
 		goto Cleanup;
@@ -5418,13 +5920,18 @@ HRESULT CTritonHtmlElement::InvokeFormMember (DISPID id, WORD flags, DISPPARAMS*
 {
 	HRESULT hr;
 	VARIANT* args = params->rgvarg;
+	if(id >= TritonSelectionStart && id <= TritonSelectionDirection)
+	{
+		CheckIf(Entry().iField < 0 || !Field().IsText(), DISP_E_MEMBERNOTFOUND);
+	}
 	if(flags & DISPATCH_METHOD)
 	{
 		if(TritonSelectionRange == id)
 		{
-			CheckIf(!args || params->cArgs != 2, DISP_E_BADPARAMCOUNT);
-			CheckIf(VT_I4 != args[0].vt || VT_I4 != args[1].vt, DISP_E_TYPEMISMATCH);
-			hr = m_srContent->Forms()->SetSelection(Entry().iField, max(0L, args[1].lVal), max(0L, args[0].lVal));
+			CheckIf(!args || (params->cArgs != 2 && params->cArgs != 3), DISP_E_BADPARAMCOUNT);
+			UINT end = params->cArgs - 2;
+			CheckIf(VT_I4 != args[end].vt || VT_I4 != args[end + 1].vt || (end && VT_BSTR != args[0].vt), DISP_E_TYPEMISMATCH);
+			hr = setSelectionRange(args[end + 1].lVal, args[end].lVal, end ? args[0].bstrVal : NULL);
 			goto Cleanup;
 		}
 		CheckIf(params->cArgs, DISP_E_BADPARAMCOUNT);
@@ -5461,11 +5968,13 @@ HRESULT CTritonHtmlElement::InvokeFormMember (DISPID id, WORD flags, DISPPARAMS*
 			}
 			else
 			{
-				DWORD value = max(0L, args[0].lVal);
-				DWORD start = TritonSelectionStart == id ? value : min(Field().selectionStart, value);
-				DWORD end = TritonSelectionEnd == id ? value : max(Field().selectionEnd, value);
-				hr = m_srContent->Forms()->SetSelection(Entry().iField, start, end);
+				hr = TritonSelectionStart == id ? put_selectionStart(args[0].lVal) : put_selectionEnd(args[0].lVal);
 			}
+		}
+		else if(TritonSelectionDirection == id)
+		{
+			CheckIf(VT_BSTR != args[0].vt, DISP_E_TYPEMISMATCH);
+			hr = put_selectionDirection(args[0].bstrVal);
 		}
 		else if(DISPID_IHTMLINPUTELEMENT_DISABLED == id || DISPID_IHTMLINPUTELEMENT_CHECKED == id ||
 			DISPID_IHTMLINPUTELEMENT_READONLY == id || DISPID_IHTMLINPUTELEMENT_INDETERMINATE == id)
@@ -5544,10 +6053,16 @@ HRESULT CTritonHtmlElement::InvokeFormMember (DISPID id, WORD flags, DISPPARAMS*
 		break;
 	case TritonSelectionStart:
 	case TritonSelectionEnd:
-		CheckIf(!Field().IsText(), DISP_E_MEMBERNOTFOUND);
+		Check(TritonSelectionStart == id ? get_selectionStart(&result->lVal) : get_selectionEnd(&result->lVal));
 		result->vt = VT_I4;
-		result->lVal = TritonSelectionStart == id ? Field().selectionStart : Field().selectionEnd;
-		hr = S_OK;
+		break;
+	case TritonSelectionDirection:
+		Check(get_selectionDirection(&result->bstrVal));
+		result->vt = VT_BSTR;
+		break;
+	case DISPID_IHTMLELEMENT3_ISDISABLED:
+		Check(get_isDisabled(&result->boolVal));
+		result->vt = VT_BOOL;
 		break;
 	case DISPID_IHTMLINPUTELEMENT_DISABLED:
 	case DISPID_IHTMLINPUTELEMENT_CHECKED:
@@ -5615,7 +6130,7 @@ IFACEMETHODIMP CTritonHtmlElement::Invoke (DISPID dispid, REFIID riid, LCID, WOR
 {
 	HRESULT hr;
 	static const IID interfaces[] = {
-		__uuidof(IHTMLElement), __uuidof(IHTMLElement2),
+		__uuidof(IHTMLElement), __uuidof(IHTMLElement2), __uuidof(IElementSelector),
 		__uuidof(IHTMLDOMNode), __uuidof(IHTMLDOMNode2),
 		__uuidof(IHTMLIFrameElement3), __uuidof(IHTMLFrameBase), __uuidof(IHTMLFrameBase2),
 		__uuidof(IHTMLIFrameElement), __uuidof(IHTMLIFrameElement2),

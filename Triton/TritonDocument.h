@@ -84,7 +84,7 @@ class __declspec(uuid("D8F99FA1-EAF2-48CF-9C63-53392961401A")) CTritonDocument :
 	public CBaseUnknown, public CTritonHtmlDocument, public CTritonHtmlDocument3Base, public CTritonHtmlDocument5Base, public ITritonDocument, public ITritonScriptSession,
 	public IPersistMoniker, public IPersistStreamInit, public IOleCommandTarget, public IConnectionPointContainer,
 	public IMarkupServices, public IMarkupContainer, public ITritonPrintSourceInternal, public ITritonPrint,
-	public ITritonAuthoredMarkup, public ITritonScriptStartupDiagnostics
+	public ITritonAuthoredMarkup, public ITritonScriptStartupDiagnostics, public IDocumentSelector
 #ifdef TRITON_TRACE_SCRIPT_COLLECTION
 	, public ITritonScriptCollectionDiagnostics
 #endif
@@ -312,6 +312,10 @@ public:
 		UNK_INTERFACE_PATH(IHTMLDocument2, CTritonHtmlDocument)
 		UNK_INTERFACE_PATH(IHTMLDocument3, CTritonHtmlDocument3Base)
 		UNK_INTERFACE_PATH(IHTMLDocument5, CTritonHtmlDocument5Base)
+		if(!m_fragment)
+		{
+			UNK_INTERFACE(IDocumentSelector)
+		}
 		UNK_INTERFACE(ITritonDocument)
 		UNK_INTERFACE(ITritonScriptSession)
 		UNK_INTERFACE(ITritonScriptStartupDiagnostics)
@@ -525,6 +529,10 @@ public:
 	IFACEMETHOD(get_frames)(IHTMLFramesCollection2** ppFrames);
 	IFACEMETHOD(get_selection)(IHTMLSelectionObject** ppSelection);
 	IFACEMETHOD(get_documentElement)(IHTMLElement** ppRoot);
+	HRESULT QueryElements (CTritonTextContent* content, sysint root, BSTR selector,
+		IHTMLElement** first, IHTMLDOMChildrenCollection** all);
+	IFACEMETHOD(querySelector)(BSTR selector, IHTMLElement** result);
+	IFACEMETHOD(querySelectorAll)(BSTR selector, IHTMLDOMChildrenCollection** result);
 	IFACEMETHOD(getElementById)(BSTR bstrId, IHTMLElement** ppElement);
 	IFACEMETHOD(getElementsByTagName)(BSTR tag, IHTMLElementCollection** result);
 	IFACEMETHOD(getElementsByName)(BSTR name, IHTMLElementCollection** result);

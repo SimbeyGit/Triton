@@ -316,7 +316,7 @@ VOID TritonFormControl::ReconcileChoices (const TritonFormControl& previous, sys
 		{
 			++enabled;
 		}
-		if(previous.SelectedOption() >= 0 || enabled == previous.choices.Length())
+		if(previous.fMultiple || previous.SelectedOption() >= 0 || enabled == previous.choices.Length())
 		{
 			chosen = first;
 		}
@@ -465,7 +465,7 @@ static HRESULT ReadChoices (const GumboNode* pNode, TritonFormControl& field, bo
 		const GumboNode* node = static_cast<const GumboNode*>(children.data[i]);
 		if(IsElement(node, GUMBO_TAG_OPTION))
 		{
-			CheckIf(field.choices.Length() >= 4096, HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
+			CheckIf(field.choices.Length() >= TritonMaxOptions, HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
 			pChoice = __new TritonFormOption;
 			CheckAlloc(pChoice);
 			Check(pChoice->Read(node, fDisabled));

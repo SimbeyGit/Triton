@@ -388,10 +388,10 @@ HRESULT CTritonDomMoves::Prepare (CTritonTextContent* content)
 		}
 		const TritonFormControl& old = move.fields->Forms()->Control(source);
 		TritonFormControl& field = next->Forms()->Control(next->GetElement(move.index).iField);
-		if(!field.fMultiple && field.choices.Length() != old.choices.Length())
+		if(!field.fMultiple && (old.fMultiple || field.choices.Length() != old.choices.Length()))
 		{
 			sysint retained = -1;
-			const sysint selected = old.SelectedOption();
+			const sysint selected = old.fMultiple ? -1 : old.SelectedOption();
 			for(sysint j = i + 1; selected >= 0 && j < m_moves.Length(); ++j)
 			{
 				const Move& option = *m_moves[j];

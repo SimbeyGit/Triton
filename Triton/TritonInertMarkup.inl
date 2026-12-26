@@ -147,7 +147,9 @@ static HRESULT CheckInertBranch (CTritonDomArena* arena, const GumboNode* node, 
 			}
 			else
 			{
-				CheckIf(!OrdinaryAttribute(e.tag, attr->name) &&
+				// A detached select configured by a native host may rejoin the tree.
+				bool multiple = !arena->owner->guard && GUMBO_TAG_SELECT == e.tag && !strcmp(attr->name, "multiple");
+				CheckIf(!multiple && !OrdinaryAttribute(e.tag, attr->name) &&
 					!ConstructionAttribute(e.tag, attr->name, attr->value), E_ACCESSDENIED);
 			}
 		}

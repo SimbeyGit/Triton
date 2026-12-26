@@ -22,6 +22,24 @@ interface IHTMLIFrameElement3 : IDispatch
 };
 #endif
 
+#ifndef DISPID_IDOCUMENTSELECTOR_QUERYSELECTOR
+[odl, oleautomation, dual, uuid(30510462-98b5-11cf-bb82-00aa00bdce0b)]
+interface IDocumentSelector : IDispatch
+{
+	[id(DISPID_OMDOCUMENT + 105)] HRESULT querySelector([in] BSTR selector, [out, retval] IHTMLElement** result);
+	[id(DISPID_OMDOCUMENT + 106)] HRESULT querySelectorAll([in] BSTR selector, [out, retval] IHTMLDOMChildrenCollection** result);
+};
+#endif
+
+#ifndef DISPID_IELEMENTSELECTOR_QUERYSELECTOR
+[odl, oleautomation, dual, uuid(30510463-98b5-11cf-bb82-00aa00bdce0b)]
+interface IElementSelector : IDispatch
+{
+	[id(DISPID_ELEMENT + 114)] HRESULT querySelector([in] BSTR selector, [out, retval] IHTMLElement** result);
+	[id(DISPID_ELEMENT + 115)] HRESULT querySelectorAll([in] BSTR selector, [out, retval] IHTMLDOMChildrenCollection** result);
+};
+#endif
+
 [
 	uuid(278A126A-C617-499D-A59E-426B388DBDC3),
 	version(1.0)
@@ -35,6 +53,8 @@ library TritonBrowser
 	dispinterface DWebBrowserEvents2;
 	interface IHTMLDocument2;
 	interface IHTMLDocument3;
+	interface IDocumentSelector;
+	interface IElementSelector;
 	interface IHTMLDocument5;
 	dispinterface DispHTMLDocument;
 	interface IHTMLWindow2;
