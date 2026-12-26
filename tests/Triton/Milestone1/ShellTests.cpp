@@ -3048,6 +3048,296 @@ Cleanup:
 	return hr;
 }
 
+static HRESULT CheckFormEntry (ITritonFormDataSnapshot* snapshot, LONG index, PCWSTR key, PCWSTR text,
+	DWORD expected = TritonFormDataText)
+{
+	HRESULT hr = S_OK;
+	CStackBSTR name;
+	CStackBSTR value;
+	DWORD kind = 0;
+	VerifyShell(S_OK == snapshot->GetEntry(index, &name, &value, &kind));
+	VerifyShell(kind == expected && name && !lstrcmpW(name, key));
+	if(text)
+	{
+		VerifyShell(value && !lstrcmpW(value, text));
+	}
+	else
+	{
+		VerifyShell(!value);
+	}
+
+Cleanup:
+	if(FAILED(hr))
+	{
+		wprintf(L"FAIL snapshot entry %ld (%s)\n", index, key);
+	}
+	return hr;
+}
+
+struct SnapshotThreadCheck
+{
+	ITritonFormDataSource* source;
+	ITritonFormDataSnapshot* snapshot;
+};
+
+static DWORD WINAPI WrongThreadSnapshot (void* data)
+{
+	SnapshotThreadCheck* check = static_cast<SnapshotThreadCheck*>(data);
+	TStackRef<ITritonFormDataSnapshot> other;
+	CStackBSTR name;
+	CStackBSTR value;
+	DWORD kind = 42;
+	LONG count = 42;
+	return RPC_E_WRONG_THREAD == check->source->GetFormDataSnapshot(NULL, &other) && !other &&
+		RPC_E_WRONG_THREAD == check->snapshot->get_length(&count) && !count &&
+		RPC_E_WRONG_THREAD == check->snapshot->GetEntry(0, &name, &value, &kind) && !name && !value && !kind;
+}
+
+static HRESULT CheckSnapshotAccess (ITritonFormDataSource* source, ITritonFormDataSnapshot* snapshot)
+{
+	HRESULT hr;
+	CStackBSTR name;
+	CStackBSTR value;
+	DWORD kind = 42;
+	DWORD result;
+	SnapshotThreadCheck args = {source, snapshot};
+	HANDLE thread = CreateThread(NULL, 0, WrongThreadSnapshot, &args, 0, NULL);
+	CheckIfGetLastError(!thread);
+	VerifyShell(WAIT_OBJECT_0 == WaitForSingleObject(thread, INFINITE));
+	VerifyShell(GetExitCodeThread(thread, &result) && 1 == result);
+	VerifyShell(E_POINTER == source->GetFormDataSnapshot(NULL, NULL));
+	VerifyShell(E_POINTER == snapshot->get_length(NULL));
+	VerifyShell(E_POINTER == snapshot->GetEntry(0, NULL, &value, &kind) && !value && !kind);
+	VerifyShell(E_POINTER == snapshot->GetEntry(0, &name, NULL, &kind) && !name && !kind);
+	VerifyShell(E_POINTER == snapshot->GetEntry(0, &name, &value, NULL) && !name && !value);
+	VerifyShell(E_INVALIDARG == snapshot->GetEntry(0, &name, &name, &kind) && !name && !kind);
+	VerifyShell(DISP_E_BADINDEX == snapshot->GetEntry(-1, &name, &value, &kind) && !name && !value && !kind);
+	VerifyShell(DISP_E_BADINDEX == snapshot->GetEntry(6, &name, &value, &kind) && !name && !value && !kind);
+	Check(snapshot->GetEntry(1, &name, &value, &kind));
+	VerifyShell(name && name.Length() && value && value.Length());
+	static_cast<BSTR>(name)[0] = L'!';
+	static_cast<BSTR>(value)[0] = L'!';
+	Check(CheckFormEntry(snapshot, 1, L"tag", L"alpha"));
+	wprintf(L"PASS snapshot owned strings, bad indices, output pointers and thread checks\n");
+
+Cleanup:
+	if(thread)
+	{
+		CloseHandle(thread);
+	}
+	return hr;
+}
+
+static HRESULT CheckSnapshotPrivacy (IHTMLDocument3* dom)
+{
+	HRESULT hr;
+	TStackRef<ITritonFormDataSource> source;
+	TStackRef<ITritonFormDataSnapshot> snapshot;
+	TStackRef<IHTMLInputElement> password;
+	TStackRef<IHTMLInputElement> file;
+	CStackBSTR unchanged;
+	LONG count;
+	Check(FindField(dom, L"extras", &source));
+	Check(FindField(dom, L"password", &password));
+	Check(FindField(dom, L"file", &file));
+	Check(password->put_value(CStackBSTR(L"private")));
+	VerifyShell(E_ACCESSDENIED == file->put_value(CStackBSTR(L"blocked.txt")));
+	Check(source->GetFormDataSnapshot(NULL, &snapshot));
+	VerifyShell(S_OK == snapshot->get_length(&count) && 8 == count);
+	Check(CheckFormEntry(snapshot, 0, L"_charset_", L"UTF-8"));
+	Check(CheckFormEntry(snapshot, 1, L"group", L"two"));
+	Check(CheckFormEntry(snapshot, 2, L"yes", L"on"));
+	Check(CheckFormEntry(snapshot, 3, L"same", L""));
+	Check(CheckFormEntry(snapshot, 4, L"same", NULL, TritonFormDataPassword));
+	Check(CheckFormEntry(snapshot, 5, L"same", NULL, TritonFormDataFile));
+	Check(CheckFormEntry(snapshot, 6, L"same", L"visible"));
+	Check(CheckFormEntry(snapshot, 7, L"fixed", L"read"));
+	VerifyShell(S_OK == password->get_value(&unchanged) && !lstrcmpW(unchanged, L"private"));
+	wprintf(L"PASS snapshot radio, checkbox, fieldset, hidden charset, read-only, empty text, password and file markers\n");
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT CheckSnapshotLimit (IHTMLDocument3* dom)
+{
+	// Two empty selected options repeat the name. Include the charset pair
+	// in the exact 8 MiB budget, then cross it on the last entry.
+	const UINT units = (4 * 1024 * 1024 - StaticLength(L"_charset_") - StaticLength(L"UTF-8")) / 2;
+	HRESULT hr;
+	TStackRef<ITritonFormDataSource> source;
+	TStackRef<ITritonFormDataSnapshot> snapshot;
+	TStackRef<ITritonFormDataSnapshot> failed;
+	TStackRef<IHTMLSelectElement> list;
+	CStackBSTR name;
+	CStackBSTR exact;
+	LONG count;
+	Check(FindField(dom, L"boundary", &source));
+	Check(FindField(dom, L"many", &list));
+	name.Attach(SysAllocStringLen(NULL, units + 1));
+	CheckAlloc(name);
+	for(UINT i = 0; i <= units; ++i)
+	{
+		static_cast<BSTR>(name)[i] = L'x';
+	}
+	exact.Attach(SysAllocStringLen(name, units));
+	CheckAlloc(exact);
+	Check(list->put_name(exact));
+	Check(source->GetFormDataSnapshot(NULL, &snapshot));
+	VerifyShell(S_OK == snapshot->get_length(&count) && 3 == count);
+	Check(list->put_name(name));
+	VerifyShell(HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE) == source->GetFormDataSnapshot(NULL, &failed) && !failed);
+	Check(list->put_name(CStackBSTR(L"short")));
+	Check(source->GetFormDataSnapshot(NULL, &failed));
+	Check(CheckFormEntry(failed, 2, L"short", L""));
+	VerifyShell(S_OK == snapshot->get_length(&count) && 3 == count);
+	wprintf(L"PASS snapshot exact data budget, atomic quota failure and recovery\n");
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT TestNativeSnapshots (IOleObject* control)
+{
+	static const WCHAR html[] = L"<!doctype html><dialog id='dialog'><form id='save' method='dialog'>"
+		L"<input id='entry' name='tag' value='alpha'><input type='checkbox' name='off'>"
+		L"<input disabled name='locked' value='skip'><select id='list' multiple name='tag'>"
+		L"<option selected value='b'>B</option><option selected value='c'>C</option>"
+		L"<option disabled selected value='d'>D</option></select>"
+		L"<button type='submit' id='accept' name='action' value='save'>Save</button>"
+		L"<button type='submit' id='other' name='action' value='other'>Other</button>"
+		L"<input value='skip'></form><input form='save' id='external' name='region' value='west'></dialog>"
+		L"<form id='extras'><input type='hidden' name='_CHARSET_' value='wrong'>"
+		L"<fieldset disabled><input name='skip' value='disabled'></fieldset>"
+		L"<input type='radio' name='group' value='one'><input type='radio' name='group' value='two' checked>"
+		L"<input type='checkbox' checked name='yes'><input name='same'>"
+		L"<input id='password' type='password' name='same'><input id='file' type='file' name='same'>"
+		L"<input type='hidden' name='same' value='visible'><input readonly name='fixed' value='read'>"
+		L"<button id='foreign' type='submit'>Other form</button></form>"
+		L"<form id='boundary'><select multiple id='many'><option value='' selected>A</option>"
+		L"<option value='' selected>B</option></select></form><div id='status'></div>";
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> dispatch;
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<ITritonAuthoredMarkup> authored;
+	TStackRef<IPersistStreamInit> persist;
+	TStackRef<ITritonFormDataSource> source;
+	TStackRef<ITritonFormDataSource> fresh;
+	TStackRef<ITritonFormDataSnapshot> saved;
+	TStackRef<ITritonFormDataSnapshot> current;
+	TStackRef<ITritonHtmlDialogElement> dialog;
+	TStackRef<ITritonControlConstraints> rules;
+	TStackRef<IHTMLInputElement> input;
+	TStackRef<IHTMLFormElement> form;
+	TStackRef<IHTMLElement> accept;
+	TStackRef<IHTMLElement> other;
+	TStackRef<IHTMLElement> foreign;
+	TStackRef<IHTMLElement> status;
+	TStackRef<IHTMLElement2> focus;
+	TStackRef<CHostEventSink> sink;
+	CStackBSTR before;
+	CStackBSTR original;
+	CStackBSTR after;
+	CStackBSTR markup;
+	VARIANT_BOOL state;
+	LONG count;
+	const DWORD options = TritonCapture | TritonIncludeSynthetic;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(html), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&document));
+	Check(dispatch.QueryInterface(&dom));
+	Check(dispatch.QueryInterface(&authored));
+	Check(dispatch.QueryInterface(&persist));
+	Check(authored->CopyAuthoredMarkup(&before, &original));
+	VerifyShell(E_NOINTERFACE == FindField(dom, L"entry", &source) && !source);
+	Check(FindField(dom, L"save", &form));
+	Check(form.QueryInterface(&source));
+	Check(FindField(dom, L"dialog", &dialog));
+	Check(FindField(dom, L"accept", &accept));
+	Check(FindField(dom, L"other", &other));
+	Check(FindField(dom, L"foreign", &foreign));
+	Check(FindField(dom, L"status", &status));
+	Check(FindField(dom, L"entry", &input));
+	Check(input.QueryInterface(&rules));
+	Check(input.QueryInterface(&focus));
+	Check(rules->put_maxLength(3));
+	Check(CheckFieldValidity(dom, L"entry", false, true, TritonValidityTooLong));
+	Check(dialog->ShowModal());
+	Check(focus->focus());
+	VerifyShell(HostFocus(document, L"entry"));
+	sink.Attach(__new CHostEventSink);
+	CheckAlloc(sink);
+	Check(HostListen(dom, L"save", TritonEventInvalid, sink, options));
+	Check(HostListen(dom, L"save", TritonEventSubmit, sink, options));
+	Check(HostListen(dom, L"save", TritonEventFormData, sink, options));
+	Check(HostListen(dom, L"save", TritonEventFocus, sink, options));
+	VerifyShell(E_INVALIDARG == source->GetFormDataSnapshot(foreign, &current) && !current);
+	VerifyShell(E_INVALIDARG == source->GetFormDataSnapshot(status, &current) && !current);
+	Check(source->GetFormDataSnapshot(accept, &saved));
+	VerifyShell(S_OK == saved->get_length(&count) && count == 6);
+	Check(CheckFormEntry(saved, 0, L"_charset_", L"UTF-8"));
+	Check(CheckFormEntry(saved, 1, L"tag", L"alpha"));
+	Check(CheckFormEntry(saved, 2, L"tag", L"b"));
+	Check(CheckFormEntry(saved, 3, L"tag", L"c"));
+	Check(CheckFormEntry(saved, 4, L"action", L"save"));
+	Check(CheckFormEntry(saved, 5, L"region", L"west"));
+	Check(source->GetFormDataSnapshot(NULL, &current));
+	VerifyShell(S_OK == current->get_length(&count) && count == 5);
+	Check(CheckFormEntry(current, 4, L"region", L"west"));
+	current.Release();
+	Check(source->GetFormDataSnapshot(other, &current));
+	Check(CheckFormEntry(current, 4, L"action", L"other"));
+	current.Release();
+	PumpHostEvents();
+	VerifyShell(!sink->failed && !sink->calls[TritonEventInvalid] && !sink->calls[TritonEventSubmit] &&
+		!sink->calls[TritonEventFormData] && !sink->calls[TritonEventFocus] && HostFocus(document, L"entry"));
+	VerifyShell(S_OK == dialog->get_open(&state) && state);
+	wprintf(L"PASS snapshot ordered duplicates, multi-select, external owner, optional submitter and silent invalid dialog\n");
+	Check(CheckSnapshotAccess(source, saved));
+	Check(dialog->Close(NULL));
+	Check(input->put_name(CStackBSTR(L"newName")));
+	Check(input->put_value(CStackBSTR(L"now")));
+	Check(status->put_innerText(CStackBSTR(L"Edited")));
+	Check(source->GetFormDataSnapshot(NULL, &current));
+	Check(CheckFormEntry(current, 1, L"newName", L"now"));
+	Check(form->reset());
+	Check(CheckFormEntry(current, 1, L"newName", L"now"));
+	current.Release();
+	Check(source->GetFormDataSnapshot(NULL, &current));
+	Check(CheckFormEntry(current, 1, L"newName", L"alpha"));
+	current.Release();
+	Check(CheckSnapshotPrivacy(dom));
+	Check(CheckSnapshotLimit(dom));
+	Check(authored->CopyAuthoredMarkup(&after, &markup));
+	VerifyShell(!lstrcmpW(before, after) && !lstrcmpW(original, markup));
+	VerifyShell(S_FALSE == persist->IsDirty() && !GetModuleHandleW(L"chakra.dll"));
+	VerifyShell(S_OK == document->queryCommandEnabled(CStackBSTR(L"Undo"), &state) && !state);
+	VerifyShell(S_OK == document->queryCommandEnabled(CStackBSTR(L"Redo"), &state) && !state);
+	Check(loader->LoadHtml(SLP(html), L"about:blank"));
+	PumpHostEvents();
+	VerifyShell(FAILED(source->GetFormDataSnapshot(NULL, &current)) && !current);
+	dispatch.Release();
+	dom.Release();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&dom));
+	Check(FindField(dom, L"save", &fresh));
+	VerifyShell(FAILED(fresh->GetFormDataSnapshot(accept, &current)) && !current);
+	Check(fresh->GetFormDataSnapshot(NULL, &current));
+	Check(CheckFormEntry(current, 1, L"tag", L"alpha"));
+	Check(CheckFormEntry(saved, 1, L"tag", L"alpha"));
+	Check(CheckFormEntry(saved, 4, L"action", L"save"));
+	wprintf(L"PASS snapshot live name, value, Reset, source, history, reload and stale form and submitter\n");
+
+Cleanup:
+	return hr;
+}
+
 static HRESULT TestLimitDispatch (IHTMLElement* element)
 {
 	HRESULT hr;
@@ -4496,6 +4786,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	Check(srWindow->GetWindow(&hwndChild));
 	Check(TestElementPress(srObject, hwndChild));
 	Check(TestNativeStyle(srObject));
+	Check(TestNativeSnapshots(srObject));
 	Check(TestNativeConstraints(srObject, hwndChild));
 	Check(TestNativeValidity(srObject, hwndChild));
 	Check(TestNativeDiscovery(srObject, hwndChild));

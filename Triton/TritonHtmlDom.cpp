@@ -656,7 +656,7 @@ class CTritonHtmlElement : public CBaseUnknown, public CTritonHtmlElementBase, p
 	public CTritonIFrameElement3Base,
 	public CTritonHTMLFormElementBase, public CTritonHTMLInputElementBase, public CTritonHTMLTextAreaElementBase,
 	public CTritonHTMLSelectElementBase, public CTritonHTMLButtonElementBase, public CTritonHTMLOptionElementBase,
-	public ITritonElementEvents, public ITritonHtmlDialogElement, public ITritonHtmlFormElement
+	public ITritonElementEvents, public ITritonHtmlDialogElement, public ITritonHtmlFormElement, public ITritonFormDataSource
 {
 private:
 	friend class CTritonFormCollection;
@@ -698,6 +698,29 @@ private:
 
 	HRESULT ReadClassToken (BSTR token, CStackBSTR& classes, bool& found);
 	HRESULT FindBySelector (BSTR selector, IHTMLElement** result, CTritonDocument::ElementQuery mode);
+
+	HRESULT ResolveSubmitter (IHTMLElement* submitter, bool write, sysint& field)
+	{
+		HRESULT hr;
+		CTritonDocument* document;
+		field = -1;
+		Check(LiveTarget(&document, write));
+		if(submitter)
+		{
+			// Resolving a caller-supplied interface can reenter the host.
+			TStackRef<CTritonTextContent> content(m_srContent);
+			sysint index = -1;
+			Check(GetTritonMarkupElement(content, submitter, index));
+			Check(LiveTarget(&document, write));
+			CheckIfIgnore(content != static_cast<CTritonTextContent*>(m_srContent), E_ABORT);
+			CheckIf(index < 0 || content->GetElement(index).iOption >= 0, E_INVALIDARG);
+			field = content->GetElement(index).iField;
+			CheckIf(field < 0, E_INVALIDARG);
+		}
+
+	Cleanup:
+		return hr;
+	}
 
 	HRESULT FormValidity (VARIANT_BOOL* valid, bool interactive)
 	{
@@ -902,6 +925,7 @@ public:
 		{
 			UNK_INTERFACE_PATH(IHTMLFormElement, CTritonHTMLFormElementBase)
 			UNK_INTERFACE(ITritonHtmlFormElement)
+			UNK_INTERFACE(ITritonFormDataSource)
 		}
 		if(Entry().iField >= 0)
 		{
@@ -1943,25 +1967,26 @@ public:
 		return FormValidity(valid, true);
 	}
 
+	IFACEMETHODIMP GetFormDataSnapshot (IHTMLElement* submitter, ITritonFormDataSnapshot** snapshot)
+	{
+		HRESULT hr;
+		TStackRef<CTritonHtmlElement> self(this);
+		sysint field;
+		CheckIf(!snapshot, E_POINTER);
+		*snapshot = NULL;
+		Check(ResolveSubmitter(submitter, false, field));
+		hr = m_srContent->Forms()->GetFormDataSnapshot(Entry().iForm, field, snapshot);
+
+	Cleanup:
+		return hr;
+	}
+
 	IFACEMETHODIMP RequestSubmit (IHTMLElement* submitter)
 	{
 		HRESULT hr;
 		TStackRef<CTritonHtmlElement> self(this);
-		CTritonDocument* document;
-		sysint field = -1;
-		Check(LiveTarget(&document, true));
-		if(submitter)
-		{
-			// Resolving a caller-supplied interface can reenter the host.
-			TStackRef<CTritonTextContent> content(m_srContent);
-			sysint index = -1;
-			Check(GetTritonMarkupElement(content, submitter, index));
-			Check(LiveTarget(&document, true));
-			CheckIfIgnore(content != static_cast<CTritonTextContent*>(m_srContent), E_ABORT);
-			CheckIf(index < 0 || content->GetElement(index).iOption >= 0, E_INVALIDARG);
-			field = content->GetElement(index).iField;
-			CheckIf(field < 0, E_INVALIDARG);
-		}
+		sysint field;
+		Check(ResolveSubmitter(submitter, true, field));
 		// Submit verifies the button type and form owner, then applies its
 		// validation, method, destination and data overrides.
 		hr = m_srContent->Forms()->Submit(Entry().iForm, field, true, TritonEventSynthetic);

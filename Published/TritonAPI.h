@@ -328,6 +328,38 @@ interface __declspec(uuid("757C63E0-94EE-4B09-B484-C0BF76DA6DD4")) ITritonHtmlFo
 
 extern __declspec(selectany) const IID IID_ITritonHtmlFormElement = __uuidof(ITritonHtmlFormElement);
 
+// An immutable, ordered copy of the current submission entries, before
+// encoding. Read it on the creating STA, including after edits or reload.
+// GetEntry uses a zero-based index (DISP_E_BADINDEX outside the snapshot).
+// All outputs are required. Free the returned BSTRs with SysFreeString.
+// Text includes empty strings. Password and file entries have a NULL value.
+// No password, file path or file content is copied into the snapshot.
+enum TritonFormDataEntryKind
+{
+	TritonFormDataText = 1,
+	TritonFormDataPassword,
+	TritonFormDataFile
+};
+
+interface __declspec(uuid("D6415B80-79C2-4687-9BB6-197BB17041A7")) ITritonFormDataSnapshot : IUnknown
+{
+	IFACEMETHOD(get_length)(LONG* length) = 0;
+	IFACEMETHOD(GetEntry)(LONG index, BSTR* name, BSTR* value, DWORD* kind) = 0;
+};
+
+extern __declspec(selectany) const IID IID_ITritonFormDataSnapshot = __uuidof(ITritonFormDataSnapshot);
+
+// Query a form in active Normal mode on its owning STA. Pass NULL for no
+// submitter or a submit button belonging to the form. Includes the leading
+// _charset_=UTF-8 entry and preserves repeated names. No validation, events,
+// submission or navigation occur. Failure returns no partial snapshot.
+interface __declspec(uuid("328B311F-AEB2-4F04-B778-5E378A70030B")) ITritonFormDataSource : IUnknown
+{
+	IFACEMETHOD(GetFormDataSnapshot)(IHTMLElement* submitter, ITritonFormDataSnapshot** snapshot) = 0;
+};
+
+extern __declspec(selectany) const IID IID_ITritonFormDataSource = __uuidof(ITritonFormDataSource);
+
 // Query an HTML dialog element. ShowModal uses the document's top layer and
 // returns immediately. Synchronous beforetoggle and cancel are synthetic and
 // require TritonIncludeSynthetic. Queued toggle and close have native origin.

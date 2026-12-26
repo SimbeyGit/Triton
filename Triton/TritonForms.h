@@ -10,16 +10,19 @@
 struct GumboInternalNode;
 class CTritonTextContent;
 class CTritonForms;
+struct ITritonFormDataSnapshot;
 
 class CTritonFormData
 {
 	friend class CTritonForms;
+	friend class CTritonFormDataSnapshot;
 
 	struct Entry
 	{
 		BSTR name;
 		BSTR value;
 		BSTR file;
+		DWORD kind;
 	};
 
 	TArray<Entry> m_entries;
@@ -27,7 +30,8 @@ class CTritonFormData
 
 	CTritonFormData (const CTritonFormData&);
 	CTritonFormData& operator= (const CTritonFormData&);
-	HRESULT Append (PCWSTR name, UINT nameLength, PCWSTR value, UINT valueLength, PCWSTR file = NULL, UINT fileLength = 0);
+	HRESULT Append (DWORD kind, PCWSTR name, UINT nameLength, PCWSTR value, UINT valueLength,
+		PCWSTR file = NULL, UINT fileLength = 0);
 
 public:
 	CTritonFormData ();
@@ -250,7 +254,8 @@ class CTritonForms : public CBaseUnknown
 	VOID RemoveTextUndo (sysint index);
 	VOID BoundTextUndo ();
 	HRESULT Validate (sysint form, TritonEventOrigin origin, bool interactive);
-	HRESULT CollectData (sysint form, sysint submitter, CTritonFormData& data) const;
+	bool ValidSubmitter (sysint form, sysint submitter) const;
+	HRESULT CollectData (sysint form, sysint submitter, CTritonFormData& data, bool redact) const;
 public:
 	static HRESULT Encode (const CTritonFormData& data, bool fPost, PCWSTR enctype, CMemoryStream& body, CStackBSTR& type);
 
@@ -284,6 +289,7 @@ public:
 	VOID SetChecked (sysint field, bool fChecked);
 	VOID Changed (sysint field);
 	HRESULT Reset (sysint form, TritonEventOrigin origin = TritonEventNative);
+	HRESULT GetFormDataSnapshot (sysint form, sysint submitter, ITritonFormDataSnapshot** snapshot) const;
 	HRESULT CheckValidity (sysint form, bool interactive, VARIANT_BOOL* valid);
 	HRESULT Submit (sysint form, sysint submitter, bool request, TritonEventOrigin origin = TritonEventNative);
 	HRESULT ImplicitSubmit (sysint field);

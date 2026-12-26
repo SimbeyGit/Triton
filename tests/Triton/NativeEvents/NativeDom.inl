@@ -363,6 +363,49 @@ static void ProgrammaticDialog (IClassFactory* factory)
 	wprintf(L"PASS DOM dialog without script, modal focus restoration, modeless, synthetic opt-in, cancellation, queued events, results, reload\n");
 }
 
+static void SnapshotDuringSubmit (CSink* sink, const TritonElementEvent* info)
+{
+	TStackRef<ITritonFormDataSource> source;
+	TStackRef<ITritonFormDataSnapshot> snapshot;
+	CStackBSTR name;
+	CStackBSTR value;
+	DWORD kind;
+	LONG count;
+	REQUIRE(S_OK == info->target->QueryInterface(IID_PPV_ARGS(&source)));
+	REQUIRE(S_OK == source->GetFormDataSnapshot(info->submitter, &snapshot));
+	REQUIRE(S_OK == snapshot->get_length(&count) && 2 == count);
+	REQUIRE(S_OK == snapshot->GetEntry(1, &name, &value, &kind));
+	REQUIRE(TritonFormDataText == kind && !lstrcmpW(name, L"message"));
+	REQUIRE(!lstrcmpW(value, static_cast<PCWSTR>(sink->context)));
+}
+
+static void VerifySnapshotCallback (View& view, bool mixed)
+{
+	Element form(view.dom, L"form");
+	Element submit(view.dom, L"submit");
+	TStackRef<ITritonHtmlFormElement> commands;
+	TStackRef<CSink> sink;
+	WCHAR native[] = L"native";
+	WCHAR script[] = L"script";
+	REQUIRE(S_OK == form.html.QueryInterface(&commands));
+	REQUIRE(S_OK == view.text->put_name(CStackBSTR(L"message")));
+	REQUIRE(S_OK == view.text->put_value(CStackBSTR(L"native")));
+	if(mixed)
+	{
+		Command(view, L"snapshot");
+		view.CheckValue(L"script");
+	}
+	sink.Attach(__new CSink(TritonPreventDefault));
+	sink->submitter = submit.html;
+	sink->during = SnapshotDuringSubmit;
+	sink->context = mixed ? script : native;
+	form.Add(TritonEventSubmit, sink, TritonIncludeSynthetic);
+	REQUIRE(S_FALSE == commands->RequestSubmit(submit.html) && 1 == sink->count);
+	form.Remove(TritonEventSubmit, sink);
+	view.CheckValue(mixed ? script : native);
+	wprintf(L"PASS snapshot in cancelable native submit callback and script interface isolation\n");
+}
+
 static void SetLiveLimit (CSink* sink, const TritonElementEvent*)
 {
 	ITritonControlConstraints* rules = static_cast<ITritonControlConstraints*>(sink->context);
@@ -426,7 +469,22 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	TStackRef<ITritonControlConstraints> rules;
 	REQUIRE(S_OK == owner.text.QueryInterface(&rules));
 	REQUIRE(S_OK == rules->put_required(VARIANT_TRUE));
+	Element form(owner.dom, L"form");
+	Element foreignSubmit(foreign.dom, L"submit");
+	TStackRef<ITritonFormDataSource> source;
+	TStackRef<ITritonFormDataSnapshot> retained;
+	TStackRef<ITritonFormDataSnapshot> rejected;
+	REQUIRE(S_OK == form.html.QueryInterface(&source));
+	REQUIRE(E_INVALIDARG == source->GetFormDataSnapshot(foreignSubmit.html, &rejected) && !rejected);
+	REQUIRE(S_OK == source->GetFormDataSnapshot(NULL, &retained));
 	REQUIRE(S_OK == edit->put_designMode(CStackBSTR(L"On")));
+	REQUIRE(FAILED(source->GetFormDataSnapshot(NULL, &rejected)) && !rejected);
+	source.Release();
+	Element designForm(owner.dom, L"form");
+	REQUIRE(S_OK == designForm.html.QueryInterface(&source));
+	REQUIRE(FAILED(source->GetFormDataSnapshot(NULL, &rejected)) && !rejected);
+	LONG entries;
+	REQUIRE(S_OK == retained->get_length(&entries) && entries == 1);
 	REQUIRE(FAILED(rules->put_required(VARIANT_FALSE)));
 	rules.Release();
 	Element designField(owner.dom, L"text");
@@ -466,6 +524,9 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 		"<style id='css'>.wide{width:123px}</style><div id='line'><b>A</b>old<i>B</i></div>"
 		"<dialog id='shared'></dialog><script>var line=document.getElementById('line');"
 		"function tritonCommand(x){"
+		"if(x==='snapshot'){var f=document.getElementById('form');"
+		"document.getElementById('text').value=typeof f.GetFormDataSnapshot==='undefined'&&"
+		"typeof f.getFormDataSnapshot==='undefined'?'script':'unexpected';return;}"
 		"if(x==='rules'){var t=document.getElementById('text');"
 		"try{t.setAttribute('maxlength','4');}catch(err){}"
 		"t.value=t.hasAttribute('required')?t.getAttribute('maxlength'):'missing';line.click();return;}"
@@ -500,6 +561,7 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 	VerifyStructure(view, mixed);
 	VerifyFragment(view);
 	VerifyMarkup(view);
+	VerifySnapshotCallback(view, mixed);
 	TStackRef<ITritonControlConstraints> constraints;
 	REQUIRE(S_OK == view.text.QueryInterface(&constraints));
 	{
@@ -573,6 +635,11 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 		view.CheckValue(L"host");
 		REQUIRE(S_OK == dialog->get_returnValue(&result) && !lstrcmpW(result, L"script"));
 		REQUIRE(S_OK == view.session->RevokeScript());
+		Element form(view.dom, L"form");
+		TStackRef<ITritonFormDataSource> data;
+		TStackRef<ITritonFormDataSnapshot> entries;
+		REQUIRE(S_OK == form.html.QueryInterface(&data));
+		REQUIRE(S_OK == data->GetFormDataSnapshot(NULL, &entries));
 		REQUIRE(S_OK == constraints->put_maxLength(-1));
 		REQUIRE(S_OK == line.html->click());
 		view.CheckValue(L"host");

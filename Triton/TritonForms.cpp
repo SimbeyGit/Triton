@@ -1397,7 +1397,8 @@ CTritonFormData::~CTritonFormData ()
 	}
 }
 
-HRESULT CTritonFormData::Append (PCWSTR name, UINT nameLength, PCWSTR value, UINT valueLength, PCWSTR file, UINT fileLength)
+HRESULT CTritonFormData::Append (DWORD kind, PCWSTR name, UINT nameLength, PCWSTR value, UINT valueLength,
+	PCWSTR file, UINT fileLength)
 {
 	HRESULT hr;
 	CStackBSTR storedName, storedValue, storedFile;
@@ -1414,7 +1415,7 @@ HRESULT CTritonFormData::Append (PCWSTR name, UINT nameLength, PCWSTR value, UIN
 		CheckAlloc(storedFile);
 	}
 	{
-		const Entry entry = {storedName, storedValue, storedFile};
+		const Entry entry = {storedName, storedValue, storedFile, kind};
 		Check(m_entries.Append(entry));
 	}
 	m_units += nameLength + valueLength + fileLength;
@@ -1435,7 +1436,7 @@ HRESULT CTritonFormData::AppendText (PCWSTR name, PCWSTR value)
 	CheckIf(!name || !value, E_INVALIDARG);
 	CheckIf(FAILED(StringCchLengthW(name, limit, &nameLength)) ||
 		FAILED(StringCchLengthW(value, limit - nameLength, &valueLength)), HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
-	hr = Append(name, static_cast<UINT>(nameLength), value, static_cast<UINT>(valueLength));
+	hr = Append(TritonFormDataText, name, static_cast<UINT>(nameLength), value, static_cast<UINT>(valueLength));
 
 Cleanup:
 	return hr;
@@ -1461,11 +1462,105 @@ bool CTritonFormData::IsFile (sysint index) const
 	return m_entries[index].file != NULL;
 }
 
-HRESULT CTritonForms::CollectData (sysint form, sysint submitter, CTritonFormData& data) const
+// This object owns only copied entries. It retains no document, element
+// or form model and never needs to contact the presentation after capture.
+class CTritonFormDataSnapshot : public CBaseUnknown, public ITritonFormDataSnapshot
+{
+	friend class CTritonForms;
+
+	CTritonFormData m_data;
+	DWORD m_thread;
+
+public:
+	CTritonFormDataSnapshot () : m_thread(GetCurrentThreadId())
+	{
+	}
+
+	IMP_BASE_UNKNOWN
+	BEGIN_UNK_MAP
+		UNK_INTERFACE(ITritonFormDataSnapshot)
+		*ppvObj = NULL;
+	END_UNK_MAP
+
+	IFACEMETHODIMP get_length (LONG* length)
+	{
+		HRESULT hr = S_OK;
+		CheckIf(!length, E_POINTER);
+		*length = 0;
+		CheckIf(m_thread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
+		*length = static_cast<LONG>(m_data.Count());
+
+	Cleanup:
+		return hr;
+	}
+
+	IFACEMETHODIMP GetEntry (LONG index, BSTR* name, BSTR* value, DWORD* kind)
+	{
+		HRESULT hr = S_OK;
+		CStackBSTR key;
+		CStackBSTR text;
+		if(name)
+		{
+			*name = NULL;
+		}
+		if(value)
+		{
+			*value = NULL;
+		}
+		if(kind)
+		{
+			*kind = 0;
+		}
+		CheckIf(!name || !value || !kind, E_POINTER);
+		CheckIf(name == value, E_INVALIDARG);
+		CheckIf(m_thread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
+		CheckIf(index < 0 || index >= m_data.Count(), DISP_E_BADINDEX);
+		const CTritonFormData::Entry& entry = m_data.m_entries[index];
+		key.Attach(SysAllocStringLen(entry.name, SysStringLen(entry.name)));
+		CheckAlloc(key);
+		if(TritonFormDataText == entry.kind)
+		{
+			text.Attach(SysAllocStringLen(entry.value, SysStringLen(entry.value)));
+			CheckAlloc(text);
+		}
+		*name = key.Detach();
+		*value = text.Detach();
+		*kind = entry.kind;
+
+	Cleanup:
+		return hr;
+	}
+};
+
+HRESULT CTritonForms::GetFormDataSnapshot (sysint form, sysint submitter, ITritonFormDataSnapshot** snapshot) const
+{
+	HRESULT hr;
+	TStackRef<CTritonFormDataSnapshot> result;
+	CheckIf(!snapshot, E_POINTER);
+	*snapshot = NULL;
+	CheckIf(!m_pSite, OLE_E_NOCONNECTION);
+	CheckIf(!ValidSubmitter(form, submitter), E_INVALIDARG);
+	result.Attach(__new CTritonFormDataSnapshot);
+	CheckAlloc(result);
+	Check(CollectData(form, submitter, result->m_data, true));
+	*snapshot = result.Detach();
+
+Cleanup:
+	return hr;
+}
+
+bool CTritonForms::ValidSubmitter (sysint form, sysint submitter) const
+{
+	return form >= 0 && form < m_forms.Length() && (submitter == -1 ||
+		(submitter >= 0 && submitter < m_fields.Length() && m_fields[submitter]->form == form &&
+		TritonFormControl::Submit == m_fields[submitter]->kind));
+}
+
+HRESULT CTritonForms::CollectData (sysint form, sysint submitter, CTritonFormData& data, bool redact) const
 {
 	HRESULT hr;
 	// QVM uses the standard spelling to select the code page for subsequent multipart entries.
-	Check(data.Append(SLP(L"_charset_"), SLP(L"UTF-8")));
+	Check(data.Append(TritonFormDataText, SLP(L"_charset_"), SLP(L"UTF-8")));
 	for(sysint i = 0; i < m_fields.Length(); i++)
 	{
 		const TritonFormControl& field = *m_fields[i];
@@ -1503,16 +1598,32 @@ HRESULT CTritonForms::CollectData (sysint form, sysint submitter, CTritonFormDat
 				const TritonFormOption& option = *field.choices[j];
 				if(option.fSelected && !option.fDisabled)
 				{
-					Check(data.Append(field.name, SysStringLen(field.name), option.value, SysStringLen(option.value)));
+					Check(data.Append(TritonFormDataText, field.name, SysStringLen(field.name),
+						option.value, SysStringLen(option.value)));
 				}
 			}
 			continue;
 		case TritonFormControl::File:
-			Check(data.Append(field.name, SysStringLen(field.name), NULL, 0,
-				field.filePath ? static_cast<BSTR>(field.filePath) : L"", SysStringLen(field.filePath)));
+			// Never copy a local path into a snapshot, even temporarily.
+			if(redact)
+			{
+				Check(data.Append(TritonFormDataFile, field.name, SysStringLen(field.name), NULL, 0));
+			}
+			else
+			{
+				Check(data.Append(TritonFormDataFile, field.name, SysStringLen(field.name), NULL, 0,
+					field.filePath ? static_cast<BSTR>(field.filePath) : L"", SysStringLen(field.filePath)));
+			}
 			continue;
+		case TritonFormControl::Password:
+			if(redact)
+			{
+				Check(data.Append(TritonFormDataPassword, field.name, SysStringLen(field.name), NULL, 0));
+				continue;
+			}
+			break;
 		}
-		Check(data.Append(field.name, SysStringLen(field.name), field.value, SysStringLen(field.value)));
+		Check(data.Append(TritonFormDataText, field.name, SysStringLen(field.name), field.value, SysStringLen(field.value)));
 	}
 
 Cleanup:
@@ -2073,8 +2184,7 @@ HRESULT CTritonForms::Submit (sysint form, sysint submitter, bool request, Trito
 	CheckIf(!m_pSite, OLE_E_NOCONNECTION);
 	CheckIf(form < 0 || form >= m_forms.Length(), E_INVALIDARG);
 	CheckIfIgnore(m_forms[form]->submitting, S_FALSE);
-	CheckIf(submitter >= 0 && (submitter >= m_fields.Length() || m_fields[submitter]->form != form ||
-		TritonFormControl::Submit != m_fields[submitter]->kind), E_INVALIDARG);
+	CheckIf(!ValidSubmitter(form, submitter), E_INVALIDARG);
 	active = m_forms[form];
 	active->submitting = true;
 	const TritonFormOptions& defaults = active->options;
@@ -2090,7 +2200,7 @@ HRESULT CTritonForms::Submit (sysint form, sysint submitter, bool request, Trito
 		Check(m_pSite->DispatchFormEvent(*this, active->element, submit, submitter >= 0 ? m_fields[submitter]->element : -1));
 		CheckIfIgnore(submit.DefaultPrevented(), S_FALSE);
 	}
-	Check(CollectData(form, submitter, data));
+	Check(CollectData(form, submitter, data, false));
 	{
 		CTritonDomEvent formData(L"formdata", origin, true, false);
 		formData.formData = &data;
