@@ -114,6 +114,9 @@ enum TritonElementEventKind
 	TritonEventBeforeInput = 6,
 	TritonEventInvalid = 7,
 	TritonEventFormData = 8,
+	// Without an eligible focused element, ordinary keys in the active
+	// top-level Normal-mode view can target its visible body without
+	// focusing it. Keyup resolves its own target after keydown defaults.
 	TritonEventKeyDown = 9,
 	TritonEventKeyUp = 10,
 	TritonEventPointerDown = 11,

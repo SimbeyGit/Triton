@@ -3242,12 +3242,13 @@ public:
 	ITritonDocumentLoader* reload;
 	IUnknown* document;
 	IUnknown* window;
+	PCWSTR keyTarget;
 	DWORD action;
 	bool remove;
 	bool reenter;
 
 	CPageSink () : m_count(0), m_failed(false), events(NULL), reload(NULL), document(NULL), window(NULL),
-		action(0), remove(false), reenter(false)
+		keyTarget(NULL), action(0), remove(false), reenter(false)
 	{
 	}
 
@@ -3314,7 +3315,8 @@ public:
 			break;
 		case TritonEventKeyDown:
 		case TritonEventKeyUp:
-			VerifyShell(HostElementId(info->target, L"a") && (data->available & TritonHasKey) && VK_F8 == data->virtualKey);
+			VerifyShell(keyTarget && HostElementId(info->target, keyTarget) && (data->available & TritonHasKey) &&
+				VK_F8 == data->virtualKey);
 			VerifyShell(TritonOriginKeyboard == info->origin && (info->state & TritonTrusted));
 			break;
 		case TritonEventCommand:
@@ -3369,8 +3371,10 @@ static DWORD WINAPI WrongThreadDocumentEvents (PVOID data)
 		RPC_E_WRONG_THREAD == sink->events->RemoveEventListener(TritonScopeWindow, TritonEventClick, sink, 0);
 }
 
-static bool PageShortcut (HWND window, CPageSink* sink, PCWSTR expected)
+static bool PageShortcut (HWND window, CPageSink* sink, PCWSTR target)
 {
+	sink->keyTarget = target;
+	PCWSTR expected = target ? L"WDdw" : L"";
 	SendMessageW(window, WM_KEYDOWN, VK_F8, 0x00420001);
 	bool down = sink->Expect(expected);
 	SendMessageW(window, WM_KEYUP, VK_F8, 0xc0420001);
@@ -3484,12 +3488,23 @@ static HRESULT TestDocumentEvents (IOleObject* control, HWND window)
 		Check(events->AddEventListener(doc, keys[i], sink, 0));
 		Check(events->AddEventListener(win, keys[i], sink, 0));
 	}
-	VerifyShell(HostFocus(document, L"page") && PageShortcut(window, sink, L""));
+	VerifyShell(HostFocus(document, L"page") && PageShortcut(window, sink, L"page"));
+	// Messages delivered to an unfocused view, system keys and IME keys
+	// must not turn into page shortcuts.
+	SetFocus(NULL);
+	VerifyShell(GetFocus() != window && PageShortcut(window, sink, NULL));
+	SetFocus(window);
+	VerifyShell(GetFocus() == window);
+	SendMessageW(window, WM_SYSKEYDOWN, VK_F8, 0x20420001);
+	SendMessageW(window, WM_SYSKEYUP, VK_F8, 0xe0420001);
+	SendMessageW(window, WM_KEYDOWN, VK_PROCESSKEY, 1);
+	SendMessageW(window, WM_KEYUP, VK_PROCESSKEY, 0xc0000001);
+	VerifyShell(sink->Expect(L""));
 	Check(leaf.QueryInterface(&focus));
 	Check(focus->focus());
-	VerifyShell(HostFocus(document, L"a") && PageShortcut(window, sink, L"WDdw"));
+	VerifyShell(HostFocus(document, L"a") && PageShortcut(window, sink, L"a"));
 	Check(focus->blur());
-	VerifyShell(HostFocus(document, L"page") && PageShortcut(window, sink, L""));
+	VerifyShell(HostFocus(document, L"page") && PageShortcut(window, sink, L"page"));
 
 	// A skipped synthetic click must leave this once listener installed.
 	Check(events->AddEventListener(win, click, sink, TritonOnce));
@@ -3540,7 +3555,10 @@ static HRESULT TestDocumentEvents (IOleObject* control, HWND window)
 	Check(events->AddEventListener(doc, click, sink, capture));
 	wprintf(L"PASS document events shared propagation, once, duplicate, removal, stop, cancellation and passive\n");
 
+	Check(focus->focus());
+	VerifyShell(HostFocus(document, L"a"));
 	Check(list->put_outerHTML(CStackBSTR(L"<div id='list'><div id='a'>Live</div></div>")));
+	VerifyShell(HostFocus(document, L"page") && PageShortcut(window, sink, L"page"));
 	leaf.Release();
 	Check(FindField(dom, L"a", &leaf));
 	VerifyShell(S_OK == leaf->click() && sink->Expect(L"WDdw"));
@@ -3548,7 +3566,7 @@ static HRESULT TestDocumentEvents (IOleObject* control, HWND window)
 	Check(leaf.QueryInterface(&focus));
 	Check(focus->put_tabIndex(-1));
 	Check(focus->focus());
-	VerifyShell(HostFocus(document, L"a") && PageShortcut(window, sink, L"WDdw"));
+	VerifyShell(HostFocus(document, L"a") && PageShortcut(window, sink, L"a"));
 	for(UINT i = 0; i < ARRAYSIZE(keys); ++i)
 	{
 		Check(events->RemoveEventListener(win, keys[i], sink, TritonCapture));
@@ -3556,8 +3574,8 @@ static HRESULT TestDocumentEvents (IOleObject* control, HWND window)
 		Check(events->RemoveEventListener(doc, keys[i], sink, 0));
 		Check(events->RemoveEventListener(win, keys[i], sink, 0));
 	}
-	VerifyShell(HostFocus(document, L"a") && PageShortcut(window, sink, L""));
-	wprintf(L"PASS document events F8 down and up on initial load, focus, blur, replacement and listener removal\n");
+	VerifyShell(HostFocus(document, L"a") && PageShortcut(window, sink, NULL));
+	wprintf(L"PASS page keys F8 at both scopes on load, focus, blur, removal and replacement, with system and inactive input excluded\n");
 	Check(authored->CopyAuthoredMarkup(&after, &saved));
 	VerifyShell(!lstrcmpW(before, after) && !lstrcmpW(source, saved));
 	VerifyShell(S_FALSE == persist->IsDirty() && !GetModuleHandleW(L"chakra.dll"));
@@ -3603,6 +3621,213 @@ static HRESULT TestDocumentEvents (IOleObject* control, HWND window)
 	wprintf(L"PASS document events live replacement, history, capture reload, stale binding, source, submitter and Design mode\n");
 
 Cleanup:
+	return hr;
+}
+
+// A body subscription also sees the target phase when the page has no
+// focused item. After Tab, the corresponding keyup can bubble from a child.
+class CBodyKeySink : public CBaseUnknown, public ITritonElementEventSink2
+{
+	UINT m_calls;
+	DWORD m_kind;
+	PCWSTR m_target;
+	bool m_failed;
+
+public:
+	bool cancel;
+	IHTMLElement2* move;
+	ITritonHtmlDialogElement* open;
+	ITritonDocumentLoader* reload;
+	DWORD key;
+	DWORD modifiers;
+	bool repeat;
+
+	CBodyKeySink () : m_calls(0), m_kind(0), m_target(NULL), m_failed(false), cancel(false),
+		move(NULL), open(NULL), reload(NULL), key(0), modifiers(0), repeat(false)
+	{
+	}
+
+	IMP_BASE_UNKNOWN
+
+	BEGIN_UNK_MAP
+		UNK_INTERFACE(ITritonElementEventSink)
+		UNK_INTERFACE(ITritonElementEventSink2)
+	END_UNK_MAP
+
+	bool Send (HWND window, UINT message, WPARAM vk, LPARAM flags, PCWSTR target)
+	{
+		m_target = target;
+		m_kind = WM_KEYDOWN == message ? TritonEventKeyDown : TritonEventKeyUp;
+		m_calls = 0;
+		SendMessageW(window, message, vk, flags);
+		return !m_failed && (target ? 1 == m_calls && key == vk : !m_calls);
+	}
+
+	IFACEMETHODIMP OnElementEvent (const TritonElementEvent*, DWORD*)
+	{
+		m_failed = true;
+		return E_UNEXPECTED;
+	}
+
+	IFACEMETHODIMP OnElementEvent2 (const TritonElementEvent* info, const TritonElementEventDetails* data, DWORD* actions)
+	{
+		HRESULT hr = S_OK;
+		const DWORD state = TritonTrusted | TritonCancelable | TritonBubbles;
+		const DWORD details = TritonHasKey | TritonHasModifiers | TritonHasComposition;
+		++m_calls;
+		VerifyShell(info->kind == m_kind && m_target && HostElementId(info->target, m_target));
+		VerifyShell(HostElementId(info->currentTarget, L"page") && TritonOriginKeyboard == info->origin);
+		VerifyShell(info->phase == static_cast<DWORD>(!lstrcmpW(m_target, L"page") ? TritonPhaseTarget : TritonPhaseBubble));
+		VerifyShell((info->state & state) == state && (data->available & details) == details && !data->composing);
+		key = data->virtualKey;
+		modifiers = data->modifiers;
+		repeat = !!data->repeat;
+		if(TritonEventKeyDown == info->kind)
+		{
+			if(cancel)
+			{
+				*actions = TritonPreventDefault;
+			}
+			if(move)
+			{
+				Check(move->focus());
+			}
+			if(open)
+			{
+				Check(open->ShowModal());
+			}
+			if(reload)
+			{
+				static const WCHAR next[] = L"<!doctype html><body id='new'><input id='untouched'>";
+				Check(reload->LoadHtml(SLP(next), L"about:blank"));
+			}
+		}
+
+	Cleanup:
+		m_failed |= FAILED(hr);
+		return hr;
+	}
+};
+
+static HRESULT TestBodyKeys (IOleObject* control, HWND window)
+{
+	static const WCHAR html[] = L"<!doctype html><body id='page' tabindex='-1'>"
+		L"<div id='first' tabindex='0'>First</div><input id='last'><dialog id='modal' closedby='closerequest'>Wait</dialog>";
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> dispatch;
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<IHTMLElement2> body;
+	TStackRef<IHTMLElement2> first;
+	TStackRef<IHTMLElement2> last;
+	TStackRef<IHTMLElement2> modal;
+	TStackRef<ITritonHtmlDialogElement> dialog;
+	TStackRef<ITritonElementEvents> events;
+	TStackRef<CBodyKeySink> sink;
+	VARIANT_BOOL open;
+	BYTE saved[256];
+	BYTE keys[256];
+	bool restore = false;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(html), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&document));
+	Check(dispatch.QueryInterface(&dom));
+	Check(FindField(dom, L"page", &body));
+	Check(FindField(dom, L"first", &first));
+	Check(FindField(dom, L"last", &last));
+	Check(FindField(dom, L"modal", &modal));
+	Check(modal.QueryInterface(&dialog));
+	Check(body.QueryInterface(&events));
+	sink.Attach(__new CBodyKeySink);
+	CheckAlloc(sink);
+	Check(events->AddEventListener(TritonEventKeyDown, sink, 0));
+	Check(events->AddEventListener(TritonEventKeyUp, sink, 0));
+	VerifyShell(GetKeyboardState(saved));
+	restore = true;
+	CopyMemory(keys, saved, sizeof(keys));
+	keys[VK_CONTROL] = 0;
+	keys[VK_MENU] = 0;
+	keys[VK_SHIFT] = 0;
+	VerifyShell(SetKeyboardState(keys));
+	VerifyShell(window == GetFocus() && HostFocus(document, L"page"));
+	VerifyShell(sink->Send(window, WM_KEYDOWN, VK_F8, 0x40420001, L"page") && sink->repeat);
+	VerifyShell(sink->Send(window, WM_KEYUP, VK_F8, 0xc0420001, L"page") && !sink->repeat);
+	VerifyShell(S_FALSE == body->blur());
+	Check(body->focus());
+	VerifyShell(sink->Send(window, WM_KEYDOWN, VK_F8, 0x00420001, L"page") && !sink->repeat);
+	VerifyShell(sink->Send(window, WM_KEYUP, VK_F8, 0xc0420001, L"page"));
+	VerifyShell(S_OK == body->blur());
+
+	sink->cancel = true;
+	VerifyShell(sink->Send(window, WM_KEYDOWN, VK_TAB, 0x000f0001, L"page") && HostFocus(document, L"page"));
+	VerifyShell(sink->Send(window, WM_KEYUP, VK_TAB, 0xc00f0001, L"page"));
+	Check(events->RemoveEventListener(TritonEventKeyDown, sink, 0));
+	Check(events->AddEventListener(TritonEventKeyDown, sink, TritonPassive));
+	VerifyShell(sink->Send(window, WM_KEYDOWN, VK_TAB, 0x000f0001, L"page") && HostFocus(document, L"first"));
+	VerifyShell(sink->Send(window, WM_KEYUP, VK_TAB, 0xc00f0001, L"first"));
+	Check(first->blur());
+	sink->cancel = false;
+	keys[VK_SHIFT] = 0x80;
+	VerifyShell(SetKeyboardState(keys));
+	VerifyShell(sink->Send(window, WM_KEYDOWN, VK_TAB, 0x000f0001, L"page") && HostFocus(document, L"last"));
+	VerifyShell((sink->modifiers & TritonModifierShift) && sink->Send(window, WM_KEYUP, VK_TAB, 0xc00f0001, L"last"));
+	Check(last->blur());
+	keys[VK_SHIFT] = 0;
+	VerifyShell(SetKeyboardState(keys));
+	wprintf(L"PASS page keys body target, repeat, explicit body focus, canceled Tab, passive Tab and Shift+Tab\n");
+
+	// Focus set by a callback wins over the Tab default. No second
+	// keydown is sent to the new owner, and keyup sees that owner.
+	sink->move = first;
+	VerifyShell(sink->Send(window, WM_KEYDOWN, VK_TAB, 0x000f0001, L"page") && HostFocus(document, L"first"));
+	sink->move = NULL;
+	VerifyShell(sink->Send(window, WM_KEYUP, VK_TAB, 0xc00f0001, L"first"));
+	Check(first->blur());
+	sink->open = dialog;
+	VerifyShell(sink->Send(window, WM_KEYDOWN, VK_F8, 0x00420001, L"page") && HostFocus(document, L"modal"));
+	sink->open = NULL;
+	VerifyShell(sink->Send(window, WM_KEYUP, VK_F8, 0xc0420001, L"modal"));
+	Check(modal->blur());
+	VerifyShell(HostFocus(document, L"page"));
+	VerifyShell(sink->Send(window, WM_KEYDOWN, VK_F8, 0x00420001, NULL));
+	VerifyShell(sink->Send(window, WM_KEYUP, VK_F8, 0xc0420001, NULL));
+	VerifyShell(sink->Send(window, WM_KEYDOWN, VK_ESCAPE, 0x00010001, L"modal"));
+	VerifyShell(S_OK == dialog->get_open(&open) && !open);
+	VerifyShell(sink->Send(window, WM_KEYUP, VK_ESCAPE, 0xc0010001, L"page"));
+	// A modeless dialog leaves the body eligible. Escape still has
+	// just one keydown target, the dismissible dialog.
+	Check(dialog->Show());
+	Check(modal->blur());
+	VerifyShell(sink->Send(window, WM_KEYDOWN, VK_F8, 0x00420001, L"page"));
+	VerifyShell(sink->Send(window, WM_KEYUP, VK_F8, 0xc0420001, L"page"));
+	VerifyShell(sink->Send(window, WM_KEYDOWN, VK_ESCAPE, 0x00010001, L"modal"));
+	VerifyShell(S_OK == dialog->get_open(&open) && !open);
+	VerifyShell(sink->Send(window, WM_KEYUP, VK_ESCAPE, 0xc0010001, L"page"));
+	wprintf(L"PASS page keys callback focus and modal changes, inert body exclusion and single dialog Escape\n");
+
+	sink->reload = loader;
+	VerifyShell(sink->Send(window, WM_KEYDOWN, VK_TAB, 0x000f0001, L"page"));
+	sink->reload = NULL;
+	PumpHostEvents();
+	dispatch.Release();
+	document.Release();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&document));
+	VerifyShell(HostFocus(document, L"new"));
+	VerifyShell(sink->Send(window, WM_KEYUP, VK_TAB, 0xc00f0001, NULL));
+	VerifyShell(FAILED(events->AddEventListener(TritonEventKeyDown, sink, 0)));
+	wprintf(L"PASS page keys reload during Tab retires the old target and suppresses stale traversal\n");
+
+Cleanup:
+	if(restore)
+	{
+		SetKeyboardState(saved);
+	}
 	return hr;
 }
 
@@ -6424,6 +6649,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	Check(TestPointerMotion(srObject, hwndChild, true));
 	Check(TestDoubleClick(srObject, hwndChild));
 	Check(TestDocumentEvents(srObject, hwndChild));
+	Check(TestBodyKeys(srObject, hwndChild));
 	Check(TestNativeStyle(srObject));
 	Check(TestCustomValidity(srObject, hwndChild));
 	Check(TestSelectSize(srObject, hwndChild));

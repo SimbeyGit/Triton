@@ -340,6 +340,21 @@ sysint CTritonDocument::FocusedDomElement () const
 	return FindDomIdentity(m_pointerState.focused);
 }
 
+// The activeElement getter also returns the body when no node has focus.
+// Use its live identity for key dispatch without changing focus or tab order.
+sysint CTritonDocument::KeyboardBodyTarget () const
+{
+	if(!m_srTextContent || !m_pControl || !m_pControl->m_fUIActive || !m_pControl->HasViewFocus() ||
+		m_pControl->IsComposing())
+	{
+		return -1;
+	}
+	// GetBodyIndex can also designate a frameset. Ordinary targets must
+	// be visible, in the active top-level document and inside modal scope.
+	const sysint body = m_srTextContent->GetBodyIndex();
+	return IsOrdinaryTarget(body) && GUMBO_TAG_BODY == m_srTextContent->GetElement(body).tag ? body : -1;
+}
+
 static bool InMovingBranch (const GumboNode* branch, const GumboNode* node)
 {
 	while(node && node != branch)

@@ -1415,17 +1415,35 @@ VOID CTritonControl::DispatchElementRelease (CTritonDocument* document, ULONG pr
 	}
 }
 
-// Send one key event to the focused element before any specialized default.
-// A listener can move focus, rebuild the presentation or retire this load.
-bool CTritonControl::CancelFocusedKeyDefault (UINT message, WPARAM key, LPARAM flags)
+// Resolve the target once for this message. Keyup resolves it again after
+// keydown listeners and defaults (such as Tab) have had a chance to move focus.
+bool CTritonControl::CancelKeyDefault (UINT message, WPARAM key, LPARAM flags)
 {
 	TStackRef<CTritonDocument> document(m_srDocument);
-	const sysint element = document ? document->FocusedDomElement() : -1;
-	if(element < 0 || document->IsDesignMode() || !document->DomEvents().HasListeners() ||
-		!document->CanFocusDomElement(element, false))
+	if(!document || document->IsDesignMode() || !document->DomEvents().HasListeners())
 	{
 		return false;
 	}
+	const sysint focused = document->FocusedDomElement();
+	const bool fallback = !document->CanFocusDomElement(focused, false);
+	sysint element = focused;
+	if(fallback)
+	{
+		// Leave system and IME input alone. HandleDialogEscape already
+		// dispatches to the dialog when there is no focused element.
+		if((WM_KEYDOWN != message && WM_KEYUP != message) || VK_PROCESSKEY == key || VK_PACKET == key)
+		{
+			return false;
+		}
+		element = document->KeyboardBodyTarget();
+		if(element < 0 || (VK_ESCAPE == key && WM_KEYDOWN == message &&
+			document->GetTextContent()->HasOpenDialogs() && document->DismissibleDialog(false) >= 0))
+		{
+			return false;
+		}
+	}
+	const ULONG identity = document->GetTextContent()->GetElement(element).editId;
+	const ULONG dialogs = document->m_dialogRevision;
 	const ULONG focus = document->m_focusRevision;
 	const ULONG generation = document->m_domGeneration;
 	const ULONG_PTR load = m_nDocumentLoad;
@@ -1440,9 +1458,19 @@ bool CTritonControl::CancelFocusedKeyDefault (UINT message, WPARAM key, LPARAM f
 	{
 		return true;
 	}
-	const bool canceled = S_OK != hr || document->m_focusRevision != focus ||
-		(forms && forms != document->GetTextContent()->Forms()) || document->FocusedDomElement() != element ||
-		!document->CanFocusDomElement(element, false);
+	bool canceled = S_OK != hr || document->m_focusRevision != focus || document->FocusedDomElement() != focused;
+	if(fallback)
+	{
+		// Do not apply this key to a replacement view, a newly opened
+		// dialog or a new focus owner, even if the callback did not cancel.
+		canceled = canceled || dialogs != document->m_dialogRevision || document->KeyboardBodyTarget() != element ||
+			document->GetTextContent()->GetElement(element).editId != identity;
+	}
+	else
+	{
+		canceled = canceled || (forms && forms != document->GetTextContent()->Forms()) ||
+			!document->CanFocusDomElement(element, false);
+	}
 	if(canceled && !down && VK_SPACE == key)
 	{
 		m_disclosureSpace = 0;
@@ -2372,7 +2400,7 @@ LRESULT CTritonControl::HandleViewInput (CTritonControl* pControl, HWND hwnd, UI
 	else if(WM_SYSKEYDOWN == uMsg || WM_SYSKEYUP == uMsg)
 	{
 		TStackRef<CTritonControl> self(pControl);
-		if(pControl && (pControl->CancelFocusedKeyDefault(uMsg, wParam, lParam) ||
+		if(pControl && (pControl->CancelKeyDefault(uMsg, wParam, lParam) ||
 			((VK_DOWN == wParam || VK_UP == wParam) && pControl->HandleFormPickerKey(uMsg, wParam))))
 		{
 			return 0;
@@ -2391,7 +2419,7 @@ LRESULT CTritonControl::HandleViewInput (CTritonControl* pControl, HWND hwnd, UI
 					pControl->m_srDocument->NotifyDialogUserActivation();
 				}
 			}
-			if(pControl->CancelFocusedKeyDefault(uMsg, wParam, lParam))
+			if(pControl->CancelKeyDefault(uMsg, wParam, lParam))
 			{
 				if(WM_KEYDOWN == uMsg)
 				{

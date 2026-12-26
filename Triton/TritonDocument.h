@@ -439,6 +439,7 @@ public:
 	HRESULT DispatchDomEvent (sysint element, CTritonDomEvent& event);
 	sysint FindDomIdentity (ULONG identity) const;
 	sysint FocusedDomElement () const;
+	sysint KeyboardBodyTarget () const;
 	sysint FocusedTextField () const;
 	sysint SpellableFormField (PCSTR* language = NULL) const;
 	enum FormTextHistory

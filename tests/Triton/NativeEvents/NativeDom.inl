@@ -520,8 +520,9 @@ class CPageInteropSink : public CBaseUnknown, public ITritonDocumentEventSink
 public:
 	UINT calls;
 	bool canceled;
+	bool cancelKey;
 
-	CPageInteropSink () : calls(0), canceled(false)
+	CPageInteropSink () : calls(0), canceled(false), cancelKey(false)
 	{
 	}
 
@@ -531,9 +532,22 @@ public:
 		UNK_INTERFACE(ITritonDocumentEventSink)
 	END_UNK_MAP
 
-	IFACEMETHODIMP OnDocumentEvent (const TritonDocumentEvent* info, const TritonElementEventDetails*, DWORD*)
+	IFACEMETHODIMP OnDocumentEvent (const TritonDocumentEvent* info, const TritonElementEventDetails* data, DWORD* actions)
 	{
-		REQUIRE(TritonEventClick == info->kind && TritonOriginSynthetic == info->origin);
+		if(TritonEventKeyDown == info->kind)
+		{
+			CStackBSTR tag;
+			REQUIRE(S_OK == info->target->get_tagName(&tag) && !lstrcmpiW(tag, L"BODY"));
+			REQUIRE(TritonOriginKeyboard == info->origin && (data->available & TritonHasKey) && VK_F8 == data->virtualKey);
+			if(!calls && cancelKey)
+			{
+				*actions = TritonPreventDefault;
+			}
+		}
+		else
+		{
+			REQUIRE(TritonEventClick == info->kind && TritonOriginSynthetic == info->origin);
+		}
 		canceled = (info->state & TritonDefaultPrevented) != 0;
 		if(!calls)
 		{
@@ -547,6 +561,42 @@ public:
 		return S_OK;
 	}
 };
+
+static void VerifyPageKeys (View& view, bool mixed)
+{
+	TStackRef<ITritonDocumentEvents> events;
+	TStackRef<CPageInteropSink> sink;
+	sink.Attach(__new CPageInteropSink);
+	REQUIRE(S_OK == view.dom.QueryInterface(&events));
+	HWND window = view.Control();
+	// Activate through the ordinary input path on empty page space.
+	SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(620, 360));
+	SendMessageW(window, WM_LBUTTONUP, 0, MAKELPARAM(620, 360));
+	REQUIRE(window == GetFocus());
+	REQUIRE(S_OK == events->AddEventListener(TritonScopeDocument, TritonEventKeyDown, sink, TritonCapture));
+	REQUIRE(S_OK == events->AddEventListener(TritonScopeWindow, TritonEventKeyDown, sink, 0));
+	SendMessageW(window, WM_KEYDOWN, VK_F8, 0x00420001);
+	SendMessageW(window, WM_KEYUP, VK_F8, 0xc0420001);
+	REQUIRE(2 == sink->calls && mixed == sink->canceled);
+	view.CheckValue(mixed ? L"script" : L"initial");
+	sink->calls = 0;
+	sink->cancelKey = true;
+	SendMessageW(window, WM_KEYDOWN, VK_F8, 0x00420001);
+	SendMessageW(window, WM_KEYUP, VK_F8, 0xc0420001);
+	REQUIRE(2 == sink->calls && sink->canceled);
+	view.CheckValue(mixed ? L"native" : L"initial");
+	REQUIRE(S_OK == events->RemoveEventListener(TritonScopeDocument, TritonEventKeyDown, sink, TritonCapture));
+	REQUIRE(S_OK == events->RemoveEventListener(TritonScopeWindow, TritonEventKeyDown, sink, 0));
+	if(mixed)
+	{
+		REQUIRE(S_OK == view.text->put_value(CStackBSTR(L"initial")));
+	}
+	else
+	{
+		view.CheckDenied(1);
+	}
+	wprintf(L"PASS page keys document capture, window bubble and script authorization with shared cancellation\n");
+}
 
 static void VerifyPageInterop (View& view, bool mixed)
 {
@@ -743,6 +793,9 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 		"document.getElementById('text').value=e.isTrusted?'moved':'unexpected';});"
 		"document.getElementById('motion').addEventListener('dblclick',function(e){"
 		"document.getElementById('text').value=e.isTrusted?'opened':'unexpected';e.preventDefault();});"
+		"var pageKeys=0;document.addEventListener('keydown',function(e){"
+		"if(e.target===document.body&&e.isTrusted&&pageKeys++<2){"
+		"document.getElementById('text').value=e.defaultPrevented?'native':'script';e.preventDefault();}});"
 		"document.addEventListener('click',function(e){if(!e.isTrusted&&e.target===document.getElementById('motion')){"
 		"document.getElementById('text').value='seen';e.preventDefault();}});"
 		"function tritonCommand(x){"
@@ -784,6 +837,7 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 	REQUIRE(S_OK == view.dom.QueryInterface(&authored));
 	REQUIRE(S_OK == view.dom.QueryInterface(&persist));
 	REQUIRE(S_OK == authored->CopyAuthoredMarkup(&root, &source));
+	VerifyPageKeys(view, mixed);
 	VerifyNativeMotion(view, mixed);
 	VerifyPageInterop(view, mixed);
 	VerifyTextNode(view);

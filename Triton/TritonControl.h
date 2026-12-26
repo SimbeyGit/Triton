@@ -252,7 +252,7 @@ private:
 	UINT m_textWordEnd;
 	LPARAM m_selectionPoint;
 	bool m_selectionTimer;
-	bool CancelFocusedKeyDefault (UINT message, WPARAM key, LPARAM flags);
+	bool CancelKeyDefault (UINT message, WPARAM key, LPARAM flags);
 	bool HandleDisclosureKey (UINT message, WPARAM key, LPARAM flags);
 	bool HandleSimpleFormKey (UINT message, WPARAM key, LPARAM flags);
 	bool IsCurrentPress (CTritonDocument* document, HWND hwnd, ULONG_PTR load, ULONG generation) const;
