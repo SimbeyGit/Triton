@@ -29,6 +29,15 @@ without JavaScript.
 
 ![StandaloneHost displaying a greeting generated in C++](screenshots/standalone-host.jpg)
 
+**Updating a clock from C++.** The [LiveClock sample](samples/LiveClock/README.md)
+uses `WM_TIMER` and `put_innerText` to update the time every second.
+Select **View UTC** to open a second clock in a modal HTML dialog.
+Both clocks keep running with scripting disabled and Design mode off.
+
+| Local time | UTC dialog |
+| --- | --- |
+| ![Local time and date above the View UTC button](screenshots/live-clock.png) | ![Live UTC clock in a modal HTML dialog with a Close button](screenshots/live-clock-utc.png) |
+
 **Rendering HTML in Mail Viewer.** Triton renders the newsletter's text
 and inline SVG illustration.
 
