@@ -1,3 +1,119 @@
+// Keep typed MSHTML accessors and both spellings of named properties in
+// sync. Named covers CSS properties without a writable IHTMLStyle member.
+#define TRITON_STYLE_PROPERTIES(Text, Value, Named) \
+	Value(color, "color") \
+	Value(backgroundColor, "background-color") \
+	Value(width, "width") \
+	Value(height, "height") \
+	Text(display, "display") \
+	Text(visibility, "visibility") \
+	Text(fontFamily, "font-family") \
+	Text(fontStyle, "font-style") \
+	Text(fontWeight, "font-weight") \
+	Value(fontSize, "font-size") \
+	Text(font, "font") \
+	Text(background, "background") \
+	Text(backgroundImage, "background-image") \
+	Text(backgroundRepeat, "background-repeat") \
+	Text(backgroundPosition, "background-position") \
+	Text(textDecoration, "text-decoration") \
+	Value(verticalAlign, "vertical-align") \
+	Text(textAlign, "text-align") \
+	Value(lineHeight, "line-height") \
+	Value(marginTop, "margin-top") \
+	Value(marginRight, "margin-right") \
+	Value(marginBottom, "margin-bottom") \
+	Value(marginLeft, "margin-left") \
+	Text(margin, "margin") \
+	Value(paddingTop, "padding-top") \
+	Value(paddingRight, "padding-right") \
+	Value(paddingBottom, "padding-bottom") \
+	Value(paddingLeft, "padding-left") \
+	Text(padding, "padding") \
+	Text(border, "border") \
+	Text(borderTop, "border-top") \
+	Text(borderRight, "border-right") \
+	Text(borderBottom, "border-bottom") \
+	Text(borderLeft, "border-left") \
+	Text(borderColor, "border-color") \
+	Value(borderTopColor, "border-top-color") \
+	Value(borderRightColor, "border-right-color") \
+	Value(borderBottomColor, "border-bottom-color") \
+	Value(borderLeftColor, "border-left-color") \
+	Text(borderWidth, "border-width") \
+	Value(borderTopWidth, "border-top-width") \
+	Value(borderRightWidth, "border-right-width") \
+	Value(borderBottomWidth, "border-bottom-width") \
+	Value(borderLeftWidth, "border-left-width") \
+	Text(borderStyle, "border-style") \
+	Text(borderTopStyle, "border-top-style") \
+	Text(borderRightStyle, "border-right-style") \
+	Text(borderBottomStyle, "border-bottom-style") \
+	Text(borderLeftStyle, "border-left-style") \
+	Text(styleFloat, "float") \
+	Text(clear, "clear") \
+	Text(listStyleType, "list-style-type") \
+	Text(whiteSpace, "white-space") \
+	Value(top, "top") \
+	Value(left, "left") \
+	Value(zIndex, "z-index") \
+	Text(overflow, "overflow") \
+	Text(pageBreakBefore, "page-break-before") \
+	Text(pageBreakAfter, "page-break-after") \
+	Text(cursor, "cursor") \
+	Named(position, "position") \
+	Named(right, "right") \
+	Named(bottom, "bottom") \
+	Named(minWidth, "min-width") \
+	Named(minHeight, "min-height") \
+	Named(maxWidth, "max-width") \
+	Named(maxHeight, "max-height") \
+	Named(boxSizing, "box-sizing") \
+	Named(overflowX, "overflow-x") \
+	Named(overflowY, "overflow-y") \
+	Named(direction, "direction") \
+	Named(borderRadius, "border-radius") \
+	Named(borderSpacing, "border-spacing") \
+	Named(borderCollapse, "border-collapse") \
+	Named(captionSide, "caption-side") \
+	Named(tableLayout, "table-layout") \
+	Named(opacity, "opacity") \
+	Named(backgroundSize, "background-size") \
+	Named(backgroundOrigin, "background-origin") \
+	Named(backgroundClip, "background-clip") \
+	Named(boxShadow, "box-shadow") \
+	Named(transform, "transform") \
+	Named(transformOrigin, "transform-origin") \
+	Named(outline, "outline") \
+	Named(outlineWidth, "outline-width") \
+	Named(outlineColor, "outline-color") \
+	Named(outlineStyle, "outline-style") \
+	Named(pointerEvents, "pointer-events") \
+	Named(appearance, "appearance") \
+	Named(accentColor, "accent-color") \
+	Named(writingMode, "writing-mode") \
+	Named(textOrientation, "text-orientation") \
+	Named(contentVisibility, "content-visibility") \
+	Named(flex, "flex") \
+	Named(flexFlow, "flex-flow") \
+	Named(flexDirection, "flex-direction") \
+	Named(flexWrap, "flex-wrap") \
+	Named(justifyContent, "justify-content") \
+	Named(alignItems, "align-items") \
+	Named(alignSelf, "align-self") \
+	Named(alignContent, "align-content") \
+	Named(order, "order") \
+	Named(flexGrow, "flex-grow") \
+	Named(flexShrink, "flex-shrink") \
+	Named(flexBasis, "flex-basis") \
+	Named(gap, "gap") \
+	Named(rowGap, "row-gap") \
+	Named(columnGap, "column-gap") \
+	Named(gridGap, "grid-gap") \
+	Named(gridTemplateColumns, "grid-template-columns") \
+	Named(gridTemplateRows, "grid-template-rows") \
+	Named(gridColumn, "grid-column")
+
 // A retained style follows its element binding across live projections.
 // The element has only a weak back pointer. No CSS or layout pointers escape.
 class CTritonStyle : public CBaseUnknown, public IHTMLStyle
@@ -14,12 +130,11 @@ private:
 			PCSTR key;
 		} properties[] =
 		{
-			{L"color", L"color", "color"},
-			{L"backgroundColor", L"background-color", "background-color"},
-			{L"width", L"width", "width"},
-			{L"height", L"height", "height"},
-			{L"display", L"display", "display"},
-			{L"visibility", L"visibility", "visibility"}
+#define TRITON_STYLE_WIDE(name) L##name
+#define TRITON_STYLE_NAME(member, css) {TRITON_STYLE_WIDE(#member), L##css, css},
+			TRITON_STYLE_PROPERTIES(TRITON_STYLE_NAME, TRITON_STYLE_NAME, TRITON_STYLE_NAME)
+#undef TRITON_STYLE_NAME
+#undef TRITON_STYLE_WIDE
 		};
 		for(UINT i = 0; i < SysStringLen(name); ++i)
 		{
@@ -179,64 +294,36 @@ public:
 		return hr;
 	}
 
-	IFACEMETHODIMP get_color (VARIANT* result)
-	{
-		return GetProperty("color", result);
+#define TRITON_STYLE_TEXT(member, css) \
+	IFACEMETHODIMP get_##member (BSTR* result) \
+	{ \
+		return Access(InlineRead, css, NULL, result); \
+	} \
+	IFACEMETHODIMP put_##member (BSTR value) \
+	{ \
+		return Access(SysStringLen(value) ? InlineWrite : InlineRemove, css, value, NULL); \
 	}
 
-	IFACEMETHODIMP put_color (VARIANT value)
-	{
-		return SetProperty("color", value);
+#define TRITON_STYLE_VALUE(member, css) \
+	IFACEMETHODIMP get_##member (VARIANT* result) \
+	{ \
+		return GetProperty(css, result); \
+	} \
+	IFACEMETHODIMP put_##member (VARIANT value) \
+	{ \
+		return SetProperty(css, value); \
 	}
 
-	IFACEMETHODIMP get_backgroundColor (VARIANT* result)
-	{
-		return GetProperty("background-color", result);
-	}
+#define TRITON_STYLE_NAMED(member, css)
+	TRITON_STYLE_PROPERTIES(TRITON_STYLE_TEXT, TRITON_STYLE_VALUE, TRITON_STYLE_NAMED)
+#undef TRITON_STYLE_NAMED
+#undef TRITON_STYLE_VALUE
+#undef TRITON_STYLE_TEXT
+#undef TRITON_STYLE_PROPERTIES
 
-	IFACEMETHODIMP put_backgroundColor (VARIANT value)
+	IFACEMETHODIMP get_position (BSTR* result)
 	{
-		return SetProperty("background-color", value);
-	}
-
-	IFACEMETHODIMP get_width (VARIANT* result)
-	{
-		return GetProperty("width", result);
-	}
-
-	IFACEMETHODIMP put_width (VARIANT value)
-	{
-		return SetProperty("width", value);
-	}
-
-	IFACEMETHODIMP get_height (VARIANT* result)
-	{
-		return GetProperty("height", result);
-	}
-
-	IFACEMETHODIMP put_height (VARIANT value)
-	{
-		return SetProperty("height", value);
-	}
-
-	IFACEMETHODIMP get_display (BSTR* result)
-	{
-		return Access(InlineRead, "display", NULL, result);
-	}
-
-	IFACEMETHODIMP put_display (BSTR value)
-	{
-		return Access(SysStringLen(value) ? InlineWrite : InlineRemove, "display", value, NULL);
-	}
-
-	IFACEMETHODIMP get_visibility (BSTR* result)
-	{
-		return Access(InlineRead, "visibility", NULL, result);
-	}
-
-	IFACEMETHODIMP put_visibility (BSTR value)
-	{
-		return Access(SysStringLen(value) ? InlineWrite : InlineRemove, "visibility", value, NULL);
+		return Access(InlineRead, "position", NULL, result);
 	}
 
 #define TRITON_STYLE_UNSUPPORTED(method, type) \
@@ -245,28 +332,10 @@ public:
 		return E_NOTIMPL; \
 	}
 
-	TRITON_STYLE_UNSUPPORTED(put_fontFamily, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_fontFamily, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_fontStyle, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_fontStyle, BSTR*)
 	TRITON_STYLE_UNSUPPORTED(put_fontVariant, BSTR)
 	TRITON_STYLE_UNSUPPORTED(get_fontVariant, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_fontWeight, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_fontWeight, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_fontSize, VARIANT)
-	TRITON_STYLE_UNSUPPORTED(get_fontSize, VARIANT*)
-	TRITON_STYLE_UNSUPPORTED(put_font, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_font, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_background, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_background, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_backgroundImage, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_backgroundImage, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_backgroundRepeat, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_backgroundRepeat, BSTR*)
 	TRITON_STYLE_UNSUPPORTED(put_backgroundAttachment, BSTR)
 	TRITON_STYLE_UNSUPPORTED(get_backgroundAttachment, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_backgroundPosition, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_backgroundPosition, BSTR*)
 	TRITON_STYLE_UNSUPPORTED(put_backgroundPositionX, VARIANT)
 	TRITON_STYLE_UNSUPPORTED(get_backgroundPositionX, VARIANT*)
 	TRITON_STYLE_UNSUPPORTED(put_backgroundPositionY, VARIANT)
@@ -275,8 +344,6 @@ public:
 	TRITON_STYLE_UNSUPPORTED(get_wordSpacing, VARIANT*)
 	TRITON_STYLE_UNSUPPORTED(put_letterSpacing, VARIANT)
 	TRITON_STYLE_UNSUPPORTED(get_letterSpacing, VARIANT*)
-	TRITON_STYLE_UNSUPPORTED(put_textDecoration, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_textDecoration, BSTR*)
 	TRITON_STYLE_UNSUPPORTED(put_textDecorationNone, VARIANT_BOOL)
 	TRITON_STYLE_UNSUPPORTED(get_textDecorationNone, VARIANT_BOOL*)
 	TRITON_STYLE_UNSUPPORTED(put_textDecorationUnderline, VARIANT_BOOL)
@@ -287,103 +354,16 @@ public:
 	TRITON_STYLE_UNSUPPORTED(get_textDecorationLineThrough, VARIANT_BOOL*)
 	TRITON_STYLE_UNSUPPORTED(put_textDecorationBlink, VARIANT_BOOL)
 	TRITON_STYLE_UNSUPPORTED(get_textDecorationBlink, VARIANT_BOOL*)
-	TRITON_STYLE_UNSUPPORTED(put_verticalAlign, VARIANT)
-	TRITON_STYLE_UNSUPPORTED(get_verticalAlign, VARIANT*)
 	TRITON_STYLE_UNSUPPORTED(put_textTransform, BSTR)
 	TRITON_STYLE_UNSUPPORTED(get_textTransform, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_textAlign, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_textAlign, BSTR*)
 	TRITON_STYLE_UNSUPPORTED(put_textIndent, VARIANT)
 	TRITON_STYLE_UNSUPPORTED(get_textIndent, VARIANT*)
-	TRITON_STYLE_UNSUPPORTED(put_lineHeight, VARIANT)
-	TRITON_STYLE_UNSUPPORTED(get_lineHeight, VARIANT*)
-	TRITON_STYLE_UNSUPPORTED(put_marginTop, VARIANT)
-	TRITON_STYLE_UNSUPPORTED(get_marginTop, VARIANT*)
-	TRITON_STYLE_UNSUPPORTED(put_marginRight, VARIANT)
-	TRITON_STYLE_UNSUPPORTED(get_marginRight, VARIANT*)
-	TRITON_STYLE_UNSUPPORTED(put_marginBottom, VARIANT)
-	TRITON_STYLE_UNSUPPORTED(get_marginBottom, VARIANT*)
-	TRITON_STYLE_UNSUPPORTED(put_marginLeft, VARIANT)
-	TRITON_STYLE_UNSUPPORTED(get_marginLeft, VARIANT*)
-	TRITON_STYLE_UNSUPPORTED(put_margin, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_margin, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_paddingTop, VARIANT)
-	TRITON_STYLE_UNSUPPORTED(get_paddingTop, VARIANT*)
-	TRITON_STYLE_UNSUPPORTED(put_paddingRight, VARIANT)
-	TRITON_STYLE_UNSUPPORTED(get_paddingRight, VARIANT*)
-	TRITON_STYLE_UNSUPPORTED(put_paddingBottom, VARIANT)
-	TRITON_STYLE_UNSUPPORTED(get_paddingBottom, VARIANT*)
-	TRITON_STYLE_UNSUPPORTED(put_paddingLeft, VARIANT)
-	TRITON_STYLE_UNSUPPORTED(get_paddingLeft, VARIANT*)
-	TRITON_STYLE_UNSUPPORTED(put_padding, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_padding, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_border, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_border, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_borderTop, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_borderTop, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_borderRight, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_borderRight, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_borderBottom, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_borderBottom, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_borderLeft, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_borderLeft, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_borderColor, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_borderColor, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_borderTopColor, VARIANT)
-	TRITON_STYLE_UNSUPPORTED(get_borderTopColor, VARIANT*)
-	TRITON_STYLE_UNSUPPORTED(put_borderRightColor, VARIANT)
-	TRITON_STYLE_UNSUPPORTED(get_borderRightColor, VARIANT*)
-	TRITON_STYLE_UNSUPPORTED(put_borderBottomColor, VARIANT)
-	TRITON_STYLE_UNSUPPORTED(get_borderBottomColor, VARIANT*)
-	TRITON_STYLE_UNSUPPORTED(put_borderLeftColor, VARIANT)
-	TRITON_STYLE_UNSUPPORTED(get_borderLeftColor, VARIANT*)
-	TRITON_STYLE_UNSUPPORTED(put_borderWidth, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_borderWidth, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_borderTopWidth, VARIANT)
-	TRITON_STYLE_UNSUPPORTED(get_borderTopWidth, VARIANT*)
-	TRITON_STYLE_UNSUPPORTED(put_borderRightWidth, VARIANT)
-	TRITON_STYLE_UNSUPPORTED(get_borderRightWidth, VARIANT*)
-	TRITON_STYLE_UNSUPPORTED(put_borderBottomWidth, VARIANT)
-	TRITON_STYLE_UNSUPPORTED(get_borderBottomWidth, VARIANT*)
-	TRITON_STYLE_UNSUPPORTED(put_borderLeftWidth, VARIANT)
-	TRITON_STYLE_UNSUPPORTED(get_borderLeftWidth, VARIANT*)
-	TRITON_STYLE_UNSUPPORTED(put_borderStyle, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_borderStyle, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_borderTopStyle, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_borderTopStyle, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_borderRightStyle, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_borderRightStyle, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_borderBottomStyle, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_borderBottomStyle, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_borderLeftStyle, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_borderLeftStyle, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_styleFloat, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_styleFloat, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_clear, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_clear, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_listStyleType, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_listStyleType, BSTR*)
 	TRITON_STYLE_UNSUPPORTED(put_listStylePosition, BSTR)
 	TRITON_STYLE_UNSUPPORTED(get_listStylePosition, BSTR*)
 	TRITON_STYLE_UNSUPPORTED(put_listStyleImage, BSTR)
 	TRITON_STYLE_UNSUPPORTED(get_listStyleImage, BSTR*)
 	TRITON_STYLE_UNSUPPORTED(put_listStyle, BSTR)
 	TRITON_STYLE_UNSUPPORTED(get_listStyle, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_whiteSpace, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_whiteSpace, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_top, VARIANT)
-	TRITON_STYLE_UNSUPPORTED(get_top, VARIANT*)
-	TRITON_STYLE_UNSUPPORTED(put_left, VARIANT)
-	TRITON_STYLE_UNSUPPORTED(get_left, VARIANT*)
-	TRITON_STYLE_UNSUPPORTED(get_position, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_zIndex, VARIANT)
-	TRITON_STYLE_UNSUPPORTED(get_zIndex, VARIANT*)
-	TRITON_STYLE_UNSUPPORTED(put_overflow, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_overflow, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_pageBreakBefore, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_pageBreakBefore, BSTR*)
-	TRITON_STYLE_UNSUPPORTED(put_pageBreakAfter, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_pageBreakAfter, BSTR*)
 	TRITON_STYLE_UNSUPPORTED(put_pixelTop, long)
 	TRITON_STYLE_UNSUPPORTED(get_pixelTop, long*)
 	TRITON_STYLE_UNSUPPORTED(put_pixelLeft, long)
@@ -400,8 +380,6 @@ public:
 	TRITON_STYLE_UNSUPPORTED(get_posWidth, float*)
 	TRITON_STYLE_UNSUPPORTED(put_posHeight, float)
 	TRITON_STYLE_UNSUPPORTED(get_posHeight, float*)
-	TRITON_STYLE_UNSUPPORTED(put_cursor, BSTR)
-	TRITON_STYLE_UNSUPPORTED(get_cursor, BSTR*)
 	TRITON_STYLE_UNSUPPORTED(put_clip, BSTR)
 	TRITON_STYLE_UNSUPPORTED(get_clip, BSTR*)
 	TRITON_STYLE_UNSUPPORTED(put_filter, BSTR)

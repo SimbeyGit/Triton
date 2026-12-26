@@ -16,6 +16,15 @@ struct TritonEventTarget
 };
 
 class CTritonFormData;
+interface IHTMLElement;
+
+struct TritonMouseInput
+{
+	LPARAM point;
+	DWORD buttons;
+	DWORD modifiers;
+	bool present;
+};
 
 class CTritonDomEvent
 {
@@ -30,21 +39,29 @@ public:
 	ULONG submitter;
 	IUnknown* submitterObject;
 	ULONG source;
+	IHTMLElement* relatedObject;
+	IHTMLElement* sourceObject;
 	PCWSTR command;
 	CTritonFormData* formData;
 	PCWSTR inputType;
 	PCWSTR data;
 	UINT dataLength;
+	TritonMouseInput mouse;
 	UINT key;
+	DWORD modifiers;
+	bool repeat;
 	bool composing;
 	Phase phase;
 	bool bubbles;
 	bool cancelable;
 	bool trusted;
+	bool hasToggle;
 	bool oldOpen;
 	bool newOpen;
 
 	CTritonDomEvent (PCWSTR name, TritonEventOrigin source, bool bubble, bool cancel);
+	VOID CaptureKey (WPARAM value, LPARAM flags, bool ime, bool down);
+	VOID CapturePointer (LPARAM point, WPARAM state);
 	VOID PreventDefault ();
 	VOID StopPropagation ();
 	VOID StopImmediatePropagation ();

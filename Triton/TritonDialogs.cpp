@@ -131,6 +131,7 @@ VOID CTritonDocument::DeliverDialogEvents ()
 		if(element >= 0 && IsTritonDialog(m_srTextContent->GetElement(element).node))
 		{
 			CTritonDomEvent event(entry.close ? L"close" : L"toggle", TritonEventNative, false, false);
+			event.hasToggle = !entry.close;
 			event.oldOpen = entry.before;
 			event.newOpen = entry.after;
 			event.source = entry.source;
@@ -338,6 +339,7 @@ HRESULT CTritonDocument::OperateDialog (ULONG identity, DialogOperation operatio
 	if(!reflect)
 	{
 		CTritonDomEvent before(L"beforetoggle", origin, false, opening);
+		before.hasToggle = true;
 		before.oldOpen = 0 != oldMode;
 		before.newOpen = opening;
 		before.source = source;
@@ -572,7 +574,7 @@ bool CTritonDocument::HandleDialogEscape (LPARAM flags)
 		const ULONG identity = m_srTextContent->GetElement(dialog).editId;
 		const sysint focus = FocusedDomElement();
 		CTritonDomEvent key(L"keydown", TritonEventKeyboard, true, true);
-		key.key = VK_ESCAPE;
+		key.CaptureKey(VK_ESCAPE, flags, m_pControl && m_pControl->IsComposing(), true);
 		if((focus >= 0 && m_srTextContent->GetElement(focus).iField >= 0) ||
 			S_OK == DispatchDomEvent(focus >= 0 ? focus : dialog, key))
 		{

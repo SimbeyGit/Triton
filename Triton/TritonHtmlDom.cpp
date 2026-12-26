@@ -653,7 +653,7 @@ class CTritonHtmlElement : public CBaseUnknown, public CTritonHtmlElementBase, p
 	public CTritonIFrameElement3Base,
 	public CTritonHTMLFormElementBase, public CTritonHTMLInputElementBase, public CTritonHTMLTextAreaElementBase,
 	public CTritonHTMLSelectElementBase, public CTritonHTMLButtonElementBase, public CTritonHTMLOptionElementBase,
-	public ITritonElementEvents, public ITritonHtmlDialogElement
+	public ITritonElementEvents, public ITritonHtmlDialogElement, public ITritonHtmlFormElement
 {
 private:
 	friend class CTritonFormCollection;
@@ -663,7 +663,7 @@ private:
 	TStackRef<CTritonTextContent> m_srContent;
 	sysint m_iElement;
 
-	HRESULT DialogTarget (CTritonDocument** document, bool write)
+	HRESULT LiveTarget (CTritonDocument** document, bool write)
 	{
 		HRESULT hr = S_OK;
 		CheckIf(!m_arena->owner || m_arena->owner->thread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
@@ -677,12 +677,26 @@ private:
 		return hr;
 	}
 
+	HRESULT FormValidity (VARIANT_BOOL* valid, bool interactive)
+	{
+		HRESULT hr;
+		TStackRef<CTritonHtmlElement> self(this);
+		CTritonDocument* document;
+		CheckIf(!valid, E_POINTER);
+		*valid = VARIANT_FALSE;
+		Check(LiveTarget(&document, true));
+		hr = m_srContent->Forms()->CheckValidity(Entry().iForm, interactive, valid);
+
+	Cleanup:
+		return hr;
+	}
+
 	HRESULT DialogCommand (CTritonDocument::DialogOperation operation, BSTR result = NULL)
 	{
 		HRESULT hr;
 		TStackRef<CTritonHtmlElement> self(this);
 		CTritonDocument* document;
-		Check(DialogTarget(&document, true));
+		Check(LiveTarget(&document, true));
 		CheckIf(SysStringByteLen(result) > TRITON_MAX_INPUT_BYTES, HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
 		hr = document->OperateDialog(Entry().editId, operation, result, 0, TritonEventSynthetic);
 
@@ -696,7 +710,7 @@ private:
 		CTritonDocument* document;
 		CheckIf(!value, E_POINTER);
 		*value = VARIANT_FALSE;
-		Check(DialogTarget(&document, false));
+		Check(LiveTarget(&document, false));
 		*value = Entry().dialogMode >= minimum ? VARIANT_TRUE : VARIANT_FALSE;
 
 	Cleanup:
@@ -831,6 +845,7 @@ public:
 		if(GUMBO_TAG_FORM == Entry().tag && Entry().iForm >= 0)
 		{
 			UNK_INTERFACE_PATH(IHTMLFormElement, CTritonHTMLFormElementBase)
+			UNK_INTERFACE(ITritonHtmlFormElement)
 		}
 		if(Entry().iField >= 0)
 		{
@@ -878,7 +893,7 @@ public:
 		CTritonDocument* document;
 		CheckIf(!value, E_POINTER);
 		*value = NULL;
-		Check(DialogTarget(&document, false));
+		Check(LiveTarget(&document, false));
 		hr = document->ReadDialogResult(Entry().editId, value);
 
 	Cleanup:
@@ -890,7 +905,7 @@ public:
 		HRESULT hr;
 		CTritonDocument* document;
 		CStackBSTR copy;
-		Check(DialogTarget(&document, true));
+		Check(LiveTarget(&document, true));
 		CheckIf(SysStringByteLen(value) > TRITON_MAX_INPUT_BYTES, HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
 		copy.Attach(SysAllocStringLen(value, SysStringLen(value)));
 		CheckAlloc(copy);
@@ -1601,6 +1616,43 @@ public:
 	IFACEMETHODIMP put_target (BSTR value)
 	{
 		return Form().options.target.SetOverride(value);
+	}
+
+	IFACEMETHODIMP CheckValidity (VARIANT_BOOL* valid)
+	{
+		return FormValidity(valid, false);
+	}
+
+	IFACEMETHODIMP ReportValidity (VARIANT_BOOL* valid)
+	{
+		return FormValidity(valid, true);
+	}
+
+	IFACEMETHODIMP RequestSubmit (IHTMLElement* submitter)
+	{
+		HRESULT hr;
+		TStackRef<CTritonHtmlElement> self(this);
+		CTritonDocument* document;
+		sysint field = -1;
+		Check(LiveTarget(&document, true));
+		if(submitter)
+		{
+			// Resolving a caller-supplied interface can reenter the host.
+			TStackRef<CTritonTextContent> content(m_srContent);
+			sysint index = -1;
+			Check(GetTritonMarkupElement(content, submitter, index));
+			Check(LiveTarget(&document, true));
+			CheckIfIgnore(content != static_cast<CTritonTextContent*>(m_srContent), E_ABORT);
+			CheckIf(index < 0 || content->GetElement(index).iOption >= 0, E_INVALIDARG);
+			field = content->GetElement(index).iField;
+			CheckIf(field < 0, E_INVALIDARG);
+		}
+		// Submit verifies the button type and form owner, then applies its
+		// validation, method, destination and data overrides.
+		hr = m_srContent->Forms()->Submit(Entry().iForm, field, true, TritonEventSynthetic);
+
+	Cleanup:
+		return hr;
 	}
 
 	IFACEMETHODIMP submit ()

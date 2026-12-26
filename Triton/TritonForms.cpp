@@ -1861,7 +1861,30 @@ bool TritonFormControl::ValidText (BSTR text) const
 	return true;
 }
 
-HRESULT CTritonForms::Validate (sysint form, TritonEventOrigin origin)
+HRESULT CTritonForms::CheckValidity (sysint form, bool interactive, VARIANT_BOOL* valid)
+{
+	HRESULT hr;
+	TStackRef<CTritonForms> self(this);
+	TritonForm* active = NULL;
+	CheckIf(!m_pSite, OLE_E_NOCONNECTION);
+	CheckIf(form < 0 || form >= m_forms.Length(), E_INVALIDARG);
+	// Share the submission guard across invalid and focus callbacks.
+	CheckIfIgnore(m_forms[form]->submitting, HRESULT_FROM_WIN32(ERROR_BUSY));
+	active = m_forms[form];
+	active->submitting = true;
+	Check(Validate(form, TritonEventSynthetic, interactive));
+	*valid = S_OK == hr ? VARIANT_TRUE : VARIANT_FALSE;
+	hr = S_OK;
+
+Cleanup:
+	if(active)
+	{
+		active->submitting = false;
+	}
+	return hr;
+}
+
+HRESULT CTritonForms::Validate (sysint form, TritonEventOrigin origin, bool interactive)
 {
 	HRESULT hr = S_OK;
 	TArray<sysint> invalid;
@@ -1926,7 +1949,7 @@ HRESULT CTritonForms::Validate (sysint form, TritonEventOrigin origin)
 			report = invalid[i];
 		}
 	}
-	if(report >= 0)
+	if(interactive && report >= 0)
 	{
 		Focus(report);
 	}
@@ -1962,7 +1985,7 @@ HRESULT CTritonForms::Submit (sysint form, sysint submitter, bool request, Trito
 	{
 		if(!defaults.fNoValidate && !overrides.fNoValidate)
 		{
-			Check(Validate(form, origin));
+			Check(Validate(form, origin, true));
 			CheckIfIgnore(S_FALSE == hr, S_FALSE);
 		}
 		CTritonDomEvent submit(L"submit", origin, true, true);

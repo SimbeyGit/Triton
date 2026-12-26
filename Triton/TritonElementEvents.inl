@@ -63,6 +63,66 @@ static DWORD ElementEventOrigin (TritonEventOrigin origin)
 	return 0;
 }
 
+// Snapshot the originating message before script or host callbacks can pump
+// more input. Mouse messages carry their own Shift and Control state.
+static DWORD InputModifiers (bool shift, bool control)
+{
+	return (shift ? TritonModifierShift : 0) | (control ? TritonModifierControl : 0) |
+		(GetKeyState(VK_MENU) < 0 ? TritonModifierAlt : 0) |
+		(GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0 ? TritonModifierWindowsKey : 0);
+}
+
+VOID CTritonDomEvent::CaptureKey (WPARAM value, LPARAM flags, bool ime, bool down)
+{
+	key = static_cast<UINT>(value);
+	modifiers = InputModifiers(GetKeyState(VK_SHIFT) < 0, GetKeyState(VK_CONTROL) < 0);
+	repeat = down && (flags & 0x40000000L) != 0;
+	composing = ime;
+}
+
+VOID CTritonDomEvent::CapturePointer (LPARAM point, WPARAM state)
+{
+	mouse.point = point;
+	mouse.buttons = state & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON | MK_XBUTTON1 | MK_XBUTTON2);
+	mouse.modifiers = InputModifiers((state & MK_SHIFT) != 0, (state & MK_CONTROL) != 0);
+	mouse.present = true;
+}
+
+static VOID EventDetails (const CTritonDomEvent& event, TritonElementEventDetails& details)
+{
+	if(event.key)
+	{
+		details.available |= TritonHasKey | TritonHasModifiers | TritonHasComposition;
+		details.virtualKey = event.key;
+		details.modifiers = event.modifiers;
+		details.repeat = event.repeat;
+	}
+	if(event.mouse.present)
+	{
+		details.available |= TritonHasPointer | TritonHasModifiers;
+		details.clientX = static_cast<SHORT>(LOWORD(event.mouse.point));
+		details.clientY = static_cast<SHORT>(HIWORD(event.mouse.point));
+		details.button = MK_LBUTTON;
+		details.buttons = event.mouse.buttons;
+		details.modifiers = event.mouse.modifiers;
+	}
+	if(event.inputType)
+	{
+		details.available |= TritonHasComposition;
+	}
+	if(event.hasToggle)
+	{
+		details.available |= TritonHasToggle;
+		details.oldOpen = event.oldOpen;
+		details.newOpen = event.newOpen;
+	}
+	details.composing = event.composing;
+	details.relatedTarget = event.relatedObject;
+	details.source = event.sourceObject;
+	details.command = event.command;
+	details.inputType = event.inputType;
+}
+
 class CNativeElementListener : public CBaseUnknown, public ITritonDomEventListener
 {
 public:
@@ -75,6 +135,7 @@ public:
 	DWORD options;
 	TStackRef<IUnknown> identity;
 	TStackRef<ITritonElementEventSink> sink;
+	TStackRef<ITritonElementEventSink2> extended;
 
 	IMP_BASE_UNKNOWN
 
@@ -126,7 +187,16 @@ public:
 		{
 			owner->RemoveElementListener(this);
 		}
-		hr = sink->OnElementEvent(&info, &actions);
+		if(extended)
+		{
+			TritonElementEventDetails details = {sizeof(details)};
+			EventDetails(event, details);
+			hr = extended->OnElementEvent2(&info, &details, &actions);
+		}
+		else
+		{
+			hr = sink->OnElementEvent(&info, &actions);
+		}
 		CheckIfIgnore(S_OK != hr, hr);
 		CheckIfIgnore(actions & ~(TritonPreventDefault | TritonStopPropagation | TritonStopImmediate), E_INVALIDARG);
 		if(actions & TritonPreventDefault)
@@ -154,6 +224,7 @@ HRESULT CTritonDocument::ChangeElementListener (CTritonDomBinding& binding, DWOR
 	TStackRef<CTritonDocument> document;
 	TStackRef<IUnknown> identity;
 	TStackRef<ITritonElementEventSink> retained;
+	TStackRef<ITritonElementEventSink2> extended;
 	TStackRef<CNativeElementListener> listener;
 	PCWSTR name = ElementEventName(kind);
 	const bool capture = (options & TritonCapture) != 0;
@@ -174,7 +245,12 @@ HRESULT CTritonDocument::ChangeElementListener (CTritonDomBinding& binding, DWOR
 	CheckIfIgnore(!identity, E_NOINTERFACE);
 	if(add)
 	{
-		retained.Set(sink);
+		hr = sink->QueryInterface(IID_ITritonElementEventSink2, reinterpret_cast<void**>(&extended));
+		CheckIfIgnore(FAILED(hr) && E_NOINTERFACE != hr, hr);
+		if(!extended)
+		{
+			retained.Set(sink);
+		}
 	}
 	arena = binding.Arena();
 	CheckIfIgnore(!arena || arena->Detached() || !document->m_srTextContent ||
@@ -212,6 +288,7 @@ HRESULT CTritonDocument::ChangeElementListener (CTritonDomBinding& binding, DWOR
 	listener->options = options;
 	listener->identity.Attach(identity.Detach());
 	listener->sink.Attach(retained.Detach());
+	listener->extended.Attach(extended.Detach());
 	CheckNoTrace(document->m_domEvents.Add(editId, name, listener, capture, false, (options & TritonPassive) != 0));
 	listener->next = document->m_elementListeners;
 	document->m_elementListeners = listener.Detach();

@@ -202,7 +202,7 @@ class CTritonForms : public CBaseUnknown
 	VOID DiscardTextUndo (sysint field, bool redoOnly);
 	VOID RemoveTextUndo (sysint index);
 	VOID BoundTextUndo ();
-	HRESULT Validate (sysint form, TritonEventOrigin origin);
+	HRESULT Validate (sysint form, TritonEventOrigin origin, bool interactive);
 	HRESULT CollectData (sysint form, sysint submitter, CTritonFormData& data) const;
 public:
 	static HRESULT Encode (const CTritonFormData& data, bool fPost, PCWSTR enctype, CMemoryStream& body, CStackBSTR& type);
@@ -237,6 +237,7 @@ public:
 	VOID SetChecked (sysint field, bool fChecked);
 	VOID Changed (sysint field);
 	HRESULT Reset (sysint form, TritonEventOrigin origin = TritonEventNative);
+	HRESULT CheckValidity (sysint form, bool interactive, VARIANT_BOOL* valid);
 	HRESULT Submit (sysint form, sysint submitter, bool request, TritonEventOrigin origin = TritonEventNative);
 	HRESULT ImplicitSubmit (sysint field);
 	VOID Focus (sysint field);

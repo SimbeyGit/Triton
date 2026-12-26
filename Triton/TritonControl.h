@@ -178,6 +178,7 @@ private:
 	bool SelectAtPoint (LPARAM point, bool fExtend);
 	bool SelectWordAtPoint (LPARAM point);
 	bool HitSelectionBoundary (INT x, INT y, TritonBoundary& boundary, UINT& offset, bool& trailing) const;
+	bool IsComposing () const;
 	VOID StartTextServices ();
 	VOID QueueTextServicesUpdate ();
 	VOID StopTextServices ();
@@ -230,8 +231,8 @@ private:
 	bool m_selectionTimer;
 	bool HandleDisclosureKey (UINT message, WPARAM key, LPARAM flags);
 	bool HandleSimpleFormKey (UINT message, WPARAM key, LPARAM flags);
-	bool PressSimpleForm (LPARAM point, bool selectLabel);
-	VOID ReleaseSimpleForm (LPARAM point);
+	bool PressSimpleForm (LPARAM point, WPARAM state, bool selectLabel);
+	VOID ReleaseSimpleForm (LPARAM point, WPARAM state);
 	VOID CloseFormPicker ();
 	bool ReadFormPicker (TritonPickerView& view);
 	HRESULT OpenFormPicker (sysint field);
@@ -240,7 +241,7 @@ private:
 	bool HandleFormPickerChar (WPARAM key);
 	bool HandleFormPickerPointer (UINT message, LPARAM point);
 	bool HandleFormPickerWheel (WPARAM keys, LPARAM point);
-	bool HandleNumberPointer (LPARAM point);
+	bool HandleNumberPointer (LPARAM point, WPARAM state);
 	VOID RevealFormChoice (TritonFormControl& field, sysint option, sysint visible, sysint& first);
 	VOID CommitFormChoice (sysint field, sysint option, TritonEventOrigin origin, bool range, bool toggle, bool all);
 	VOID CommitFormDate (sysint field, const SYSTEMTIME* date, TritonEventOrigin origin);
@@ -262,10 +263,10 @@ private:
 	VOID FormControlChanged (sysint field);
 	VOID FormSelectionChanged (sysint field);
 	bool FormTextKey (UINT message, WPARAM key);
-	bool CancelFormKeyDefault (UINT message, WPARAM key);
+	bool CancelFormKeyDefault (UINT message, WPARAM key, LPARAM flags);
 	bool FormTextChar (WPARAM key, LPARAM flags);
-	bool PressFormText (LPARAM point, bool word, bool extend);
-	VOID DragFormText (UINT message, LPARAM point);
+	bool PressFormText (LPARAM point, WPARAM state, bool word, bool extend);
+	VOID DragFormText (UINT message, LPARAM point, WPARAM state);
 	DWORD FormTextCommandFlags (sysint field, DWORD command) const;
 	HRESULT RunFormTextCommand (sysint field, DWORD command);
 	VOID FocusFormControl (sysint field);

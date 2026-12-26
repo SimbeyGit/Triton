@@ -1237,7 +1237,7 @@ VOID CTritonControl::ScrollCapturedSelection ()
 		if(field >= 0 && document->FocusedDomElement() == document->FindDomIdentity(m_textPress) &&
 			m_renderer.ScrollFormSelection(content->Forms()->Control(field), field, point) && load == m_nDocumentLoad)
 		{
-			DragFormText(WM_MOUSEMOVE, m_selectionPoint);
+			DragFormText(WM_MOUSEMOVE, m_selectionPoint, 0);
 		}
 	}
 }
@@ -1271,6 +1271,7 @@ bool CTritonControl::HandleDisclosureKey (UINT message, WPARAM key, LPARAM flags
 	if(WM_KEYDOWN == message && !(flags & 0x40000000))
 	{
 		CTritonDomEvent event(L"keydown", TritonEventKeyboard, true, true);
+		event.CaptureKey(key, flags, IsComposing(), true);
 		if(S_OK == document->DispatchDomEvent(target, event) && document == static_cast<CTritonDocument*>(m_srDocument))
 		{
 			if(VK_SPACE == key)
@@ -1288,6 +1289,7 @@ bool CTritonControl::HandleDisclosureKey (UINT message, WPARAM key, LPARAM flags
 		const ULONG pressed = m_disclosureSpace;
 		m_disclosureSpace = 0;
 		CTritonDomEvent event(L"keyup", TritonEventKeyboard, true, true);
+		event.CaptureKey(key, flags, IsComposing(), false);
 		if(S_OK == document->DispatchDomEvent(target, event) && document == static_cast<CTritonDocument*>(m_srDocument) &&
 			VK_SPACE == key && pressed == identity && target == document->FocusedDomElement())
 		{
@@ -1789,12 +1791,12 @@ LRESULT CTritonControl::HandleViewInput (CTritonControl* pControl, HWND hwnd, UI
 				{
 					return 0;
 				}
-				if(pControl->HandleNumberPointer(lParam) ||
-					pControl->PressSimpleForm(lParam, WM_LBUTTONDBLCLK == uMsg || 0 != (wParam & MK_SHIFT)))
+				if(pControl->HandleNumberPointer(lParam, wParam) ||
+					pControl->PressSimpleForm(lParam, wParam, WM_LBUTTONDBLCLK == uMsg || 0 != (wParam & MK_SHIFT)))
 				{
 					return 0;
 				}
-				if(pControl->PressFormText(lParam, WM_LBUTTONDBLCLK == uMsg, 0 != (wParam & MK_SHIFT)))
+				if(pControl->PressFormText(lParam, wParam, WM_LBUTTONDBLCLK == uMsg, 0 != (wParam & MK_SHIFT)))
 				{
 					return 0;
 				}
@@ -1808,6 +1810,7 @@ LRESULT CTritonControl::HandleViewInput (CTritonControl* pControl, HWND hwnd, UI
 						const ULONG identity = document->GetTextContent()->GetElement(label).editId;
 						const ULONG_PTR load = pControl->m_nDocumentLoad;
 						CTritonDomEvent event(L"pointerdown", TritonEventPointer, true, true);
+						event.CapturePointer(lParam, wParam);
 						if(S_OK == document->DispatchDomEvent(label, event) && load == pControl->m_nDocumentLoad && hwnd == pControl->PresentationWindow())
 						{
 							document->FocusDomElement(document->FindDomIdentity(identity), TritonEventPointer);
@@ -1877,7 +1880,7 @@ LRESULT CTritonControl::HandleViewInput (CTritonControl* pControl, HWND hwnd, UI
 		if(pControl && pControl->m_textPress)
 		{
 			TStackRef<CTritonControl> self(pControl);
-			pControl->DragFormText(uMsg, lParam);
+			pControl->DragFormText(uMsg, lParam, wParam);
 			return 0;
 		}
 		if(pControl && pControl->m_simplePress)
@@ -1885,7 +1888,7 @@ LRESULT CTritonControl::HandleViewInput (CTritonControl* pControl, HWND hwnd, UI
 			if(WM_LBUTTONUP == uMsg)
 			{
 				TStackRef<CTritonControl> self(pControl);
-				pControl->ReleaseSimpleForm(lParam);
+				pControl->ReleaseSimpleForm(lParam, wParam);
 			}
 			return 0;
 		}
@@ -1906,9 +1909,10 @@ LRESULT CTritonControl::HandleViewInput (CTritonControl* pControl, HWND hwnd, UI
 				if(label >= 0 && label == document->FindDomIdentity(pressed))
 				{
 					CTritonDomEvent event(L"pointerup", TritonEventPointer, true, true);
+					event.CapturePointer(lParam, wParam);
 					if(S_OK == document->DispatchDomEvent(label, event) && load == pControl->m_nDocumentLoad)
 					{
-						document->ActivateDisclosure(document->FindDomIdentity(pressed), TritonEventPointer);
+						document->ActivateDisclosure(document->FindDomIdentity(pressed), TritonEventPointer, &event.mouse);
 					}
 				}
 			}
@@ -2122,7 +2126,7 @@ LRESULT CTritonControl::HandleViewInput (CTritonControl* pControl, HWND hwnd, UI
 	else if(WM_SYSKEYDOWN == uMsg || WM_SYSKEYUP == uMsg)
 	{
 		TStackRef<CTritonControl> self(pControl);
-		if(pControl && (pControl->CancelFormKeyDefault(uMsg, wParam) ||
+		if(pControl && (pControl->CancelFormKeyDefault(uMsg, wParam, lParam) ||
 			((VK_DOWN == wParam || VK_UP == wParam) && pControl->HandleFormPickerKey(uMsg, wParam))))
 		{
 			return 0;
@@ -2141,7 +2145,7 @@ LRESULT CTritonControl::HandleViewInput (CTritonControl* pControl, HWND hwnd, UI
 					pControl->m_srDocument->NotifyDialogUserActivation();
 				}
 			}
-			if(pControl->CancelFormKeyDefault(uMsg, wParam))
+			if(pControl->CancelFormKeyDefault(uMsg, wParam, lParam))
 			{
 				if(WM_KEYDOWN == uMsg)
 				{

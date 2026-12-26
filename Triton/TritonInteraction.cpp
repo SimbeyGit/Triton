@@ -150,10 +150,32 @@ HRESULT CTritonDocument::DispatchDomEvent (sysint element, CTritonDomEvent& even
 	TArray<TritonEventTarget> path;
 	TStackRef<IHTMLElement> object;
 	TStackRef<IHTMLElement> submitter;
+	TStackRef<IHTMLElement> related;
+	TStackRef<IHTMLElement> source;
 	TStackRef<IHTMLWindow2> window;
 	CheckIf(m_dwThread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
 	if(m_domEvents.HasListeners())
 	{
+		// Pin the original endpoints just like the event path. An earlier
+		// listener may move or detach them before the host is called.
+		if(m_elementListeners && event.related)
+		{
+			sysint index = FindDomIdentity(event.related);
+			if(index >= 0)
+			{
+				Check(CreateTritonElement(m_srTextContent, index, &related));
+				event.relatedObject = related;
+			}
+		}
+		if(m_elementListeners && event.source)
+		{
+			sysint index = FindDomIdentity(event.source);
+			if(index >= 0)
+			{
+				Check(CreateTritonElement(m_srTextContent, index, &source));
+				event.sourceObject = source;
+			}
+		}
 		if(event.submitter)
 		{
 			sysint index = FindDomIdentity(event.submitter);
@@ -185,6 +207,8 @@ HRESULT CTritonDocument::DispatchDomEvent (sysint element, CTritonDomEvent& even
 	}
 
 Cleanup:
+	event.relatedObject = NULL;
+	event.sourceObject = NULL;
 	event.submitterObject = NULL;
 	for(sysint i = 0; i < path.Length(); ++i)
 	{
@@ -510,6 +534,7 @@ VOID CTritonDocument::DeliverDisclosureToggles ()
 		if(index >= 0 && IsTritonDetails(m_srTextContent->GetElement(index).node))
 		{
 			CTritonDomEvent event(L"toggle", TritonEventNative, false, false);
+			event.hasToggle = true;
 			event.oldOpen = toggle.oldOpen;
 			event.newOpen = toggle.newOpen;
 			DispatchDomEvent(index, event);
@@ -608,7 +633,7 @@ Cleanup:
 	return hr;
 }
 
-HRESULT CTritonDocument::ActivateDisclosure (sysint label, TritonEventOrigin origin)
+HRESULT CTritonDocument::ActivateDisclosure (sysint label, TritonEventOrigin origin, const TritonMouseInput* mouse)
 {
 	HRESULT hr;
 	TStackRef<CTritonDocument> self(this);
@@ -616,6 +641,10 @@ HRESULT CTritonDocument::ActivateDisclosure (sysint label, TritonEventOrigin ori
 	sysint details;
 	const ULONG generation = m_domGeneration;
 	CTritonDomEvent click(L"click", origin, true, true);
+	if(mouse)
+	{
+		click.mouse = *mouse;
+	}
 	CheckIfIgnore(!IsDisclosureLabel(label) || !CanFocusDomElement(label, false), S_FALSE);
 	identity = m_srTextContent->GetElement(label).editId;
 	Check(DispatchDomEvent(label, click));
@@ -629,7 +658,7 @@ Cleanup:
 	return hr;
 }
 
-HRESULT CTritonDocument::ActivateWindowlessForm (sysint element, TritonEventOrigin origin, const LPARAM* point)
+HRESULT CTritonDocument::ActivateWindowlessForm (sysint element, TritonEventOrigin origin, const TritonMouseInput* mouse)
 {
 	HRESULT hr;
 	TStackRef<CTritonDocument> self(this);
@@ -648,6 +677,10 @@ HRESULT CTritonDocument::ActivateWindowlessForm (sysint element, TritonEventOrig
 	bool changed = false;
 	bool activating = false;
 	CTritonDomEvent click(L"click", origin, true, true);
+	if(mouse)
+	{
+		click.mouse = *mouse;
+	}
 	CheckIf(m_dwThread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
 	CheckIfIgnore(!control || IsDesignMode() || element < 0 || !DialogAllowsElement(element), S_FALSE);
 	field = m_srTextContent->FormControlAt(element, &label);
@@ -663,6 +696,7 @@ HRESULT CTritonDocument::ActivateWindowlessForm (sysint element, TritonEventOrig
 	if(label >= 0)
 	{
 		CTritonDomEvent labelClick(L"click", origin, true, true);
+		labelClick.mouse = click.mouse;
 		labelIdentity = m_srTextContent->GetElement(label).editId;
 		Check(DispatchDomEvent(element, labelClick));
 		CheckIfIgnore(labelClick.DefaultPrevented() || generation != m_domGeneration || !m_pControl, S_FALSE);
@@ -748,7 +782,7 @@ HRESULT CTritonDocument::ActivateWindowlessForm (sysint element, TritonEventOrig
 			}
 			else if(target.CanFocus() && target.IsPicker() && TritonEventSynthetic != origin)
 			{
-				hr = control->DefaultFormPicker(field, origin, labelIdentity ? NULL : point);
+				hr = control->DefaultFormPicker(field, origin, labelIdentity || !mouse ? NULL : &mouse->point);
 			}
 			else if(CanFocusDomElement(element, false))
 			{

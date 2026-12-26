@@ -234,7 +234,7 @@ static VOID FormWordAt (const TritonFormControl& field, const CTritonGraphemeMap
 	}
 }
 
-bool CTritonControl::PressFormText (LPARAM point, bool word, bool extend)
+bool CTritonControl::PressFormText (LPARAM point, WPARAM state, bool word, bool extend)
 {
 	TStackRef<CTritonDocument> document(m_srDocument);
 	if(!document || document->IsDesignMode())
@@ -257,6 +257,7 @@ bool CTritonControl::PressFormText (LPARAM point, bool word, bool extend)
 	const ULONG labelId = label >= 0 ? content->GetElement(label).editId : 0;
 	const ULONG_PTR load = m_nDocumentLoad;
 	CTritonDomEvent event(L"pointerdown", TritonEventPointer, true, true);
+	event.CapturePointer(point, state);
 	if(S_OK != document->DispatchDomEvent(target, event) || load != m_nDocumentLoad || !PresentationWindow())
 	{
 		return true;
@@ -312,7 +313,7 @@ bool CTritonControl::PressFormText (LPARAM point, bool word, bool extend)
 	return true;
 }
 
-VOID CTritonControl::DragFormText (UINT message, LPARAM point)
+VOID CTritonControl::DragFormText (UINT message, LPARAM point, WPARAM state)
 {
 	TStackRef<CTritonDocument> document(m_srDocument);
 	const ULONG identity = m_textPress;
@@ -377,9 +378,10 @@ VOID CTritonControl::DragFormText (UINT message, LPARAM point)
 			{
 				const ULONG hit = document->GetTextContent()->GetElement(target).editId;
 				CTritonDomEvent up(L"pointerup", TritonEventPointer, true, true);
+				up.CapturePointer(point, state);
 				if(S_OK == document->DispatchDomEvent(target, up) && load == m_nDocumentLoad)
 				{
-					document->ActivateWindowlessForm(document->FindDomIdentity(hit), TritonEventPointer);
+					document->ActivateWindowlessForm(document->FindDomIdentity(hit), TritonEventPointer, &up.mouse);
 				}
 			}
 		}
@@ -453,7 +455,7 @@ static DWORD FormTextShortcut (WPARAM key, bool control, bool shift)
 	return 0;
 }
 
-bool CTritonControl::CancelFormKeyDefault (UINT message, WPARAM key)
+bool CTritonControl::CancelFormKeyDefault (UINT message, WPARAM key, LPARAM flags)
 {
 	TStackRef<CTritonDocument> document(m_srDocument);
 	const sysint element = document ? document->FocusedDomElement() : -1;
@@ -464,8 +466,7 @@ bool CTritonControl::CancelFormKeyDefault (UINT message, WPARAM key)
 	const ULONG focus = document->m_focusRevision;
 	const bool down = WM_KEYDOWN == message || WM_SYSKEYDOWN == message;
 	CTritonDomEvent event(down ? L"keydown" : L"keyup", TritonEventKeyboard, true, true);
-	event.key = static_cast<UINT>(key);
-	event.composing = m_fImeComposing;
+	event.CaptureKey(key, flags, IsComposing(), down);
 	TStackRef<CTritonForms> forms(document->GetTextContent()->Forms());
 	const bool canceled = S_OK != DispatchFormEvent(*forms, element, event) || document->m_focusRevision != focus;
 	if(canceled && !down && VK_SPACE == key && m_simpleSpace && m_srDocument == static_cast<CTritonDocument*>(document))

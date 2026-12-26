@@ -1197,6 +1197,501 @@ Cleanup:
 	return hr;
 }
 
+static bool HostElementId (IHTMLElement* element, PCWSTR id)
+{
+	CStackBSTR name;
+	return element && S_OK == element->get_id(&name) && name && !lstrcmpW(name, id);
+}
+
+static bool HostFocus (IHTMLDocument2* document, PCWSTR id)
+{
+	TStackRef<IHTMLElement> active;
+	return S_OK == document->get_activeElement(&active) && HostElementId(active, id);
+}
+
+class CHostEventSink : public CBaseUnknown, public ITritonElementEventSink2
+{
+public:
+	UINT calls[TritonEventClose + 1];
+	UINT shortcuts;
+	UINT repeats;
+	UINT composition;
+	UINT spaces;
+	UINT escapes;
+	UINT pointers;
+	POINT point;
+	bool related;
+	bool opened;
+	bool closed;
+	bool cancelInvalid;
+	bool cancelSubmit;
+	bool submittedButton;
+	bool rejectedReentry;
+	bool failed;
+	ITritonHtmlFormElement* validating;
+
+	CHostEventSink () : shortcuts(0), repeats(0), composition(0), spaces(0), escapes(0), pointers(0),
+		point(), related(false), opened(false), closed(false), cancelInvalid(false), cancelSubmit(false),
+		submittedButton(false), rejectedReentry(false), failed(false), validating(NULL)
+	{
+		ZeroMemory(calls, sizeof(calls));
+	}
+
+	IMP_BASE_UNKNOWN
+	BEGIN_UNK_MAP
+		UNK_INTERFACE(ITritonElementEventSink)
+		UNK_INTERFACE(ITritonElementEventSink2)
+	END_UNK_MAP
+
+	IFACEMETHODIMP OnElementEvent (const TritonElementEvent*, DWORD*)
+	{
+		failed = true;
+		return E_UNEXPECTED;
+	}
+
+	IFACEMETHODIMP OnElementEvent2 (const TritonElementEvent* info, const TritonElementEventDetails* data, DWORD* actions)
+	{
+		HRESULT hr = S_OK;
+		const DWORD keys = TritonHasKey | TritonHasModifiers | TritonHasComposition;
+		VerifyShell(sizeof(*info) == info->cbSize && sizeof(*data) == data->cbSize);
+		VerifyShell(info->kind < ARRAYSIZE(calls));
+		++calls[info->kind];
+		switch(info->kind)
+		{
+		case TritonEventKeyDown:
+		case TritonEventKeyUp:
+			VerifyShell(keys == (data->available & keys) && TritonOriginKeyboard == info->origin);
+			if(TritonEventKeyUp == info->kind)
+			{
+				VerifyShell(!data->repeat);
+			}
+			else if(VK_RETURN == data->virtualKey && (data->modifiers & TritonModifierControl))
+			{
+				if(data->composing)
+				{
+					++composition;
+					break;
+				}
+				if(data->repeat)
+				{
+					++repeats;
+				}
+				else
+				{
+					++shortcuts;
+					// A nested synthetic event must not overwrite this key or its actions.
+					Check(info->target->click());
+					VerifyShell(1 == calls[TritonEventClick] && VK_RETURN == data->virtualKey);
+				}
+				*actions = TritonPreventDefault;
+			}
+			else if(VK_SPACE == data->virtualKey && HostElementId(info->target, L"heading"))
+			{
+				++spaces;
+			}
+			else if(VK_ESCAPE == data->virtualKey)
+			{
+				++escapes;
+			}
+			break;
+		case TritonEventBeforeInput:
+		case TritonEventInput:
+			VerifyShell(data->inputType && !lstrcmpW(data->inputType, L"insertLineBreak"));
+			VerifyShell((data->available & TritonHasComposition) && !data->composing);
+			break;
+		case TritonEventFocus:
+			related = HostElementId(data->relatedTarget, L"notes");
+			break;
+		case TritonEventPointerDown:
+		case TritonEventPointerUp:
+		case TritonEventClick:
+			if(TritonOriginSynthetic == info->origin)
+			{
+				VerifyShell(!(data->available & (TritonHasPointer | TritonHasKey)));
+				break;
+			}
+			VerifyShell(TritonOriginPointer == info->origin && (data->available & TritonHasPointer));
+			VerifyShell((data->available & TritonHasModifiers) && (data->modifiers & TritonModifierShift));
+			VerifyShell(point.x == data->clientX && point.y == data->clientY && MK_LBUTTON == data->button);
+			VerifyShell((TritonEventPointerDown == info->kind ? MK_LBUTTON : 0u) == data->buttons);
+			++pointers;
+			break;
+		case TritonEventCommand:
+			VerifyShell(HostElementId(data->source, L"launch") && data->command && !lstrcmpW(data->command, L"show-modal"));
+			break;
+		case TritonEventBeforeToggle:
+		case TritonEventToggle:
+			VerifyShell(data->available & TritonHasToggle);
+			if(!data->oldOpen && data->newOpen)
+			{
+				opened = true;
+				if(TritonEventBeforeToggle == info->kind)
+				{
+					VerifyShell(HostElementId(data->source, L"launch"));
+				}
+			}
+			if(data->oldOpen && !data->newOpen)
+			{
+				closed = true;
+			}
+			break;
+		case TritonEventInvalid:
+			VerifyShell(TritonOriginSynthetic == info->origin && HostElementId(info->target, L"required"));
+			if(cancelInvalid)
+			{
+				*actions = TritonPreventDefault;
+			}
+			if(validating)
+			{
+				VARIANT_BOOL valid;
+				ITritonHtmlFormElement* form = validating;
+				validating = NULL;
+				rejectedReentry = HRESULT_FROM_WIN32(ERROR_BUSY) == form->CheckValidity(&valid) &&
+					S_FALSE == form->RequestSubmit(NULL);
+			}
+			break;
+		case TritonEventSubmit:
+			VerifyShell(TritonOriginSynthetic == info->origin && !(info->state & TritonTrusted));
+			submittedButton = HostElementId(info->submitter, L"accept");
+			VerifyShell(!info->submitter || submittedButton);
+			if(cancelSubmit)
+			{
+				*actions = TritonPreventDefault;
+			}
+			break;
+		}
+
+	Cleanup:
+		if(FAILED(hr))
+		{
+			failed = true;
+		}
+		return hr;
+	}
+};
+
+static HRESULT HostListen (IHTMLDocument3* dom, PCWSTR id, DWORD kind, CHostEventSink* sink, DWORD options = 0)
+{
+	HRESULT hr;
+	TStackRef<ITritonElementEvents> events;
+	Check(FindField(dom, id, &events));
+	VerifyShell(S_OK == events->AddEventListener(kind, sink, options));
+
+Cleanup:
+	return hr;
+}
+
+static VOID PumpHostEvents ()
+{
+	MSG msg;
+	while(PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+	{
+		DispatchMessageW(&msg);
+	}
+}
+
+static HRESULT TestHostKeys (IHTMLDocument3* dom, HWND child, CHostEventSink* sink)
+{
+	HRESULT hr;
+	TStackRef<IHTMLElement2> notes;
+	TStackRef<IHTMLTextAreaElement> text;
+	TStackRef<IHTMLElement2> heading;
+	CStackBSTR value;
+	BYTE previous[256];
+	BYTE keys[256];
+	bool restore = false;
+	Check(FindField(dom, L"notes", &notes));
+	Check(FindField(dom, L"notes", &text));
+	Check(HostListen(dom, L"notes", TritonEventKeyDown, sink));
+	Check(HostListen(dom, L"notes", TritonEventKeyUp, sink));
+	Check(HostListen(dom, L"notes", TritonEventClick, sink, TritonIncludeSynthetic | TritonOnce));
+	Check(HostListen(dom, L"notes", TritonEventBeforeInput, sink));
+	Check(HostListen(dom, L"notes", TritonEventInput, sink));
+	Check(notes->focus());
+	VerifyShell(GetKeyboardState(previous));
+	CopyMemory(keys, previous, sizeof(keys));
+	keys[VK_CONTROL] = 0x80;
+	VerifyShell(SetKeyboardState(keys));
+	restore = true;
+	SendMessageW(child, WM_KEYDOWN, VK_RETURN, 0x001c0001);
+	SendMessageW(child, WM_CHAR, L'\r', 0x001c0001);
+	SendMessageW(child, WM_KEYDOWN, VK_RETURN, 0x401c0001);
+	SendMessageW(child, WM_CHAR, L'\r', 0x401c0001);
+	SendMessageW(child, WM_KEYUP, VK_RETURN, 0xc01c0001);
+	VerifyShell(1 == sink->shortcuts && 1 == sink->repeats && !sink->calls[TritonEventInput]);
+	Check(text->get_value(&value));
+	VerifyShell(!value.Length());
+	SendMessageW(child, WM_IME_STARTCOMPOSITION, 0, 0);
+	SendMessageW(child, WM_KEYDOWN, VK_RETURN, 0x001c0001);
+	SendMessageW(child, WM_KEYUP, VK_RETURN, 0xc01c0001);
+	SendMessageW(child, WM_IME_ENDCOMPOSITION, 0, 0);
+	VerifyShell(1 == sink->shortcuts && 1 == sink->composition);
+	keys[VK_CONTROL] = 0;
+	VerifyShell(SetKeyboardState(keys));
+	SendMessageW(child, WM_KEYDOWN, VK_RETURN, 0x001c0001);
+	SendMessageW(child, WM_CHAR, L'\r', 0x001c0001);
+	SendMessageW(child, WM_KEYUP, VK_RETURN, 0xc01c0001);
+	value.Clear();
+	Check(text->get_value(&value));
+	VerifyShell(value && (wcschr(value, L'\n') || wcschr(value, L'\r')));
+	VerifyShell(1 == sink->calls[TritonEventBeforeInput] && 1 == sink->calls[TritonEventInput]);
+	VerifyShell(4 == sink->calls[TritonEventKeyDown] && 3 == sink->calls[TritonEventKeyUp]);
+	Check(FindField(dom, L"heading", &heading));
+	Check(HostListen(dom, L"heading", TritonEventKeyDown, sink));
+	Check(HostListen(dom, L"heading", TritonEventKeyUp, sink));
+	Check(HostListen(dom, L"heading", TritonEventFocus, sink, TritonIncludeSynthetic));
+	Check(HostListen(dom, L"details", TritonEventToggle, sink));
+	Check(heading->focus());
+	SendMessageW(child, WM_KEYDOWN, VK_SPACE, 0x00390001);
+	SendMessageW(child, WM_KEYUP, VK_SPACE, 0xc0390001);
+	PumpHostEvents();
+	VerifyShell(sink->related && 1 == sink->spaces && sink->opened && !sink->failed);
+	VerifyShell(1 == sink->calls[TritonEventToggle]);
+	wprintf(L"PASS host shortcut, repeat, IME composition, plain Enter, input type, focus and disclosure keys\n");
+
+Cleanup:
+	if(restore)
+	{
+		SetKeyboardState(previous);
+	}
+	return hr;
+}
+
+static HRESULT TestHostPointer (IHTMLDocument3* dom, HWND child, CHostEventSink* sink)
+{
+	HRESULT hr;
+	TStackRef<IHTMLElement> box;
+	TStackRef<IHTMLElement2> geometry;
+	TStackRef<IHTMLRect> rect;
+	TStackRef<ITritonElementEvents> events;
+	TStackRef<IHTMLElement2> launch;
+	TStackRef<ITritonHtmlDialogElement> notice;
+	VARIANT_BOOL open;
+	LPARAM at;
+	Check(FindField(dom, L"check", &box));
+	Check(box.QueryInterface(&geometry));
+	Check(box.QueryInterface(&events));
+	Check(HostListen(dom, L"check", TritonEventPointerDown, sink));
+	Check(HostListen(dom, L"check", TritonEventPointerUp, sink));
+	Check(HostListen(dom, L"check", TritonEventClick, sink));
+	VerifyShell(S_FALSE == events->AddEventListener(TritonEventClick, sink, TritonOnce));
+	Check(box->click());
+	VerifyShell(1 == sink->calls[TritonEventClick]);
+	Check(geometry->getBoundingClientRect(&rect));
+	Check(rect->get_left(&sink->point.x));
+	Check(rect->get_top(&sink->point.y));
+	sink->point.x += 6;
+	sink->point.y += 6;
+	at = MAKELPARAM(sink->point.x, sink->point.y);
+	SendMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON | MK_SHIFT, at);
+	SendMessageW(child, WM_LBUTTONUP, MK_SHIFT, at);
+	VerifyShell(3 == sink->pointers && 2 == sink->calls[TritonEventClick] && !sink->failed);
+	VerifyShell(S_OK == events->RemoveEventListener(TritonEventClick, sink, 0));
+	Check(HostListen(dom, L"check", TritonEventClick, sink, TritonIncludeSynthetic | TritonOnce));
+	Check(box->click());
+	Check(box->click());
+	VerifyShell(3 == sink->calls[TritonEventClick] && !sink->failed);
+	Check(FindField(dom, L"launch", &launch));
+	Check(FindField(dom, L"notice", &notice));
+	Check(HostListen(dom, L"notice", TritonEventCommand, sink));
+	Check(HostListen(dom, L"notice", TritonEventBeforeToggle, sink));
+	Check(HostListen(dom, L"notice", TritonEventKeyDown, sink));
+	sink->opened = false;
+	Check(launch->focus());
+	SendMessageW(child, WM_KEYDOWN, VK_RETURN, 0x001c0001);
+	SendMessageW(child, WM_KEYUP, VK_RETURN, 0xc01c0001);
+	VerifyShell(S_OK == notice->get_modal(&open) && open);
+	VerifyShell(1 == sink->calls[TritonEventCommand] && sink->opened);
+	SendMessageW(child, WM_KEYDOWN, VK_ESCAPE, 0x00010001);
+	SendMessageW(child, WM_KEYUP, VK_ESCAPE, 0xc0010001);
+	VerifyShell(S_OK == notice->get_open(&open) && !open);
+	VerifyShell(1 == sink->escapes && sink->closed && !sink->failed);
+	wprintf(L"PASS host pointer snapshots, synthetic filtering, removal, command source, toggle and dialog Escape\n");
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT TestHostValidation (IHTMLDocument2* document, IHTMLDocument3* dom, CHostEventSink* sink)
+{
+	HRESULT hr;
+	TStackRef<ITritonHtmlDialogElement> dialog;
+	TStackRef<ITritonHtmlFormElement> form;
+	TStackRef<IHTMLFormElement> direct;
+	TStackRef<IHTMLInputElement> required;
+	TStackRef<IHTMLElement> accept;
+	TStackRef<IHTMLElement> foreign;
+	TStackRef<IHTMLElement> other;
+	TStackRef<IHTMLElement2> focus;
+	CStackBSTR result;
+	VARIANT_BOOL valid;
+	VARIANT_BOOL open;
+	Check(FindField(dom, L"prompt", &dialog));
+	Check(FindField(dom, L"fields", &form));
+	Check(FindField(dom, L"fields", &direct));
+	Check(FindField(dom, L"required", &required));
+	Check(FindField(dom, L"accept", &accept));
+	Check(FindField(dom, L"foreign", &foreign));
+	Check(FindField(dom, L"other", &other));
+	Check(other.QueryInterface(&focus));
+	Check(HostListen(dom, L"required", TritonEventInvalid, sink, TritonIncludeSynthetic));
+	Check(HostListen(dom, L"fields", TritonEventSubmit, sink, TritonIncludeSynthetic));
+	Check(HostListen(dom, L"fields", TritonEventFormData, sink, TritonIncludeSynthetic));
+	Check(dialog->ShowModal());
+	Check(focus->focus());
+	VerifyShell(HostFocus(document, L"other"));
+	VerifyShell(E_INVALIDARG == form->RequestSubmit(foreign));
+	VerifyShell(E_INVALIDARG == form->RequestSubmit(other));
+	VerifyShell(!sink->calls[TritonEventInvalid] && !sink->calls[TritonEventSubmit]);
+	sink->validating = form;
+	VerifyShell(S_OK == form->CheckValidity(&valid) && !valid);
+	VerifyShell(1 == sink->calls[TritonEventInvalid] && sink->rejectedReentry && HostFocus(document, L"other"));
+	sink->cancelInvalid = true;
+	VerifyShell(S_OK == form->ReportValidity(&valid) && !valid && HostFocus(document, L"other"));
+	sink->cancelInvalid = false;
+	VerifyShell(S_OK == form->ReportValidity(&valid) && !valid && HostFocus(document, L"required"));
+	VerifyShell(S_FALSE == form->RequestSubmit(NULL));
+	VerifyShell(4 == sink->calls[TritonEventInvalid] && !sink->calls[TritonEventSubmit]);
+	// The button bypasses validation and overrides the default GET with dialog.
+	sink->cancelSubmit = true;
+	VerifyShell(S_FALSE == form->RequestSubmit(accept));
+	VerifyShell(sink->submittedButton && 1 == sink->calls[TritonEventSubmit] && !sink->calls[TritonEventFormData]);
+	Check(required->put_value(CStackBSTR(L"ready")));
+	VerifyShell(S_OK == form->CheckValidity(&valid) && valid);
+	VerifyShell(S_FALSE == form->RequestSubmit(NULL));
+	VerifyShell(!sink->submittedButton && 2 == sink->calls[TritonEventSubmit]);
+	VerifyShell(S_OK == dialog->get_open(&open) && open);
+	sink->cancelSubmit = false;
+	VerifyShell(S_OK == form->RequestSubmit(accept));
+	VerifyShell(sink->submittedButton && 3 == sink->calls[TritonEventSubmit] && 1 == sink->calls[TritonEventFormData]);
+	VerifyShell(S_OK == dialog->get_open(&open) && !open);
+	Check(dialog->get_returnValue(&result));
+	VerifyShell(result && !lstrcmpW(result, L"saved"));
+	// about:blank cannot navigate. Direct submit still collects data and
+	// bypasses both invalid and submit, even with an empty required field.
+	Check(required->put_value(CStackBSTR(L"")));
+	VerifyShell(INET_E_UNKNOWN_PROTOCOL == direct->submit());
+	VerifyShell(4 == sink->calls[TritonEventInvalid] && 3 == sink->calls[TritonEventSubmit]);
+	VerifyShell(2 == sink->calls[TritonEventFormData] && !sink->failed);
+	wprintf(L"PASS host validation, focus, cancellation, submitter ownership, overrides, dialog result and direct submit\n");
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT TestHostStyle (IHTMLDocument3* dom)
+{
+	HRESULT hr;
+	TStackRef<IHTMLElement> element;
+	TStackRef<IHTMLStyle> style;
+	CStackBSTR family;
+	CStackBSTR margin(L"12px");
+	CStackBSTR saved;
+	CStackBSTR after;
+	VARIANT value = {VT_BSTR};
+	VARIANT result = {0};
+	VARIANT_BOOL removed;
+	Check(FindField(dom, L"styled", &element));
+	Check(element->get_style(&style));
+	VerifyShell(S_OK == style->put_fontFamily(CStackBSTR(L"Arial")));
+	Check(style->get_fontFamily(&family));
+	VerifyShell(family && !lstrcmpW(family, L"Arial"));
+	value.bstrVal = margin;
+	VerifyShell(S_OK == style->put_marginLeft(value));
+	VerifyShell(S_OK == style->getAttribute(CStackBSTR(L"margin-left"), 1, &result));
+	VerifyShell(VT_BSTR == result.vt && !lstrcmpW(result.bstrVal, margin));
+	VariantClear(&result);
+	VerifyShell(S_OK == style->setAttribute(CStackBSTR(L"minWidth"), value, 1));
+	Check(style->getAttribute(CStackBSTR(L"min-width"), 0, &result));
+	VerifyShell(VT_BSTR == result.vt && !lstrcmpW(result.bstrVal, margin));
+	VariantClear(&result);
+	Check(style->get_cssText(&saved));
+	VerifyShell(saved && wcsstr(saved, L"color: teal !important") && wcsstr(saved, L"padding: 4px"));
+	VerifyShell(S_FALSE == style->put_margin(CStackBSTR(L"invalid")));
+	VerifyShell(E_ACCESSDENIED == style->put_fontFamily(CStackBSTR(L"Arial; color: red")));
+	VerifyShell(E_ACCESSDENIED == style->put_backgroundImage(CStackBSTR(L"url(https://example.invalid/test)")));
+	VerifyShell(E_INVALIDARG == style->removeAttribute(CStackBSTR(L"MarginLeft"), 1, &removed));
+	Check(style->get_cssText(&after));
+	VerifyShell(!lstrcmpW(after, saved));
+	Check(style->removeAttribute(CStackBSTR(L"marginLeft"), 1, &removed));
+	VerifyShell(removed);
+	Check(style->removeAttribute(CStackBSTR(L"margin-left"), 0, &removed));
+	VerifyShell(!removed);
+	Check(style->put_fontFamily(NULL));
+	after.Clear();
+	Check(style->get_cssText(&after));
+	VerifyShell(!wcsstr(after, L"margin-left") && !wcsstr(after, L"font-family") && wcsstr(after, L"min-width"));
+	VerifyShell(wcsstr(after, L"color: teal !important") && wcsstr(after, L"padding: 4px"));
+	wprintf(L"PASS CSS typed and named properties, individual removal, preserved priority and rejected values\n");
+
+Cleanup:
+	VariantClear(&result);
+	return hr;
+}
+
+static HRESULT TestNativeUI (IOleObject* control, HWND child)
+{
+	static const WCHAR html[] = L"<!doctype html><input id='check' type='checkbox'>"
+		L"<textarea id='notes'></textarea><details id='details'><summary id='heading'>Open</summary>Text</details>"
+		L"<button type='button' id='launch' commandfor='notice' command='show-modal'>Open</button>"
+		L"<dialog id='notice'>Notice</dialog><form><button id='foreign' type='submit'>Other</button></form>"
+		L"<dialog id='prompt'><form id='fields'><input id='required' required>"
+		L"<button type='button' id='other'>Other</button>"
+		L"<button type='submit' id='accept' formnovalidate formmethod='dialog' value='saved'>Save</button>"
+		L"</form></dialog><div id='styled' style='color: teal !important; padding: 4px; font-family: serif'>Content</div>";
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> document;
+	TStackRef<IHTMLDocument2> mode;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<ITritonAuthoredMarkup> authored;
+	TStackRef<IPersistStreamInit> persist;
+	TStackRef<CHostEventSink> sink;
+	TStackRef<ITritonHtmlFormElement> oldForm;
+	TStackRef<IHTMLElement> button;
+	TStackRef<IHTMLStyle> oldStyle;
+	CStackBSTR before;
+	CStackBSTR source;
+	CStackBSTR after;
+	CStackBSTR saved;
+	VARIANT_BOOL enabled;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(html), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&document));
+	Check(document.QueryInterface(&dom));
+	Check(document.QueryInterface(&mode));
+	Check(document.QueryInterface(&authored));
+	Check(document.QueryInterface(&persist));
+	Check(authored->CopyAuthoredMarkup(&before, &source));
+	sink.Attach(__new CHostEventSink);
+	CheckAlloc(sink);
+	Check(TestHostKeys(dom, child, sink));
+	Check(TestHostPointer(dom, child, sink));
+	Check(TestHostValidation(mode, dom, sink));
+	Check(TestHostStyle(dom));
+	Check(authored->CopyAuthoredMarkup(&after, &saved));
+	VerifyShell(!lstrcmpW(before, after) && !lstrcmpW(source, saved));
+	VerifyShell(S_FALSE == persist->IsDirty() && !GetModuleHandleW(L"chakra.dll"));
+	VerifyShell(S_OK == mode->queryCommandEnabled(CStackBSTR(L"Undo"), &enabled) && !enabled);
+	VerifyShell(S_OK == mode->queryCommandEnabled(CStackBSTR(L"Redo"), &enabled) && !enabled);
+	Check(FindField(dom, L"accept", &button));
+	VerifyShell(E_NOINTERFACE == button.QueryInterface(&oldForm));
+	Check(button->get_style(&oldStyle));
+	Check(FindField(dom, L"fields", &oldForm));
+	Check(loader->LoadHtml(SLP(L"<!doctype html><form id='fields'></form>"), L"about:blank"));
+	PumpHostEvents();
+	VerifyShell(FAILED(oldForm->CheckValidity(&enabled)) && !enabled);
+	VerifyShell(FAILED(oldForm->RequestSubmit(button)));
+	VerifyShell(FAILED(oldStyle->put_fontFamily(CStackBSTR(L"Arial"))));
+	wprintf(L"PASS host operations without script, authored changes, dirty state or editor history\n");
+
+Cleanup:
+	return hr;
+}
+
 static HRESULT TestNativeText (IOleObject* control, HWND child)
 {
 	static const WCHAR html[] = L"<!doctype html><style id='css'>div{color:teal}</style>"
@@ -1878,6 +2373,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	VerifyShell(srObject->DoVerb(OLEIVERB_INPLACEACTIVATE, NULL, srSite.StaticCast<IOleClientSite>(), 0, NULL, NULL) == S_OK);
 	VerifyShell(srObject->DoVerb(OLEIVERB_UIACTIVATE, NULL, NULL, 0, NULL, NULL) == S_OK);
 	Check(srWindow->GetWindow(&hwndChild));
+	Check(TestNativeUI(srObject, hwndChild));
 	Check(TestNativeText(srObject, hwndChild));
 	Check(TestAutoMargins(srObject, srInPlace, hwndChild));
 	VerifyShell(DestroyWindow(hwndParent));

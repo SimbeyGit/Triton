@@ -414,8 +414,8 @@ public:
 	VOID ValidateDomFocus (sysint fallback);
 	sysint DisclosureAt (sysint element, bool text) const;
 	bool IsDisclosureLabel (sysint element) const;
-	HRESULT ActivateDisclosure (sysint label, TritonEventOrigin origin);
-	HRESULT ActivateWindowlessForm (sysint element, TritonEventOrigin origin, const LPARAM* point = NULL);
+	HRESULT ActivateDisclosure (sysint label, TritonEventOrigin origin, const TritonMouseInput* mouse = NULL);
+	HRESULT ActivateWindowlessForm (sysint element, TritonEventOrigin origin, const TritonMouseInput* mouse = NULL);
 	VOID DeliverDisclosureToggles ();
 	enum DialogOperation { ShowDialog, ShowModalDialog, CloseDialog, RequestDialogClose, ReflectDialogOpen, ReflectDialogClosed };
 	HRESULT ActivateDialogCommand (sysint element, const TritonFormControl& button, TritonEventOrigin origin);

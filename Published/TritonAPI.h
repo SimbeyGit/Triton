@@ -98,6 +98,59 @@ interface __declspec(uuid("363D6990-6E47-41E5-840B-67D18393917A")) ITritonElemen
 	IFACEMETHOD(OnElementEvent)(const TritonElementEvent* info, DWORD* actions) = 0;
 };
 
+enum TritonEventDetailFlags
+{
+	TritonHasKey = 0x01,
+	TritonHasModifiers = 0x02,
+	TritonHasComposition = 0x04,
+	TritonHasPointer = 0x08,
+	TritonHasToggle = 0x10
+};
+
+enum TritonEventModifiers
+{
+	TritonModifierShift = 0x01,
+	TritonModifierControl = 0x02,
+	TritonModifierAlt = 0x04,
+	TritonModifierWindowsKey = 0x08
+};
+
+// Check available before using scalar details. Pointer coordinates are signed
+// client pixels in Triton's presentation window. button is the changed MK_*
+// button and buttons is the MK_* button mask after the change. repeat applies
+// to keydown. relatedTarget is the other focus endpoint. source identifies
+// the invoking element for a command or dialog transition when available.
+// Optional strings and elements are borrowed during the callback. inputType
+// describes an edit without revealing the inserted text.
+struct TritonElementEventDetails
+{
+	DWORD cbSize;
+	DWORD available;
+	DWORD virtualKey;
+	DWORD modifiers;
+	BOOL repeat;
+	BOOL composing;
+	LONG clientX;
+	LONG clientY;
+	DWORD button;
+	DWORD buttons;
+	BOOL oldOpen;
+	BOOL newOpen;
+	IHTMLElement* relatedTarget;
+	IHTMLElement* source;
+	PCWSTR command;
+	PCWSTR inputType;
+};
+
+// AddEventListener queries for this optional interface at registration.
+// When available only OnElementEvent2 is called, with the same action rules.
+interface __declspec(uuid("ECA06267-06B3-46C3-ADA1-C4E867262755")) ITritonElementEventSink2 : ITritonElementEventSink
+{
+	IFACEMETHOD(OnElementEvent2)(const TritonElementEvent* info, const TritonElementEventDetails* details, DWORD* actions) = 0;
+};
+
+extern __declspec(selectany) const IID IID_ITritonElementEventSink2 = __uuidof(ITritonElementEventSink2);
+
 // Query the element on an active normal-mode document. The key is the
 // element, event kind, sink's IUnknown and capture bit. Duplicate adds and
 // absent removals return S_FALSE. Synthetic delivery requires explicit opt-in.
@@ -109,6 +162,22 @@ interface __declspec(uuid("70E8CDC5-385B-4919-B665-94041FD0606B")) ITritonElemen
 
 extern __declspec(selectany) const IID IID_ITritonElementEventSink = __uuidof(ITritonElementEventSink);
 extern __declspec(selectany) const IID IID_ITritonElementEvents = __uuidof(ITritonElementEvents);
+
+// Query a form on an active Normal mode document. Both validity checks
+// dispatch invalid events. Only ReportValidity focuses the first unhandled
+// invalid field. RequestSubmit accepts NULL or a submit button owned by this
+// form and returns S_FALSE for invalid or canceled requests. Register with
+// TritonIncludeSynthetic for invalid, submit and formdata notifications.
+// A recursive validity check on the same form fails with ERROR_BUSY mapped
+// to HRESULT. IHTMLFormElement::submit still bypasses validation and submit.
+interface __declspec(uuid("757C63E0-94EE-4B09-B484-C0BF76DA6DD4")) ITritonHtmlFormElement : IUnknown
+{
+	IFACEMETHOD(CheckValidity)(VARIANT_BOOL* valid) = 0;
+	IFACEMETHOD(ReportValidity)(VARIANT_BOOL* valid) = 0;
+	IFACEMETHOD(RequestSubmit)(IHTMLElement* submitter) = 0;
+};
+
+extern __declspec(selectany) const IID IID_ITritonHtmlFormElement = __uuidof(ITritonHtmlFormElement);
 
 // Query an HTML dialog element. ShowModal uses the document's top layer and
 // returns immediately. Synchronous beforetoggle and cancel are synthetic and

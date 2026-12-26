@@ -6,9 +6,10 @@
 
 CTritonDomEvent::CTritonDomEvent (PCWSTR name, TritonEventOrigin source, bool bubble, bool cancel) :
 	type(name), origin(source), target(), current(), related(0), submitter(0), submitterObject(NULL),
-	source(0), command(NULL), formData(NULL),
-	inputType(NULL), data(NULL), dataLength(0), key(0), composing(false), phase(None), bubbles(bubble),
-	cancelable(cancel), trusted(TritonEventSynthetic != source), oldOpen(false), newOpen(false),
+	source(0), relatedObject(NULL), sourceObject(NULL), command(NULL), formData(NULL),
+	inputType(NULL), data(NULL), dataLength(0), mouse(), key(0), modifiers(0), repeat(false),
+	composing(false), phase(None), bubbles(bubble),
+	cancelable(cancel), trusted(TritonEventSynthetic != source), hasToggle(false), oldOpen(false), newOpen(false),
 	m_canceled(false), m_stopped(false), m_immediate(false), m_passive(false)
 {
 }

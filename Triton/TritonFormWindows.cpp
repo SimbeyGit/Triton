@@ -282,7 +282,7 @@ sysint CTritonControl::WindowlessFormAtPoint (LPARAM point, sysint& target, sysi
 	return field >= 0 && content->Forms()->Control(field).IsWindowless() ? field : -1;
 }
 
-bool CTritonControl::PressSimpleForm (LPARAM point, bool selectLabel)
+bool CTritonControl::PressSimpleForm (LPARAM point, WPARAM state, bool selectLabel)
 {
 	TStackRef<CTritonDocument> document(m_srDocument);
 	sysint target;
@@ -307,6 +307,7 @@ bool CTritonControl::PressSimpleForm (LPARAM point, bool selectLabel)
 	const ULONG_PTR load = m_nDocumentLoad;
 	const HWND hwnd = PresentationWindow();
 	CTritonDomEvent event(L"pointerdown", TritonEventPointer, true, true);
+	event.CapturePointer(point, state);
 	if(S_OK == document->DispatchDomEvent(target, event) && load == m_nDocumentLoad && hwnd == PresentationWindow())
 	{
 		if(label < 0)
@@ -326,7 +327,7 @@ bool CTritonControl::PressSimpleForm (LPARAM point, bool selectLabel)
 	return true;
 }
 
-VOID CTritonControl::ReleaseSimpleForm (LPARAM point)
+VOID CTritonControl::ReleaseSimpleForm (LPARAM point, WPARAM state)
 {
 	TStackRef<CTritonDocument> document(m_srDocument);
 	const ULONG_PTR load = m_nDocumentLoad;
@@ -344,13 +345,14 @@ VOID CTritonControl::ReleaseSimpleForm (LPARAM point)
 		{
 			const ULONG hit = content->GetElement(target).editId;
 			CTritonDomEvent event(L"pointerup", TritonEventPointer, true, true);
+			event.CapturePointer(point, state);
 			if(S_OK == document->DispatchDomEvent(target, event) && load == m_nDocumentLoad)
 			{
 				target = document->FindDomIdentity(hit);
 				sysint after = document->GetTextContent()->FormControlAt(target, NULL);
 				if(after >= 0 && document->GetTextContent()->Forms()->Control(after).element == document->FindDomIdentity(identity))
 				{
-					document->ActivateWindowlessForm(target, TritonEventPointer, &point);
+					document->ActivateWindowlessForm(target, TritonEventPointer, &event.mouse);
 				}
 			}
 		}
@@ -1036,7 +1038,7 @@ bool CTritonControl::HandleFormPickerPointer (UINT message, LPARAM point)
 	return true;
 }
 
-bool CTritonControl::HandleNumberPointer (LPARAM point)
+bool CTritonControl::HandleNumberPointer (LPARAM point, WPARAM state)
 {
 	TStackRef<CTritonDocument> document(m_srDocument);
 	sysint target;
@@ -1061,6 +1063,7 @@ bool CTritonControl::HandleNumberPointer (LPARAM point)
 	const ULONG identity = content->GetElement(form.element).editId;
 	const ULONG_PTR load = m_nDocumentLoad;
 	CTritonDomEvent press(L"pointerdown", TritonEventPointer, true, true);
+	press.CapturePointer(point, state);
 	if(S_OK == document->DispatchDomEvent(form.element, press) && load == m_nDocumentLoad && content == document->GetTextContent())
 	{
 		FocusFormControl(field, TritonEventPointer);

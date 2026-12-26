@@ -311,6 +311,11 @@ public:
 		m_manager.Release();
 	}
 
+	bool IsComposing () const
+	{
+		return m_composing && IsCurrent();
+	}
+
 	bool HasInput () const
 	{
 		return m_composing || m_pending;
@@ -952,6 +957,11 @@ public:
 static CTritonTextServices* TextServices (IUnknown* unknown)
 {
 	return static_cast<CTritonTextServices*>(static_cast<ITextStoreACP*>(unknown));
+}
+
+bool CTritonControl::IsComposing () const
+{
+	return m_fImeComposing || (m_textServices && TextServices(m_textServices)->IsComposing());
 }
 
 VOID CTritonControl::QueueTextServicesUpdate ()
