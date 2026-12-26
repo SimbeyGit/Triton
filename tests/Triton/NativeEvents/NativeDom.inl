@@ -311,6 +311,13 @@ static void EditFragmentDuringClick (CSink* sink, const TritonElementEvent*)
 	REQUIRE(expected == label->put_title(value));
 	REQUIRE(expected == label->put_innerText(value));
 	REQUIRE(expected == label->put_innerHTML(value));
+	TStackRef<IHTMLStyle> style;
+	TStackRef<ITritonInlineStyle> declarations;
+	REQUIRE(S_OK == label->get_style(&style));
+	REQUIRE(S_OK == style.QueryInterface(&declarations));
+	REQUIRE(expected == style->put_cssText(CStackBSTR(L"height:10px")));
+	REQUIRE(expected == declarations->setProperty(CStackBSTR(L"width"),
+		CStackBSTR(1 == sink->count ? L"81px" : L"52px"), CStackBSTR(L"important")));
 }
 
 static void VerifyFragmentEdits (View& view, bool mixed)
@@ -361,6 +368,11 @@ static void VerifyFragmentEdits (View& view, bool mixed)
 	line.Remove(TritonEventClick, sink);
 	text.Clear();
 	REQUIRE(S_OK == nested->get_innerText(&text) && !lstrcmpW(text, L"native"));
+	TStackRef<IHTMLStyle> style;
+	CStackBSTR css;
+	REQUIRE(S_OK == nested->get_style(&style));
+	REQUIRE(S_OK == style->get_cssText(&css) && wcsstr(css, L"width: 81px !important"));
+	wprintf(L"PASS fragment style native event, script reentry protection and authorized JS agreement\n");
 	wprintf(L"PASS fragment edit cloned descendants, callbacks, script reentry and authorized JS agreement\n");
 }
 
@@ -1014,6 +1026,11 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	REQUIRE(E_INVALIDARG == stagedNode->appendChild(outsider, &result) && !result);
 	REQUIRE(S_OK == staged->put_title(value));
 	REQUIRE(S_OK == staged->put_innerText(value));
+	TStackRef<IHTMLStyle> stagedStyle;
+	TStackRef<ITritonInlineStyle> stagedDeclarations;
+	REQUIRE(S_OK == staged->get_style(&stagedStyle));
+	REQUIRE(S_OK == stagedStyle.QueryInterface(&stagedDeclarations));
+	REQUIRE(S_OK == stagedStyle->put_cssText(CStackBSTR(L"height:11px")));
 	REQUIRE(S_OK == stagedNode->get_firstChild(&stagedText) && stagedText);
 	TStackRef<IHTMLDocument2> foreignDoc;
 	TStackRef<IHTMLElement> group;
@@ -1033,6 +1050,8 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	REQUIRE(FAILED(listNode->removeChild(groupNode, &result)) && !result);
 	REQUIRE(FAILED(staged->put_title(value)));
 	REQUIRE(FAILED(staged->put_innerText(value)));
+	REQUIRE(FAILED(stagedStyle->put_cssText(NULL)));
+	REQUIRE(FAILED(stagedDeclarations->setProperty(CStackBSTR(L"height"), NULL, NULL)));
 	REQUIRE(FAILED(staged->put_innerHTML(value)));
 	REQUIRE(FAILED(stagedNode->removeChild(stagedText, &result)) && !result);
 	REQUIRE(FAILED(fragmentQuery->querySelector(CStackBSTR(L"*"), &match)) && !match);
@@ -1139,7 +1158,10 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 		"staging.appendChild(line.cloneNode(true));var label=staging.querySelector('#line > b');"
 		"label.id='caption';label.className='ready';label.innerHTML='<span>old</span>';"
 		"var child=staging.querySelector('#caption.ready > span');child.textContent='staged';"
-		"document.getElementById('text').value=child.textContent;line.click();return;}"
+		"child.style.setProperty('width','81px','important');"
+		"document.getElementById('text').value=child.style.getPropertyValue('width')==='81px'&&"
+		"child.style.getPropertyPriority('width')==='important'?child.textContent:'wrong';"
+		"line.click();return;}"
 		"if(x==='fragment'){var f=document.createDocumentFragment(),copy=line.cloneNode(true);"
 		"f.appendChild(copy);document.getElementById('text').value=f.getElementById('line')===copy&&"
 		"!f.querySelector(':scope, :scope > div, #text')&&f.querySelectorAll('#line, div > b, i').length===3"

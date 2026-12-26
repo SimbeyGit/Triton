@@ -5795,6 +5795,261 @@ Cleanup:
 	return hr;
 }
 
+// Exercise the same property operations on the staged clone and after transfer.
+static HRESULT CheckStyleProperties (IHTMLStyle* style, ITritonInlineStyle* declarations)
+{
+	HRESULT hr;
+	CStackBSTR width(L"width");
+	CStackBSTR size(L"92px");
+	CStackBSTR important(L"important");
+	CStackBSTR name;
+	CStackBSTR priority;
+	VARIANT value = {VT_BSTR};
+	VARIANT read = {0};
+	VARIANT_BOOL removed;
+	LONG count;
+	value.bstrVal = size;
+	Check(style->put_cssText(CStackBSTR(L"width:55px !important; height:12px; width:60px")));
+	VerifyShell(S_OK == declarations->get_length(&count) && 3 == count);
+	Check(declarations->item(2, &name));
+	VerifyShell(!lstrcmpW(name, width));
+	Check(style->get_width(&read));
+	VerifyShell(VT_BSTR == read.vt && !lstrcmpW(read.bstrVal, L"55px"));
+	VariantClear(&read);
+	Check(declarations->getPropertyPriority(width, &priority));
+	VerifyShell(!lstrcmpW(priority, important));
+	priority.Clear();
+	Check(style->put_width(value));
+	VerifyShell(S_OK == declarations->get_length(&count) && 2 == count);
+	Check(declarations->getPropertyPriority(width, &priority));
+	VerifyShell(priority && !priority.Length());
+	Check(style->getAttribute(width, 0, &read));
+	VerifyShell(VT_BSTR == read.vt && !lstrcmpW(read.bstrVal, size));
+	VariantClear(&read);
+	Check(style->removeAttribute(width, 0, &removed));
+	VerifyShell(removed);
+	Check(style->removeAttribute(width, 0, &removed));
+	VerifyShell(!removed);
+	Check(style->setAttribute(width, value, 0));
+	Check(declarations->setProperty(width, NULL, NULL));
+	VerifyShell(S_OK == declarations->get_length(&count) && 1 == count);
+	Check(declarations->setProperty(width, size, important));
+
+Cleanup:
+	VariantClear(&read);
+	return hr;
+}
+
+static HRESULT CheckFragmentStyleLimits (IHTMLStyle* style, ITritonInlineStyle* declarations)
+{
+	static const WCHAR rule[] = L"color:red;";
+	static const WCHAR css[] = L"width:73px;";
+	const HRESULT tooLarge = HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
+	HRESULT hr;
+	CStackBSTR width(L"width");
+	CStackBSTR cssValue(L"2px");
+	CStackBSTR before;
+	CStackBSTR after;
+	CStackBSTR rules;
+	CStackBSTR bytes;
+	LONG count;
+	rules.Attach(SysAllocStringLen(NULL, 256 * StaticLength(rule)));
+	CheckAlloc(rules);
+	for(UINT i = 0; i < 256; ++i)
+	{
+		CopyMemory(static_cast<BSTR>(rules) + i * StaticLength(rule), rule, StaticLength(rule) * sizeof(WCHAR));
+	}
+	Check(style->put_cssText(rules));
+	VerifyShell(S_OK == declarations->get_length(&count) && 256 == count);
+	VerifyShell(tooLarge == declarations->setProperty(width, CStackBSTR(L"1px"), NULL));
+	VerifyShell(S_OK == declarations->get_length(&count) && 256 == count);
+
+	// Exactly 32,768 ASCII bytes, including trailing whitespace.
+	bytes.Attach(SysAllocStringLen(NULL, 32768));
+	CheckAlloc(bytes);
+	CopyMemory(static_cast<BSTR>(bytes), css, StaticLength(css) * sizeof(WCHAR));
+	for(UINT i = StaticLength(css); i < 32768; ++i)
+	{
+		bytes[i] = L' ';
+	}
+	Check(style->put_cssText(bytes));
+	Check(style->get_cssText(&before));
+	VerifyShell(!lstrcmpW(before, L"width: 73px;"));
+	// One two-byte UTF-8 character pushes the same BSTR over the byte limit.
+	bytes[32767] = 0xe9;
+	VerifyShell(E_INVALIDARG == style->put_cssText(bytes));
+	VerifyShell(E_INVALIDARG == declarations->setProperty(width, cssValue, CStackBSTR(L"urgent")));
+	VerifyShell(E_INVALIDARG == declarations->setProperty(CStackBSTR(L"unknown"), cssValue, NULL));
+	VerifyShell(S_FALSE == declarations->setProperty(width, CStackBSTR(L"invalid"), NULL));
+	VerifyShell(E_ACCESSDENIED == style->put_cssText(CStackBSTR(L"background:url(https://example.invalid/x)")));
+	VerifyShell(E_ACCESSDENIED == declarations->setProperty(width, CStackBSTR(L"2px; color:red"), NULL));
+	Check(style->get_cssText(&after));
+	VerifyShell(!lstrcmpW(before, after));
+	Check(declarations->setProperty(width, CStackBSTR(L"160px"), NULL));
+	wprintf(L"PASS fragment style exact declaration and UTF-8 limits, blocked CSS, atomic rejection and retry\n");
+
+Cleanup:
+	return hr;
+}
+
+static DWORD WINAPI WrongThreadFragmentStyle (void* data)
+{
+	IHTMLStyle* style = static_cast<IHTMLStyle*>(data);
+	CStackBSTR text;
+	return RPC_E_WRONG_THREAD == style->get_cssText(&text) && !text &&
+		RPC_E_WRONG_THREAD == style->put_cssText(NULL);
+}
+
+static HRESULT TestFragmentStyles (IOleObject* control)
+{
+	static const WCHAR page[] = L"<!doctype html><style>body{margin:0}.bar{width:40px !important;height:8px}</style>"
+		L"<div id='template'><div id='original' class='bar'></div><input id='entry' value='guest'>"
+		L"<select id='choices'><option>A</option></select></div><div id='dest'></div>";
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> document;
+	TStackRef<IHTMLDocument2> mode;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<ITritonAuthoredMarkup> authored;
+	TStackRef<IPersistStreamInit> persist;
+	TStackRef<IHTMLDocument2> fragment;
+	TStackRef<IHTMLDocument3> ids;
+	TStackRef<IDocumentSelector> query;
+	TStackRef<IHTMLDOMNode> root;
+	TStackRef<IHTMLDOMNode> source;
+	TStackRef<IHTMLDOMNode> panel;
+	TStackRef<IHTMLDOMNode> destination;
+	TStackRef<IHTMLDOMNode> result;
+	TStackRef<IHTMLElement> top;
+	TStackRef<IHTMLElement> bar;
+	TStackRef<IHTMLElement> found;
+	TStackRef<IHTMLElement2> tab;
+	TStackRef<IHTMLInputElement> field;
+	TStackRef<IHTMLStyle> outer;
+	TStackRef<IHTMLStyle> style;
+	TStackRef<IHTMLStyle> fresh;
+	TStackRef<ITritonInlineStyle> limits;
+	TStackRef<ITritonInlineStyle> declarations;
+	TStackRef<ITritonElementEvents> events;
+	TStackRef<CCustomValiditySink> sink;
+	CStackBSTR before;
+	CStackBSTR original;
+	CStackBSTR after;
+	CStackBSTR sourceText;
+	CStackBSTR text;
+	CStackBSTR id(L"progress");
+	CStackBSTR attr(L"style");
+	CStackBSTR css(L"width:4px");
+	VARIANT raw = {VT_BSTR};
+	VARIANT_BOOL state;
+	HANDLE worker = NULL;
+	DWORD exitCode;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&document));
+	Check(document.QueryInterface(&mode));
+	Check(document.QueryInterface(&dom));
+	Check(document.QueryInterface(&authored));
+	Check(document.QueryInterface(&persist));
+	Check(authored->CopyAuthoredMarkup(&before, &original));
+	Check(FindField(dom, L"dest", &destination));
+	Check(destination.QueryInterface(&events));
+	sink.Attach(__new CCustomValiditySink);
+	CheckAlloc(sink);
+	Check(events->AddEventListener(TritonEventClick, sink, TritonIncludeSynthetic));
+	Check(dom->createDocumentFragment(&fragment));
+	Check(fragment.QueryInterface(&root));
+	Check(fragment.QueryInterface(&ids));
+	Check(fragment.QueryInterface(&query));
+	Check(FindField(dom, L"template", &source));
+	Check(source->cloneNode(VARIANT_TRUE, &panel));
+	Check(panel.QueryInterface(&top));
+	Check(top->put_id(CStackBSTR(L"copy")));
+	Check(top->get_style(&outer));
+	Check(outer.QueryInterface(&limits));
+	Check(root->appendChild(panel, &result));
+	result.Release();
+	Check(FindField(ids, L"entry", &field));
+	Check(field->put_value(CStackBSTR(L"typing")));
+	Check(CheckFragmentStyleLimits(outer, limits));
+	Check(query->querySelector(CStackBSTR(L"#copy > .bar"), &bar));
+	VerifyShell(bar);
+	Check(bar->put_id(id));
+	Check(bar->get_style(&style));
+	Check(style.QueryInterface(&declarations));
+	Check(CheckStyleProperties(style, declarations));
+
+	// The style object is the only new way to write CSS inside the fragment.
+	raw.bstrVal = css;
+	VerifyShell(E_ACCESSDENIED == bar->setAttribute(attr, raw, 0));
+	VerifyShell(E_ACCESSDENIED == bar->removeAttribute(attr, 0, &state) && !state);
+	Check(bar.QueryInterface(&tab));
+	VerifyShell(E_ACCESSDENIED == tab->put_tabIndex(2));
+	Check(FindField(ids, L"choices", &found));
+	Check(found->get_style(&fresh));
+	VerifyShell(E_ACCESSDENIED == fresh->put_cssText(css));
+	fresh.Release();
+	found.Release();
+	worker = CreateThread(NULL, 0, WrongThreadFragmentStyle, static_cast<IHTMLStyle*>(style), 0, NULL);
+	VerifyShell(worker && WAIT_OBJECT_0 == WaitForSingleObject(worker, INFINITE));
+	VerifyShell(GetExitCodeThread(worker, &exitCode) && 1 == exitCode);
+	Check(query->querySelector(CStackBSTR(L"#progress[style]"), &found));
+	VerifyShell(found == static_cast<IHTMLElement*>(bar));
+	Check(found->get_style(&fresh));
+	Check(fresh->get_cssText(&text));
+	VerifyShell(wcsstr(text, L"width: 92px !important"));
+	text.Clear();
+	found.Release();
+	VerifyShell(S_OK == dom->getElementById(id, &found) && !found);
+	Check(CheckBoxBounds(dom, L"original", 0, 40));
+	wprintf(L"PASS fragment style queried clone, priority, protected attributes, select isolation and STA\n");
+
+	Check(destination->appendChild(root, &result));
+	result.Release();
+	VerifyShell(S_OK == ids->getElementById(id, &found) && !found);
+	VerifyShell(S_OK == dom->getElementById(id, &found) && found == static_cast<IHTMLElement*>(bar));
+	Check(CheckBoxBounds(dom, L"copy", 0, 160));
+	Check(CheckBoxBounds(dom, L"progress", 0, 92));
+	Check(outer->put_cssText(CStackBSTR(L"width:170px")));
+	Check(CheckBoxBounds(dom, L"copy", 0, 170));
+	Check(declarations->setProperty(CStackBSTR(L"width"), CStackBSTR(L"78px"), NULL));
+	Check(CheckBoxBounds(dom, L"progress", 0, 40));
+	Check(CheckStyleProperties(style, declarations));
+	Check(CheckBoxBounds(dom, L"progress", 0, 92));
+	VerifyShell(S_OK == field->get_value(&text) && !lstrcmpW(text, L"typing"));
+	text.Clear();
+	VerifyShell(S_OK == field->get_defaultValue(&text) && !lstrcmpW(text, L"guest"));
+	VerifyShell(!sink->calls[TritonEventClick]);
+	Check(bar->click());
+	VerifyShell(1 == sink->calls[TritonEventClick]);
+	Check(events->RemoveEventListener(TritonEventClick, sink, 0));
+	wprintf(L"PASS fragment style retained interfaces, live cascade, geometry, form state and delegated click\n");
+
+	// Leave the same panel staged when its owning page is retired.
+	Check(root->appendChild(panel, &result));
+	result.Release();
+	Check(authored->CopyAuthoredMarkup(&after, &sourceText));
+	VerifyShell(!lstrcmpW(before, after) && !lstrcmpW(original, sourceText));
+	VerifyShell(S_FALSE == persist->IsDirty() && !GetModuleHandleW(L"chakra.dll"));
+	VerifyShell(S_OK == mode->queryCommandEnabled(CStackBSTR(L"Undo"), &state) && !state);
+	VerifyShell(S_OK == mode->queryCommandEnabled(CStackBSTR(L"Redo"), &state) && !state);
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	VerifyShell(FAILED(outer->put_cssText(css)));
+	VerifyShell(FAILED(declarations->setProperty(CStackBSTR(L"width"), NULL, NULL)));
+	wprintf(L"PASS fragment style authored source, clean state, history, script denial and retired owner\n");
+
+Cleanup:
+	if(worker)
+	{
+		CloseHandle(worker);
+	}
+	return hr;
+}
+
 static HRESULT DispatchGroup (IHTMLSelectElement* select, IHTMLElement* group, const VARIANT& before, bool remove)
 {
 	HRESULT hr;
@@ -7977,6 +8232,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	Check(TestAttributeNames(srObject));
 	Check(TestFragmentQueries(srObject));
 	Check(TestFragmentEdits(srObject));
+	Check(TestFragmentStyles(srObject));
 	Check(TestCustomValidity(srObject, hwndChild));
 	Check(TestSelectSize(srObject, hwndChild));
 	Check(TestOptionGroups(srObject, hwndChild));

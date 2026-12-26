@@ -110,6 +110,9 @@ interface __declspec(uuid("E7EE7099-63E4-45C8-9B23-D31967A2EDC6")) ITritonClassL
 
 extern __declspec(selectany) const IID IID_ITritonClassList2 = __uuidof(ITritonClassList2);
 
+// Ordinary elements in a Normal mode fragment accept validated inline edits
+// through IHTMLStyle and ITritonInlineStyle. Raw style attribute writes remain
+// restricted there. A retained style object follows its element on insertion.
 // Query the IHTMLStyle returned by get_style. Enumerate inline declarations
 // in source order, including duplicates. Out-of-range items return an empty
 // BSTR. Named access uses the same supported CSS and member names as

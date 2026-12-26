@@ -5235,7 +5235,11 @@ static HRESULT WriteDomAttribute (CTritonDomArena* arena, GumboNode* node, BSTR 
 		Check(CheckMutation(arena, node, &document, &native, &fragment));
 		if(fragment)
 		{
-			CheckIf(!LiveContainer(node, fragment) || !OrdinaryAttribute(node->v.element.tag, utf8), E_ACCESSDENIED);
+			// CTritonStyle already validated the complete declaration list.
+			// Keep raw style attributes and other typed exceptions out of fragments.
+			const bool validatedStyle = typedEdit && !strcmp(utf8, "style");
+			CheckIf(!LiveContainer(node, fragment) ||
+				(!validatedStyle && !OrdinaryAttribute(node->v.element.tag, utf8)), E_ACCESSDENIED);
 		}
 		if(native)
 		{
