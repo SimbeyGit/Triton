@@ -65,6 +65,23 @@ interface __declspec(uuid("5B92C8D8-A51B-4154-A69D-B6C4CCECFAF9")) ITritonClassL
 
 extern __declspec(selectany) const IID IID_ITritonClassList = __uuidof(ITritonClassList);
 
+// Query the HTML element for this optional extension. Live, zero-based
+// enumeration returns distinct tokens in first-occurrence order. item
+// returns a caller-owned BSTR, empty for an index outside the list.
+// Replace validates both tokens and returns true if oldToken was present.
+// If both exist, the earlier position wins. A missing or identical token
+// leaves the original attribute untouched. Changes are a single live edit.
+// Enumeration and edits producing over 4096 distinct tokens fail with
+// HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA) without a partial result.
+interface __declspec(uuid("E7EE7099-63E4-45C8-9B23-D31967A2EDC6")) ITritonClassList2 : ITritonClassList
+{
+	IFACEMETHOD(get_length)(LONG* count) = 0;
+	IFACEMETHOD(item)(LONG index, BSTR* token) = 0;
+	IFACEMETHOD(Replace)(BSTR oldToken, BSTR newToken, VARIANT_BOOL* replaced) = 0;
+};
+
+extern __declspec(selectany) const IID IID_ITritonClassList2 = __uuidof(ITritonClassList2);
+
 // Query the IHTMLStyle returned by get_style. Enumerate inline declarations
 // in source order, including duplicates. Out-of-range items return an empty
 // BSTR. Named access uses the same supported CSS and member names as

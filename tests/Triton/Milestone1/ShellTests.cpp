@@ -3831,6 +3831,95 @@ Cleanup:
 	return hr;
 }
 
+static bool ClassItem (ITritonClassList2* list, LONG index, PCWSTR expected)
+{
+	CStackBSTR token;
+	return S_OK == list->item(index, &token) && token && !lstrcmpW(token, expected);
+}
+
+static HRESULT TestClassList2 (IHTMLDocument3* dom, IHTMLElement* tile, ITritonClassList2* list)
+{
+	HRESULT hr;
+	TStackRef<IUnknown> first;
+	TStackRef<IUnknown> second;
+	TStackRef<ITritonClassList> legacy;
+	TStackRef<IHTMLFormElement> form;
+	TStackRef<IHTMLSelectElement> select;
+	TStackRef<ITritonClassList2> formTokens;
+	TStackRef<ITritonClassList2> selectTokens;
+	CStackBSTR original;
+	CStackBSTR raw(L"row  pending compact pending");
+	CStackBSTR pending(L"pending");
+	CStackBSTR ready(L"ready");
+	CStackBSTR missing(L"Pending");
+	CStackBSTR embedded(SLP(L"bad\0token"));
+	CStackBSTR current;
+	CStackBSTR saved;
+	VARIANT_BOOL replaced;
+	LONG count;
+	Check(tile->QueryInterface(&first));
+	Check(list->QueryInterface(&second));
+	VerifyShell(static_cast<IUnknown*>(first) == static_cast<IUnknown*>(second));
+	Check(list->QueryInterface(&legacy));
+
+	// The form, select and class list all have a get_length method.
+	Check(FindField(dom, L"counts", &form));
+	Check(FindField(dom, L"choices", &select));
+	Check(form.QueryInterface(&formTokens));
+	Check(select.QueryInterface(&selectTokens));
+	VerifyShell(S_OK == form->get_length(&count) && 1 == count);
+	VerifyShell(S_OK == formTokens->get_length(&count) && 2 == count);
+	VerifyShell(S_OK == select->get_length(&count) && 2 == count);
+	VerifyShell(S_OK == selectTokens->get_length(&count) && 1 == count);
+
+	Check(tile->get_className(&original));
+	Check(tile->put_className(raw));
+	VerifyShell(S_OK == list->get_length(&count) && 3 == count);
+	VerifyShell(ClassItem(list, 0, L"row") && ClassItem(list, 2, L"compact"));
+	VerifyShell(ClassItem(list, -1, L"") && ClassItem(list, 3, L""));
+	VerifyShell(S_OK == list->item(1, &saved) && !lstrcmpW(saved, pending));
+	Check(CheckBoxBounds(dom, L"tile", 0, 80));
+	VerifyShell(E_POINTER == list->get_length(NULL));
+	VerifyShell(E_POINTER == list->item(0, NULL));
+	VerifyShell(E_POINTER == list->Replace(pending, ready, NULL));
+	VerifyShell(S_OK == list->Replace(missing, ready, &replaced) && !replaced);
+	VerifyShell(S_OK == list->Replace(pending, pending, &replaced) && replaced);
+	VerifyShell(E_INVALIDARG == list->Replace(missing, CStackBSTR(L"two words"), &replaced) && !replaced);
+	VerifyShell(E_INVALIDARG == list->Replace(embedded, ready, &replaced) && !replaced);
+	VerifyShell(E_INVALIDARG == list->Replace(pending, embedded, &replaced) && !replaced);
+	VerifyShell(E_INVALIDARG == list->Replace(NULL, ready, &replaced) && !replaced);
+	VerifyShell(E_INVALIDARG == list->Replace(pending, CStackBSTR(L""), &replaced) && !replaced);
+	Check(tile->get_className(&current));
+	VerifyShell(!lstrcmpW(current, raw));
+	current.Clear();
+	Check(CheckBoxBounds(dom, L"tile", 0, 80));
+	VerifyShell(S_OK == list->Replace(pending, ready, &replaced) && replaced);
+	Check(tile->get_className(&current));
+	VerifyShell(!lstrcmpW(current, L"row ready compact") && !lstrcmpW(saved, pending));
+	current.Clear();
+	VerifyShell(ClassItem(list, 1, ready));
+	VerifyShell(S_OK == legacy->Contains(ready, &replaced) && replaced);
+	Check(CheckBoxBounds(dom, L"tile", 0, 120));
+
+	for(int i = 0; i < 2; ++i)
+	{
+		Check(tile->put_className(CStackBSTR(i ? L"a next b old c" : L"a old b next c")));
+		VerifyShell(S_OK == list->Replace(CStackBSTR(L"old"), CStackBSTR(L"next"), &replaced) && replaced);
+		Check(tile->get_className(&current));
+		VerifyShell(!lstrcmpW(current, L"a next b c"));
+		current.Clear();
+	}
+	Check(tile->put_className(CStackBSTR(L" A\ta\r\nA\fitem.a:[b] ")));
+	VerifyShell(S_OK == list->Replace(CStackBSTR(L"a"), CStackBSTR(L"x\x00a0\x2603"), &replaced) && replaced);
+	VerifyShell(S_OK == list->get_length(&count) && 3 == count);
+	VerifyShell(ClassItem(list, 0, L"A") && ClassItem(list, 1, L"x\x00a0\x2603") && ClassItem(list, 2, L"item.a:[b]"));
+	Check(tile->put_className(original));
+	wprintf(L"PASS class list enumeration, COM identity, ordered replacement, validation and live layout\n");
+
+Cleanup:
+	return hr;
+}
+
 static HRESULT TestClassList (IHTMLDocument3* dom, IHTMLElement* tile, ITritonClassList* classes)
 {
 	HRESULT hr;
@@ -3985,13 +4074,18 @@ Cleanup:
 	return hr;
 }
 
-static HRESULT TestStyleLimits (IHTMLDocument2* document)
+static HRESULT TestStyleLimits (IHTMLDocument2* document, IHTMLDocument3* dom, IHTMLElement* tile, ITritonClassList2* live)
 {
 	HRESULT hr;
 	TStackRef<IHTMLElement> element;
 	TStackRef<ITritonClassList> classes;
 	TStackRef<IHTMLStyle> style;
 	TStackRef<ITritonInlineStyle> declarations;
+	TStackRef<ITritonClassList2> list;
+	const HRESULT quota = HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA);
+	CStackBSTR first(SLP(L"\x4e00"));
+	CStackBSTR pending(L"pending");
+	CStackBSTR original;
 	CStackBSTR tokens;
 	CStackBSTR values;
 	CStackBSTR current;
@@ -4001,6 +4095,8 @@ static HRESULT TestStyleLimits (IHTMLDocument2* document)
 	LONG count;
 	Check(document->createElement(CStackBSTR(L"div"), &element));
 	Check(element.QueryInterface(&classes));
+	Check(classes.QueryInterface(&list));
+	VerifyShell(S_OK == list->get_length(&count) && !count && ClassItem(list, 0, L""));
 	Check(element->get_style(&style));
 	Check(style.QueryInterface(&declarations));
 	VerifyShell(S_OK == declarations->get_length(&count) && !count);
@@ -4026,7 +4122,30 @@ static HRESULT TestStyleLimits (IHTMLDocument2* document)
 	VerifyShell(HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA) == classes->Toggle(extra, NULL, &present) && !present);
 	Check(element->get_className(&current));
 	VerifyShell(tokens.Length() == current.Length() && !memcmp(tokens, current, SysStringByteLen(tokens)));
-	Check(classes->Remove(CStackBSTR(SLP(L"\x4e00"))));
+	current.Clear();
+	VerifyShell(S_OK == list->get_length(&count) && 4096 == count);
+	VerifyShell(S_OK == list->Replace(first, extra, &present) && present);
+	VerifyShell(ClassItem(list, 0, extra) && ClassItem(list, 4095, L"\x5dff"));
+	Check(element->put_className(tokens));
+
+	// An oversized attribute must not expose a partial list or lose its style.
+	Check(tile->get_className(&original));
+	Check(tokens.Append(SLP(L" pending")));
+	Check(tile->put_className(tokens));
+	Check(CheckBoxBounds(dom, L"tile", 0, 80));
+	VerifyShell(quota == live->get_length(&count) && !count);
+	VerifyShell(quota == live->item(0, &current) && !current);
+	present = VARIANT_TRUE;
+	VerifyShell(quota == live->Replace(pending, extra, &present) && !present);
+	Check(tile->get_className(&current));
+	VerifyShell(tokens.Length() == current.Length() && !memcmp(tokens, current, SysStringByteLen(tokens)));
+	Check(CheckBoxBounds(dom, L"tile", 0, 80));
+	VerifyShell(S_OK == live->Replace(pending, first, &present) && present);
+	VerifyShell(S_OK == live->get_length(&count) && 4096 == count);
+	Check(CheckBoxBounds(dom, L"tile", 0, 40));
+	Check(tile->put_className(original));
+	wprintf(L"PASS class list detached replacement at capacity, quota rejection and live recovery\n");
+	Check(classes->Remove(first));
 	Check(classes->Add(extra));
 	VerifyShell(S_OK == classes->Contains(extra, &present) && present);
 	values.Attach(SysAllocStringLen(NULL, 256 * StaticLength(rule)));
@@ -4060,6 +4179,7 @@ Cleanup:
 struct StyleThreadCheck
 {
 	ITritonClassList* classes;
+	ITritonClassList2* list;
 	ITritonInlineStyle* declarations;
 };
 
@@ -4070,9 +4190,14 @@ static DWORD WINAPI WrongThreadStyle (void* data)
 	CStackBSTR name(L"color");
 	CStackBSTR result;
 	VARIANT_BOOL present = VARIANT_TRUE;
+	VARIANT_BOOL replaced = VARIANT_TRUE;
+	LONG length = 1;
 	LONG count = 1;
 	return RPC_E_WRONG_THREAD == test.classes->Contains(token, &present) && !present &&
 		RPC_E_WRONG_THREAD == test.classes->Add(token) &&
+		RPC_E_WRONG_THREAD == test.list->get_length(&length) && !length &&
+		RPC_E_WRONG_THREAD == test.list->item(0, &result) && !result &&
+		RPC_E_WRONG_THREAD == test.list->Replace(token, name, &replaced) && !replaced &&
 		RPC_E_WRONG_THREAD == test.declarations->get_length(&count) && !count &&
 		RPC_E_WRONG_THREAD == test.declarations->item(0, &result) && !result &&
 		RPC_E_WRONG_THREAD == test.declarations->getPropertyPriority(name, &result) && !result &&
@@ -4082,9 +4207,11 @@ static DWORD WINAPI WrongThreadStyle (void* data)
 static HRESULT TestNativeStyle (IOleObject* control)
 {
 	static const WCHAR html[] = L"<!doctype html><style>body{margin:0}#tile{height:10px}"
+		L"#tile.pending{width:80px !important}#tile.ready{width:120px !important}"
 		L"#tile.active{width:80px !important}</style><div id='tile' class=' row\tRow row\nfixed  ' "
 		L"style='color:teal !important; color:blue; padding-top:4px !important; width:40px'></div>"
-		L"<div id='other'>Before</div>";
+		L"<div id='other'>Before</div><form id='counts' class='x x y'><select id='choices' class='q'>"
+		L"<option>A</option><option>B</option></select></form>";
 	HRESULT hr;
 	TStackRef<ITritonDocumentLoader> loader;
 	TStackRef<IWebBrowser2> browser;
@@ -4107,6 +4234,7 @@ static HRESULT TestNativeStyle (IOleObject* control)
 	CStackBSTR width(L"width");
 	LONG count;
 	VARIANT_BOOL state;
+	TStackRef<ITritonClassList2> list;
 	StyleThreadCheck test;
 	HANDLE worker = NULL;
 	DWORD code;
@@ -4127,17 +4255,22 @@ static HRESULT TestNativeStyle (IOleObject* control)
 	VerifyShell(E_NOINTERFACE == style.QueryInterface(&classes));
 	Check(tile.QueryInterface(&classes));
 	Check(style.QueryInterface(&declarations));
+	VerifyShell(E_NOINTERFACE == style.QueryInterface(&list));
+	Check(classes.QueryInterface(&list));
 	test.classes = classes;
+	test.list = list;
 	test.declarations = declarations;
 	worker = CreateThread(NULL, 0, WrongThreadStyle, &test, 0, NULL);
 	VerifyShell(worker && WAIT_OBJECT_0 == WaitForSingleObject(worker, INFINITE));
 	VerifyShell(GetExitCodeThread(worker, &code) && 1 == code);
-	Check(TestStyleLimits(mode));
+	Check(TestStyleLimits(mode, dom, tile, list));
+	Check(TestClassList2(dom, tile, list));
 	Check(TestClassList(dom, tile, classes));
 	Check(TestInlineDeclarations(dom, style, declarations));
 	Check(other->put_innerText(CStackBSTR(L"After")));
 	Check(CheckBoxBounds(dom, L"tile", 0, 90));
 	VerifyShell(S_OK == classes->Contains(active, &state) && state);
+	VerifyShell(S_OK == list->get_length(&count) && 3 == count && ClassItem(list, 2, active));
 	{
 		TStackRef<ITritonElementMatcher> matcher;
 		Check(tile.QueryInterface(&matcher));
@@ -4161,6 +4294,11 @@ static HRESULT TestNativeStyle (IOleObject* control)
 	count = 1;
 	VerifyShell(FAILED(classes->Toggle(active, NULL, &state)) && !state);
 	VerifyShell(FAILED(classes->Contains(active, &state)) && !state);
+	state = VARIANT_TRUE;
+	VerifyShell(FAILED(list->Replace(active, width, &state)) && !state);
+	VerifyShell(FAILED(list->get_length(&count)) && !count);
+	VerifyShell(FAILED(list->item(0, &result)) && !result);
+	count = 1;
 	VerifyShell(FAILED(declarations->get_length(&count)) && !count);
 	VerifyShell(FAILED(declarations->item(0, &result)) && !result);
 	VerifyShell(FAILED(declarations->getPropertyPriority(width, &result)) && !result);

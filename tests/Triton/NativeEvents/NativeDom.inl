@@ -70,6 +70,44 @@ static void VerifyAttributes (View& view)
 	wprintf(L"PASS DOM class layout, ID identity, attribute reflection and policy\n");
 }
 
+static void ReplaceClass (CSink* sink, const TritonElementEvent*)
+{
+	ITritonClassList2* list = static_cast<ITritonClassList2*>(sink->context);
+	VARIANT_BOOL replaced;
+	REQUIRE(S_OK == list->Replace(CStackBSTR(L"old"), CStackBSTR(L"next"), &replaced) && replaced);
+}
+
+static void VerifyClassList (View& view, bool mixed)
+{
+	Element row(view.dom, L"tokens");
+	TStackRef<ITritonClassList2> list;
+	TStackRef<CSink> sink;
+	CStackBSTR name;
+	CStackBSTR token;
+	LONG count;
+	REQUIRE(S_OK == row.html.QueryInterface(&list));
+	sink.Attach(__new CSink);
+	sink->during = ReplaceClass;
+	sink->context = static_cast<ITritonClassList2*>(list);
+	row.Add(TritonEventClick, sink, TritonCapture | TritonIncludeSynthetic);
+	REQUIRE(S_OK == row.html->click() && 1 == sink->count);
+	row.Remove(TritonEventClick, sink, TritonCapture);
+	REQUIRE(S_OK == list->get_length(&count) && 4 == count);
+	REQUIRE(S_OK == list->item(1, &token) && !lstrcmpW(token, mixed ? L"done" : L"next"));
+	REQUIRE(S_OK == row.html->get_className(&name) && !lstrcmpW(name, mixed ? L"a done b c" : L"a next b c"));
+	if(mixed)
+	{
+		view.CheckValue(L"ordered");
+		REQUIRE(S_OK == view.text->put_value(CStackBSTR(L"initial")));
+	}
+	else
+	{
+		view.CheckValue(L"initial");
+		view.CheckDenied(1);
+	}
+	wprintf(L"PASS class list native capture, token order and script authorization\n");
+}
+
 static void VerifyStyle (View& view)
 {
 	Element line(view.dom, L"line");
@@ -686,7 +724,9 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	REQUIRE(S_OK == output.html->get_style(&style));
 	TStackRef<ITritonClassList> classes;
 	TStackRef<ITritonInlineStyle> declarations;
+	TStackRef<ITritonClassList2> list;
 	REQUIRE(S_OK == output.html.QueryInterface(&classes));
+	REQUIRE(S_OK == classes.QueryInterface(&list));
 	REQUIRE(S_OK == style.QueryInterface(&declarations));
 	REQUIRE(S_OK == foreign.dom->createTextNode(value, &outsider));
 	REQUIRE(E_INVALIDARG == parent->appendChild(outsider, &result) && !result);
@@ -756,6 +796,10 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	REQUIRE(FAILED(rules->put_minLength(2)));
 	REQUIRE(FAILED(style->put_display(CStackBSTR(L"none"))));
 	REQUIRE(FAILED(classes->Add(value)));
+	VARIANT_BOOL replaced = VARIANT_TRUE;
+	REQUIRE(FAILED(list->get_length(&entries)) && !entries);
+	REQUIRE(FAILED(list->item(0, &message)) && !message);
+	REQUIRE(FAILED(list->Replace(value, value, &replaced)) && !replaced);
 	REQUIRE(FAILED(declarations->setProperty(CStackBSTR(L"display"), CStackBSTR(L"none"), NULL)));
 	REQUIRE(FAILED(text->put_data(NULL)));
 	Element restored(owner.dom, L"output");
@@ -784,6 +828,7 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 static void NativeDom (IClassFactory* factory, bool mixed)
 {
 	static const char markup[] = FORM
+		"<div id='tokens' class='a old b next c'></div><div id='peer' class='a next b old c'></div>"
 		"<div id='motion' style='width:80px;height:24px;background:teal'></div>"
 		"<div id='markup'></div><table><tbody id='rows'></tbody></table>"
 		"<style id='css'>.wide{width:123px}</style><div id='line'><b>A</b>old<i>B</i></div>"
@@ -798,6 +843,12 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 		"document.getElementById('text').value=e.defaultPrevented?'native':'script';e.preventDefault();}});"
 		"document.addEventListener('click',function(e){if(!e.isTrusted&&e.target===document.getElementById('motion')){"
 		"document.getElementById('text').value='seen';e.preventDefault();}});"
+		"var tokens=document.getElementById('tokens'),peer=document.getElementById('peer');"
+		"tokens.addEventListener('click',function(){var c=tokens.classList;"
+		"peer.classList.replace('old','next');"
+		"document.getElementById('text').value=c.length===4&&c.item(1)==='next'&&"
+		"tokens.className===peer.className&&peer.className==='a next b c'?'ordered':'wrong';"
+		"c.replace('next','done');});"
 		"function tritonCommand(x){"
 		"if(x==='sizes'){var list=document.getElementById('sizes');"
 		"try{list.setAttribute('size','9');}catch(err){}"
@@ -837,6 +888,7 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 	REQUIRE(S_OK == view.dom.QueryInterface(&authored));
 	REQUIRE(S_OK == view.dom.QueryInterface(&persist));
 	REQUIRE(S_OK == authored->CopyAuthoredMarkup(&root, &source));
+	VerifyClassList(view, mixed);
 	VerifyPageKeys(view, mixed);
 	VerifyNativeMotion(view, mixed);
 	VerifyPageInterop(view, mixed);
