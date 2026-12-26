@@ -220,6 +220,7 @@ private:
 	sysint DisclosureAtPoint (LPARAM point) const;
 	ULONG m_disclosurePress;
 	ULONG m_disclosureSpace;
+	ULONG m_elementPress;
 	ULONG m_simplePress;
 	ULONG m_simplePressControl;
 	ULONG m_simpleSpace;
@@ -232,6 +233,9 @@ private:
 	bool CancelFocusedKeyDefault (UINT message, WPARAM key, LPARAM flags);
 	bool HandleDisclosureKey (UINT message, WPARAM key, LPARAM flags);
 	bool HandleSimpleFormKey (UINT message, WPARAM key, LPARAM flags);
+	bool IsCurrentPress (CTritonDocument* document, HWND hwnd, ULONG_PTR load, ULONG generation) const;
+	bool BeginElementPress (LPARAM point, WPARAM state, ULONG& pressed);
+	VOID ReleaseElementPress (LPARAM point, WPARAM state);
 	bool PressSimpleForm (LPARAM point, WPARAM state, bool selectLabel);
 	VOID ReleaseSimpleForm (LPARAM point, WPARAM state);
 	VOID CloseFormPicker ();

@@ -113,6 +113,7 @@ CTritonControl::CTritonControl (HINSTANCE hInstance) :
 	m_nextFrameWork(0),
 	m_disclosurePress(0),
 	m_disclosureSpace(0),
+	m_elementPress(0),
 	m_simplePress(0),
 	m_simplePressControl(0),
 	m_simpleSpace(0),
@@ -1119,6 +1120,7 @@ VOID CTritonControl::CancelSelectionDrag ()
 	CancelObjectResize();
 	StopSelectionScroll();
 	m_disclosurePress = 0;
+	m_elementPress = 0;
 	m_simplePress = 0;
 	m_simplePressControl = 0;
 	m_textPress = 0;
@@ -1226,6 +1228,7 @@ VOID CTritonControl::ScrollCapturedSelection ()
 		if(m_renderer.Display().ScrollDrag(anchor, point.x * scale, point.y * scale, x, y) ||
 			(m_fFrameScrolling && m_renderer.ScrollSelection(m_hwnd, point)))
 		{
+			m_elementPress = 0;
 			m_linkDown = -1;
 			SelectAtPoint(m_selectionPoint, true);
 			InvalidatePresentation();
@@ -1251,6 +1254,103 @@ sysint CTritonControl::DisclosureAtPoint (LPARAM point) const
 	bool text = false;
 	sysint hit = m_renderer.ElementAtPoint(m_srDocument->GetTextContent(), GET_X_LPARAM(point), GET_Y_LPARAM(point), &text);
 	return m_srDocument->DisclosureAt(hit, text);
+}
+
+bool CTritonControl::IsCurrentPress (CTritonDocument* document, HWND hwnd, ULONG_PTR load, ULONG generation) const
+{
+	return hwnd == PresentationWindow() && load == m_nDocumentLoad &&
+		m_srDocument == document && generation == document->m_domGeneration;
+}
+
+// Keep the hit element as the event target, even when a containing row
+// owns the tab stop. A false return suppresses the remaining mouse defaults.
+// A zero identity leaves ordinary selection and link handling alone.
+bool CTritonControl::BeginElementPress (LPARAM point, WPARAM state, ULONG& pressed)
+{
+	TStackRef<CTritonDocument> document(m_srDocument);
+	if(!document->DomEvents().HasListeners() || document->IsDesignMode())
+	{
+		return true;
+	}
+	bool text;
+	sysint hit = m_renderer.ElementAtPoint(document->GetTextContent(), GET_X_LPARAM(point), GET_Y_LPARAM(point), &text);
+	if(!document->IsOrdinaryTarget(hit))
+	{
+		return true;
+	}
+	const HWND hwnd = PresentationWindow();
+	const ULONG_PTR load = m_nDocumentLoad;
+	const ULONG generation = document->m_domGeneration;
+	const ULONG identity = document->GetTextContent()->GetElement(hit).editId;
+	CTritonDomEvent down(L"pointerdown", TritonEventPointer, true, true);
+	down.CapturePointer(point, state);
+	if(S_OK != document->DispatchDomEvent(hit, down) || !IsCurrentPress(document, hwnd, load, generation))
+	{
+		return false;
+	}
+	hit = document->FindDomIdentity(identity);
+	if(!document->IsOrdinaryTarget(hit))
+	{
+		return false;
+	}
+	sysint focus = hit;
+	while(focus >= 0 && !document->CanFocusDomElement(focus, false))
+	{
+		focus = document->GetTextContent()->GetElement(focus).iParent;
+	}
+	document->FocusDomElement(focus, TritonEventPointer);
+	if(!IsCurrentPress(document, hwnd, load, generation) || !document->IsOrdinaryTarget(document->FindDomIdentity(identity)))
+	{
+		return false;
+	}
+	pressed = identity;
+	return true;
+}
+
+VOID CTritonControl::ReleaseElementPress (LPARAM point, WPARAM state)
+{
+	TStackRef<CTritonDocument> document(m_srDocument);
+	const HWND hwnd = PresentationWindow();
+	const ULONG_PTR load = m_nDocumentLoad;
+	const ULONG pressed = m_elementPress;
+	if(!document || !HasViewCapture())
+	{
+		CancelSelectionDrag();
+		return;
+	}
+	const ULONG generation = document->m_domGeneration;
+	const bool selecting = m_fSelecting || m_fPendingSelectionDrag;
+	if(selecting)
+	{
+		SelectAtPoint(point, m_fSelecting);
+	}
+	const bool current = pressed == m_elementPress && HasViewCapture();
+	CancelSelectionDrag();
+	if(!current || !IsCurrentPress(document, hwnd, load, generation))
+	{
+		return;
+	}
+	bool text;
+	sysint hit = m_renderer.ElementAtPoint(document->GetTextContent(), GET_X_LPARAM(point), GET_Y_LPARAM(point), &text);
+	if(document->IsOrdinaryTarget(hit) && hit == document->FindDomIdentity(pressed))
+	{
+		CTritonDomEvent up(L"pointerup", TritonEventPointer, true, true);
+		up.CapturePointer(point, state);
+		if(S_OK == document->DispatchDomEvent(hit, up) && IsCurrentPress(document, hwnd, load, generation))
+		{
+			hit = document->FindDomIdentity(pressed);
+			if(document->IsOrdinaryTarget(hit))
+			{
+				CTritonDomEvent click(L"click", TritonEventPointer, true, true);
+				click.mouse = up.mouse;
+				document->DispatchDomEvent(hit, click);
+			}
+		}
+	}
+	if(selecting && IsCurrentPress(document, hwnd, load, generation))
+	{
+		document->NotifySelectionChanged();
+	}
 }
 
 // Send one key event to the focused element before any specialized default.
@@ -1824,6 +1924,15 @@ LRESULT CTritonControl::HandleViewInput (CTritonControl* pControl, HWND hwnd, UI
 				{
 					return 0;
 				}
+				// A listener may have replaced the live tree before the
+				// window painted. All press paths must hit the current tree.
+				if(pControl->m_srDocument && pControl->m_srDocument->DomEvents().HasListeners() &&
+					pControl->m_renderer.Display().Content() != pControl->m_srDocument->GetTextContent() &&
+					S_OK != pControl->PrepareDocumentLayout(pControl->m_srDocument->GetTextContent()))
+				{
+					return 0;
+				}
+				ULONG pressed = 0;
 				if(pControl->HandleNumberPointer(lParam, wParam) ||
 					pControl->PressSimpleForm(lParam, wParam, WM_LBUTTONDBLCLK == uMsg || 0 != (wParam & MK_SHIFT)))
 				{
@@ -1855,7 +1964,14 @@ LRESULT CTritonControl::HandleViewInput (CTritonControl* pControl, HWND hwnd, UI
 						}
 						return 0;
 					}
-					document->FocusDomElement(-1, TritonEventPointer);
+					if(WM_LBUTTONDOWN == uMsg && !pControl->BeginElementPress(lParam, wParam, pressed))
+					{
+						return 0;
+					}
+					if(!pressed)
+					{
+						document->FocusDomElement(-1, TritonEventPointer);
+					}
 					if(hwnd != pControl->PresentationWindow() || document != static_cast<CTritonDocument*>(pControl->m_srDocument))
 					{
 						return 0;
@@ -1878,14 +1994,18 @@ LRESULT CTritonControl::HandleViewInput (CTritonControl* pControl, HWND hwnd, UI
 				{
 					pControl->m_labelDownPoint = lParam;
 					pControl->m_fPendingSelectionDrag = pControl->CaptureView();
+					pControl->m_elementPress = pControl->m_fPendingSelectionDrag ? pressed : 0;
 					return 0;
 				}
 				bool fSelected = pControl->SelectAtPoint(lParam, 0 != (wParam & MK_SHIFT));
-				pControl->m_linkDown = wParam & MK_SHIFT ? -1 : pControl->LinkAtPoint(lParam);
-				if(fSelected || pControl->m_linkDown >= 0)
+				// Reflow during pointerdown must never start a link gesture.
+				pControl->m_linkDown = pressed || (wParam & MK_SHIFT) ? -1 : pControl->LinkAtPoint(lParam);
+				if(fSelected || pControl->m_linkDown >= 0 || pressed)
 				{
 					pControl->m_labelDownPoint = lParam;
-					pControl->m_fSelecting = pControl->CaptureView();
+					const bool captured = pControl->CaptureView();
+					pControl->m_fSelecting = captured && (fSelected || pControl->m_linkDown >= 0);
+					pControl->m_elementPress = captured ? pressed : 0;
 				}
 			}
 		}
@@ -1957,6 +2077,24 @@ LRESULT CTritonControl::HandleViewInput (CTritonControl* pControl, HWND hwnd, UI
 			pControl->DragObjectResize(uMsg, lParam);
 			return 0;
 		}
+		if(pControl && pControl->m_elementPress)
+		{
+			// Once the drag threshold is crossed, returning to the start
+			// point must not turn a selection gesture back into a click.
+			if(pControl->SelectionDragThreshold(lParam))
+			{
+				pControl->m_elementPress = 0;
+				if(!pControl->m_fSelecting && !pControl->m_fPendingSelectionDrag)
+				{
+					pControl->CancelSelectionDrag();
+				}
+			}
+			else if(WM_LBUTTONUP == uMsg)
+			{
+				pControl->ReleaseElementPress(lParam, wParam);
+				return 0;
+			}
+		}
 		if(pControl && pControl->m_fPendingSelectionDrag)
 		{
 			TStackRef<CTritonControl> srControl(pControl);
@@ -2022,6 +2160,7 @@ LRESULT CTritonControl::HandleViewInput (CTritonControl* pControl, HWND hwnd, UI
 				pControl->m_scrollDragElement = 0;
 				pControl->m_fPendingSelectionDrag = false;
 				pControl->m_disclosurePress = 0;
+				pControl->m_elementPress = 0;
 				pControl->m_simplePress = 0;
 				pControl->m_simplePressControl = 0;
 				pControl->m_textPress = 0;

@@ -422,6 +422,7 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	REQUIRE(FAILED(declarations->setProperty(CStackBSTR(L"display"), CStackBSTR(L"none"), NULL)));
 	REQUIRE(FAILED(text->put_data(NULL)));
 	Element restored(owner.dom, L"output");
+	REQUIRE(FAILED(output.html->click()) && FAILED(restored.html->click()));
 	REQUIRE(FAILED(focus->put_tabIndex(5)));
 	focus.Release();
 	REQUIRE(S_OK == restored.html.QueryInterface(&focus));
@@ -450,6 +451,8 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 		"<style id='css'>.wide{width:123px}</style><div id='line'><b>A</b>old<i>B</i></div>"
 		"<dialog id='shared'></dialog><script>var line=document.getElementById('line');"
 		"function tritonCommand(x){"
+		"if(x==='listen'){line.addEventListener('click',function(e){document.getElementById('text').value="
+		"e.isTrusted?'trusted':'synthetic';e.preventDefault();});return;}"
 		"if(x==='style'){document.getElementById('text').value="
 		"line.classList.contains('host')?line.style.getPropertyPriority('width'):'missing';"
 		"line.classList.toggle('host',false);line.classList.add('script');"
@@ -479,6 +482,25 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 	VerifyStructure(view, mixed);
 	VerifyFragment(view);
 	VerifyMarkup(view);
+	{
+		Element node(view.dom, L"line");
+		TStackRef<CSink> click;
+		click.Attach(__new CSink);
+		// VerifyStructure detached and reinserted the node. Bind on the current tree.
+		if(mixed)
+		{
+			Command(view, L"listen");
+		}
+		node.Add(TritonEventClick, click, TritonIncludeSynthetic);
+		REQUIRE((mixed ? S_FALSE : S_OK) == node.html->click());
+		REQUIRE(1 == click->count && TritonOriginSynthetic == click->origin && !(click->state & TritonTrusted));
+		if(mixed)
+		{
+			view.CheckValue(L"synthetic");
+		}
+		node.Remove(TritonEventClick, click);
+		wprintf(L"PASS ordinary native click respects script admission and shared cancellation\n");
+	}
 	if(mixed)
 	{
 		Element shared(view.dom, L"shared");
@@ -510,6 +532,8 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 		view.CheckValue(L"host");
 		REQUIRE(S_OK == dialog->get_returnValue(&result) && !lstrcmpW(result, L"script"));
 		REQUIRE(S_OK == view.session->RevokeScript());
+		REQUIRE(S_OK == line.html->click());
+		view.CheckValue(L"host");
 		REQUIRE(S_OK == dialog->ShowModal());
 		REQUIRE(S_OK == dialog->Close(NULL));
 		REQUIRE(S_OK == line.html->put_className(CStackBSTR(L"wide")));

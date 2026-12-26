@@ -284,6 +284,32 @@ bool CTritonDocument::IsDisclosureLabel (sysint index) const
 		(IsTritonDetails(item.node) && item.iSummary < 0);
 }
 
+// Specialized targets and their descendants retain their own activation
+// paths. Ordinary clicks have no default action such as following a link.
+bool CTritonDocument::IsOrdinaryTarget (sysint element) const
+{
+	if(element < 0 || element >= m_srTextContent->ElementCount() || !IsNativeDomActive() ||
+		!DialogAllowsElement(element))
+	{
+		return false;
+	}
+	const TritonStyledElement& target = m_srTextContent->GetElement(element);
+	if(!target.rendered || target.style.fVisibilityHidden || target.nameSpace != GUMBO_NAMESPACE_HTML)
+	{
+		return false;
+	}
+	for(sysint i = element; i >= 0; i = m_srTextContent->GetElement(i).iParent)
+	{
+		const TritonStyledElement& entry = m_srTextContent->GetElement(i);
+		if(entry.iField >= 0 || entry.iFrame >= 0 || entry.bstrHref || GUMBO_TAG_LABEL == entry.tag ||
+			(IsDisclosureLabel(i) && (i == element || IsTritonSummary(entry.node))))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
 bool CTritonDocument::CanFocusDomElement (sysint index, bool tab) const
 {
 	if(index < 0 || index >= m_srTextContent->ElementCount())

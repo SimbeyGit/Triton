@@ -1670,20 +1670,33 @@ public:
 
 	IFACEMETHODIMP click ()
 	{
-		CTritonDocument* document = m_srContent->Document();
+		HRESULT hr;
+		CTritonDocument* document;
+		CheckIf(!m_arena->owner || m_arena->owner->thread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
+		document = m_srContent->Document();
+		if(document && document->IsDisclosureLabel(m_iElement))
+		{
+			hr = document->ActivateDisclosure(m_iElement, TritonEventSynthetic);
+			goto Cleanup;
+		}
 		if(document)
 		{
-			if(document->IsDisclosureLabel(m_iElement))
-			{
-				return document->ActivateDisclosure(m_iElement, TritonEventSynthetic);
-			}
 			sysint field = m_srContent->FormControlAt(m_iElement, NULL);
 			if(field >= 0 && m_srContent->Forms()->Control(field).IsWindowless())
 			{
-				return document->ActivateWindowlessForm(m_iElement, TritonEventSynthetic);
+				hr = document->ActivateWindowlessForm(m_iElement, TritonEventSynthetic);
+				goto Cleanup;
 			}
 		}
-		return E_NOTIMPL;
+		Check(LiveTarget(&document, true));
+		CheckIfIgnore(!document->IsOrdinaryTarget(m_iElement), S_FALSE);
+		{
+			CTritonDomEvent event(L"click", TritonEventSynthetic, true, true);
+			hr = document->DispatchDomEvent(m_iElement, event);
+		}
+
+	Cleanup:
+		return hr;
 	}
 
 	IFACEMETHODIMP get_selectionStart (LONG* value)

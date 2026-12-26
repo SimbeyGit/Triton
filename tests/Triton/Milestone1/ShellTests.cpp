@@ -2335,6 +2335,316 @@ Cleanup:
 	return hr;
 }
 
+class CActivationSink : public CBaseUnknown, public ITritonElementEventSink2
+{
+public:
+	PCWSTR target;
+	LPARAM point;
+	DWORD cancel;
+	DWORD replace;
+	UINT down;
+	UINT up;
+	UINT clicks;
+	UINT synthetic;
+	UINT captures;
+	UINT forwarded;
+	bool failed;
+
+	CActivationSink () : target(L"leaf"), point(0), cancel(0), replace(0), down(0), up(0), clicks(0),
+		synthetic(0), captures(0), forwarded(0), failed(false)
+	{
+	}
+
+	IMP_BASE_UNKNOWN
+	BEGIN_UNK_MAP
+		UNK_INTERFACE(ITritonElementEventSink)
+		UNK_INTERFACE(ITritonElementEventSink2)
+	END_UNK_MAP
+
+	IFACEMETHODIMP OnElementEvent (const TritonElementEvent*, DWORD*)
+	{
+		failed = true;
+		return E_UNEXPECTED;
+	}
+
+	IFACEMETHODIMP OnElementEvent2 (const TritonElementEvent* info, const TritonElementEventDetails* data, DWORD* actions)
+	{
+		HRESULT hr = S_OK;
+		VerifyShell(HostElementId(info->currentTarget, L"list"));
+		if(HostElementId(info->target, L"box"))
+		{
+			VerifyShell(!lstrcmpW(target, L"label") && TritonEventClick == info->kind && TritonOriginPointer == info->origin);
+			if(TritonPhaseBubble == info->phase)
+			{
+				++forwarded;
+			}
+			goto Cleanup;
+		}
+		VerifyShell(HostElementId(info->target, target));
+		VerifyShell((info->state & TritonBubbles) && (info->state & TritonCancelable));
+		if(TritonOriginSynthetic == info->origin)
+		{
+			VerifyShell(TritonEventClick == info->kind && TritonPhaseBubble == info->phase);
+			VerifyShell(!(info->state & TritonTrusted) && !(data->available & TritonHasPointer));
+			++synthetic;
+		}
+		else
+		{
+			VerifyShell(TritonOriginPointer == info->origin && (info->state & TritonTrusted));
+			VerifyShell((data->available & TritonHasPointer) && MK_LBUTTON == data->button);
+			VerifyShell(MAKELPARAM(data->clientX, data->clientY) == point);
+			VerifyShell((TritonEventPointerDown == info->kind ? MK_LBUTTON : 0u) == data->buttons);
+			if(TritonPhaseCapture == info->phase)
+			{
+				VerifyShell(TritonEventClick == info->kind && captures == clicks);
+				++captures;
+			}
+			else
+			{
+				VerifyShell(TritonPhaseBubble == info->phase);
+				if(TritonEventPointerDown == info->kind)
+				{
+					++down;
+				}
+				else if(TritonEventPointerUp == info->kind)
+				{
+					VerifyShell(down > up);
+					++up;
+				}
+				else
+				{
+					VerifyShell(up > clicks && captures == clicks + 1);
+					++clicks;
+				}
+			}
+		}
+		if(cancel == info->kind)
+		{
+			*actions = TritonPreventDefault;
+		}
+		if(replace == info->kind)
+		{
+			replace = 0;
+			Check(info->target->put_outerHTML(CStackBSTR(L"<span id='leaf'>Replacement</span>")));
+		}
+
+	Cleanup:
+		if(FAILED(hr))
+		{
+			failed = true;
+		}
+		return hr;
+	}
+};
+
+static HRESULT ActivationPoint (IHTMLDocument2* document, IHTMLDocument3* dom, HWND child, PCWSTR id, CActivationSink* sink)
+{
+	HRESULT hr;
+	TStackRef<IHTMLElement2> element;
+	TStackRef<IHTMLElement> hit;
+	TStackRef<IHTMLRect> rect;
+	LONG x;
+	LONG y;
+	HDC dc;
+	int dpi;
+	Check(FindField(dom, id, &element));
+	Check(element->getBoundingClientRect(&rect));
+	Check(rect->get_left(&x));
+	Check(rect->get_top(&y));
+	x += 6;
+	y += 6;
+	Check(document->elementFromPoint(x, y, &hit));
+	VerifyShell(HostElementId(hit, id));
+	dc = GetDC(child);
+	VerifyShell(dc);
+	dpi = GetDeviceCaps(dc, LOGPIXELSX);
+	ReleaseDC(child, dc);
+	sink->point = MAKELPARAM(MulDiv(x, dpi, 96), MulDiv(y, dpi, 96));
+	sink->target = id;
+
+Cleanup:
+	return hr;
+}
+
+static VOID ActivationPress (HWND child, LPARAM at)
+{
+	SendMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON, at);
+	SendMessageW(child, WM_LBUTTONUP, 0, at);
+}
+
+static DWORD WINAPI WrongThreadClick (PVOID data)
+{
+	return RPC_E_WRONG_THREAD == static_cast<IHTMLElement*>(data)->click();
+}
+
+static HRESULT TestElementPress (IOleObject* object, HWND child)
+{
+	static const WCHAR html[] = L"<!doctype html><style>body{margin:0}#leaf{display:block;width:180px;height:36px;"
+		L"background:teal}#pad{height:40px}#end{height:1200px}</style><div id='pad'></div>"
+		L"<div id='list'><div id='row' tabindex='0'><span id='leaf'>Select this ordinary text</span></div>"
+		L"<button id='cmd' type='button'>Run</button><button id='off' disabled>Off</button>"
+		L"<span id='hidden' hidden>Hidden</span><a id='link' href='#end'>Link</a>"
+		L"<details><summary id='head'>Expand</summary>Details</details>"
+		L"<input type='checkbox' id='box'><label for='box' id='label'>Check</label></div>"
+		L"<dialog id='modal'><button>Close</button></dialog><div id='end'></div>";
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> dispatch;
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<IHTMLWindow2> window;
+	TStackRef<IHTMLElement> leaf;
+	TStackRef<IHTMLElement> hidden;
+	TStackRef<IHTMLElement> link;
+	TStackRef<IHTMLElement> detached;
+	TStackRef<IHTMLElement> disabled;
+	TStackRef<IHTMLElement2> button;
+	TStackRef<IHTMLInputElement> box;
+	VARIANT_BOOL checked;
+	TStackRef<ITritonHtmlDialogElement> modal;
+	TStackRef<ITritonElementEvents> events;
+	TStackRef<IHTMLSelectionObject> selection;
+	TStackRef<CActivationSink> sink;
+	TStackRef<IPersistStreamInit> persist;
+	CStackBSTR type;
+	HANDLE worker = NULL;
+	DWORD result;
+	LPARAM at;
+	LPARAM drag;
+	Check(object->QueryInterface(&loader));
+	Check(object->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(html), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&document));
+	Check(dispatch.QueryInterface(&dom));
+	Check(dispatch.QueryInterface(&persist));
+	Check(FindField(dom, L"leaf", &leaf));
+	Check(FindField(dom, L"list", &events));
+	Check(FindField(dom, L"cmd", &button));
+	Check(FindField(dom, L"box", &box));
+	Check(FindField(dom, L"hidden", &hidden));
+	Check(FindField(dom, L"off", &disabled));
+	Check(FindField(dom, L"link", &link));
+	Check(FindField(dom, L"modal", &modal));
+	sink.Attach(__new CActivationSink);
+	CheckAlloc(sink);
+	Check(events->AddEventListener(TritonEventPointerDown, sink, 0));
+	Check(events->AddEventListener(TritonEventPointerUp, sink, 0));
+	Check(events->AddEventListener(TritonEventClick, sink, TritonCapture));
+	Check(events->AddEventListener(TritonEventClick, sink, TritonIncludeSynthetic));
+	Check(button->focus());
+	VerifyShell(S_OK == leaf->click() && 1 == sink->synthetic && !sink->captures && HostFocus(document, L"cmd"));
+	sink->cancel = TritonEventClick;
+	VerifyShell(S_FALSE == leaf->click() && 2 == sink->synthetic && !sink->failed);
+	sink->cancel = 0;
+	Check(document->createElement(CStackBSTR(L"div"), &detached));
+	VerifyShell(FAILED(detached->click()));
+	VerifyShell(S_FALSE == hidden->click() && S_FALSE == disabled->click() && S_FALSE == link->click());
+	worker = CreateThread(NULL, 0, WrongThreadClick, static_cast<IHTMLElement*>(leaf), 0, NULL);
+	VerifyShell(worker && WAIT_OBJECT_0 == WaitForSingleObject(worker, INFINITE));
+	VerifyShell(GetExitCodeThread(worker, &result) && 1 == result);
+	Check(modal->ShowModal());
+	VerifyShell(S_FALSE == leaf->click() && 2 == sink->synthetic);
+	Check(modal->Close(NULL));
+	PumpHostEvents();
+	VerifyShell(!sink->failed && !sink->captures && !sink->down && !sink->up);
+	wprintf(L"PASS ordinary click, synthetic opt-in, veto, focus, hidden, disabled, link, modal and STA boundaries\n");
+
+	Check(document->get_parentWindow(&window));
+	Check(window->scrollTo(0, 36));
+	PumpHostEvents();
+	Check(ActivationPoint(document, dom, child, L"leaf", sink));
+	at = sink->point;
+	VerifyShell(HIWORD(at) < 32);
+	ActivationPress(child, at);
+	VerifyShell(1 == sink->down && 1 == sink->up && 1 == sink->clicks && 1 == sink->captures && !sink->failed);
+	VerifyShell(HostFocus(document, L"row"));
+	Check(ActivationPoint(document, dom, child, L"cmd", sink));
+	ActivationPress(child, sink->point);
+	VerifyShell(2 == sink->down && 2 == sink->up && 2 == sink->clicks && !sink->failed);
+	Check(ActivationPoint(document, dom, child, L"off", sink));
+	ActivationPress(child, sink->point);
+	VerifyShell(2 == sink->down && 2 == sink->up && 2 == sink->clicks && !sink->failed);
+	Check(ActivationPoint(document, dom, child, L"head", sink));
+	ActivationPress(child, sink->point);
+	VerifyShell(3 == sink->down && 3 == sink->up && 3 == sink->clicks && !sink->failed);
+	wprintf(L"PASS scrolled child hit, ancestor focus, capture and bubbling with coordinates, single button and disclosure activation\n");
+
+	Check(ActivationPoint(document, dom, child, L"leaf", sink));
+	at = sink->point;
+	sink->cancel = TritonEventPointerDown;
+	ActivationPress(child, at);
+	VerifyShell(4 == sink->down && 3 == sink->up && 3 == sink->clicks);
+	sink->cancel = TritonEventPointerUp;
+	ActivationPress(child, at);
+	VerifyShell(5 == sink->down && 4 == sink->up && 3 == sink->clicks);
+	sink->cancel = 0;
+	SendMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON, at);
+	VerifyShell(child == GetCapture() && ReleaseCapture());
+	SendMessageW(child, WM_LBUTTONUP, 0, at);
+	SendMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON, at);
+	SendMessageW(child, WM_CANCELMODE, 0, 0);
+	SendMessageW(child, WM_LBUTTONUP, 0, at);
+	VerifyShell(7 == sink->down && 4 == sink->up && 3 == sink->clicks);
+	drag = MAKELPARAM(LOWORD(at) + 70, HIWORD(at));
+	SendMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON, at);
+	SendMessageW(child, WM_MOUSEMOVE, MK_LBUTTON, drag);
+	SendMessageW(child, WM_LBUTTONUP, 0, drag);
+	Check(document->get_selection(&selection));
+	VerifyShell(S_OK == selection->get_type(&type) && !lstrcmpW(type, L"Text"));
+	SendMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON, at);
+	SendMessageW(child, WM_MOUSEMOVE, MK_LBUTTON, drag);
+	SendMessageW(child, WM_LBUTTONUP, 0, at);
+	VerifyShell(9 == sink->down && 3 == sink->clicks && !sink->failed && GetCapture() != child);
+	wprintf(L"PASS canceled ordinary press and release, capture loss, cancel mode and text selection drag\n");
+
+	sink->replace = TritonEventPointerDown;
+	ActivationPress(child, at);
+	VerifyShell(!sink->replace && !sink->failed && 3 == sink->clicks && FAILED(leaf->click()));
+	// Press again before painting or measuring the new tree.
+	sink->replace = TritonEventPointerUp;
+	ActivationPress(child, at);
+
+	VerifyShell(!sink->replace && !sink->failed && 3 == sink->clicks);
+	Check(ActivationPoint(document, dom, child, L"leaf", sink));
+	at = sink->point;
+	SendMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON, at);
+	leaf.Release();
+	Check(FindField(dom, L"leaf", &leaf));
+	Check(leaf->put_outerHTML(CStackBSTR(L"<span id='leaf'>Another</span>")));
+	SendMessageW(child, WM_LBUTTONUP, 0, at);
+	VerifyShell(3 == sink->clicks && !sink->failed);
+	leaf.Release();
+	Check(FindField(dom, L"leaf", &leaf));
+	Check(ActivationPoint(document, dom, child, L"leaf", sink));
+	at = sink->point;
+	ActivationPress(child, at);
+	VerifyShell(4 == sink->clicks && 4 == sink->captures && !sink->failed);
+	Check(ActivationPoint(document, dom, child, L"label", sink));
+	ActivationPress(child, sink->point);
+	VerifyShell(S_OK == box->get_checked(&checked) && checked);
+	VerifyShell(5 == sink->clicks && 5 == sink->captures && 1 == sink->forwarded && !sink->failed);
+	Check(ActivationPoint(document, dom, child, L"leaf", sink));
+	at = sink->point;
+	SendMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON, at);
+	VerifyShell(child == GetCapture());
+	Check(loader->LoadHtml(SLP(html), L"about:blank"));
+	PumpHostEvents();
+	SendMessageW(child, WM_LBUTTONUP, 0, at);
+	VerifyShell(FAILED(leaf->click()) && 5 == sink->clicks && GetCapture() != child && !sink->failed);
+	VerifyShell(S_FALSE == persist->IsDirty() && !GetModuleHandleW(L"chakra.dll"));
+	wprintf(L"PASS callback and mid-press same-ID replacement, fresh activation, label forwarding, reload and stale click rejection\n");
+
+Cleanup:
+	if(worker)
+	{
+		CloseHandle(worker);
+	}
+	return hr;
+}
+
 static HRESULT TestClassList (IHTMLDocument3* dom, IHTMLElement* tile, ITritonClassList* classes)
 {
 	HRESULT hr;
@@ -3782,6 +4092,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	VerifyShell(srObject->DoVerb(OLEIVERB_INPLACEACTIVATE, NULL, srSite.StaticCast<IOleClientSite>(), 0, NULL, NULL) == S_OK);
 	VerifyShell(srObject->DoVerb(OLEIVERB_UIACTIVATE, NULL, NULL, 0, NULL, NULL) == S_OK);
 	Check(srWindow->GetWindow(&hwndChild));
+	Check(TestElementPress(srObject, hwndChild));
 	Check(TestNativeStyle(srObject));
 	Check(TestNativeValidity(srObject, hwndChild));
 	Check(TestNativeDiscovery(srObject, hwndChild));

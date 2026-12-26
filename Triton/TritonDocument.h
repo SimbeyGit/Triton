@@ -413,6 +413,7 @@ public:
 		PCWSTR inputType = L"insertText", bool composing = false, FormTextHistory history = FormTextNoHistory);
 	HRESULT CommitFormTextChange (sysint field, TritonEventOrigin origin);
 	HRESULT StepFormNumber (sysint field, bool up, TritonEventOrigin origin);
+	bool IsOrdinaryTarget (sysint element) const;
 	bool CanFocusDomElement (sysint element, bool tab) const;
 	INT DomTabOrder (sysint element) const;
 	HRESULT FocusDomElement (sysint element, TritonEventOrigin origin);
