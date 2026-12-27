@@ -240,7 +240,15 @@ enum TritonElementEventKind
 	// document and window capture see only explicitly observed elements.
 	// Script dispatch cannot raise this event. Avoid resizing in response:
 	// after eight consecutive rounds the next layout sets a silent baseline.
-	TritonEventResize = 33
+	TritonEventResize = 33,
+	// Observe the target's IHTMLElement2::getBoundingClientRect in viewport
+	// CSS pixels, including transforms and ancestor or viewport scrolling.
+	// Also fires when the target gains or loses its rendered boxes. Read
+	// getClientRects to distinguish no box from a zero rectangle.
+	// Like resize, requires a direct listener with TritonIncludeSynthetic.
+	// No initial event. Posted, coalesced, synthetic, native-only, capture
+	// but no bubbling or cancellation. Shares resize's eight-round limit.
+	TritonEventBoundsChange = 34
 };
 
 enum TritonElementEventOptions

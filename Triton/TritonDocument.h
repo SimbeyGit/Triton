@@ -191,23 +191,31 @@ private:
 	VOID ChangeListenerCount (const CNativeElementListener* listener, bool add);
 	VOID DeliverScrollEvents ();
 
-	// Shared by all opted-in listeners for the same live element.
-	struct ResizeWatch
+	// One baseline per live element and kind, shared by all opted-in sinks.
+	// Layout size and viewport bounds can change independently.
+	struct GeometryWatch
 	{
 		ULONG identity;
 		sysint element;
+		DWORD kind;
 		UINT listeners;
 		SIZE size;
+		RECT bounds;
+		bool hasBox;
 		bool valid;
 	};
-	TArray<ResizeWatch> m_resizeWatches;
-	sysint m_resizeCursor;
-	UINT m_resizeRounds;
-	bool m_resizePending;
-	HRESULT WatchSize (ULONG identity, sysint element);
-	VOID UnwatchSize (ULONG identity);
-	VOID ResetSizeBaselines ();
-	VOID DeliverResizeEvents ();
+	TArray<GeometryWatch> m_geometryWatches;
+	sysint m_geometryCursor;
+	UINT m_geometryRounds;
+	UINT m_boundsWatches;
+	bool m_layoutPending;
+	bool m_boundsPending;
+	bool GeometryPending () const;
+	HRESULT MeasureGeometry (GeometryWatch& watch, bool& changed);
+	HRESULT WatchGeometry (ULONG identity, sysint element, DWORD kind);
+	VOID UnwatchGeometry (ULONG identity, DWORD kind);
+	VOID ResetGeometryBaselines ();
+	VOID DeliverGeometryEvents ();
 
 	// The last ordinary hit is independent of CSS hover and button capture.
 	struct PointerListeners

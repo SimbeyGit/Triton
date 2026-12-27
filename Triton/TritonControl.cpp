@@ -1689,7 +1689,7 @@ LRESULT CALLBACK CTritonControl::WindowProc (HWND hwnd, UINT uMsg, WPARAM wParam
 			{
 				++control->m_viewEventHold;
 				TStackRef<CTritonDocument> document(control->m_srDocument);
-				document->DeliverResizeEvents();
+				document->DeliverGeometryEvents();
 				document->DeliverScrollEvents();
 				--control->m_viewEventHold;
 				control->PostViewEvents();
@@ -1913,7 +1913,7 @@ LRESULT CALLBACK CTritonControl::WindowProc (HWND hwnd, UINT uMsg, WPARAM wParam
 		if(control && control->m_srDocument)
 		{
 			control->m_srDocument->m_scrollEvents.Clear();
-			control->m_srDocument->ResetSizeBaselines();
+			control->m_srDocument->ResetGeometryBaselines();
 		}
 	}
 	else if(WM_SIZE == uMsg || WM_MOVE == uMsg || (WM_SHOWWINDOW == uMsg && wParam))
@@ -1926,12 +1926,12 @@ LRESULT CALLBACK CTritonControl::WindowProc (HWND hwnd, UINT uMsg, WPARAM wParam
 		if(control)
 		{
 			if((WM_SHOWWINDOW == uMsg || (WM_SIZE == uMsg && control->m_viewEventHold)) &&
-				control->m_srDocument && control->m_srDocument->m_resizeWatches.Length())
+				control->m_srDocument && control->m_srDocument->m_geometryWatches.Length())
 			{
 				// Showing restores the baseline after WS_VISIBLE is set.
 				// A listener resizing the host can defer layout until paint.
 				// Include that change in the same feedback limit as DOM edits.
-				control->m_srDocument->m_resizePending = true;
+				control->m_srDocument->m_layoutPending = true;
 				control->PostViewEvents();
 			}
 			control->FocusedView()->QueueTextServicesUpdate();

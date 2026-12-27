@@ -3457,15 +3457,13 @@ VOID CTritonDisplayList::NotifyLayout ()
 
 VOID CTritonDisplayList::NotifyScroll (sysint element, FLOAT oldX, FLOAT oldY, FLOAT x, FLOAT y, TritonEventOrigin origin)
 {
-	if(m_viewObserver && m_srContent)
+	if(m_viewObserver && m_srContent && (oldX != x || oldY != y))
 	{
-		// Match the integer CSS pixels exposed by IHTMLElement2.
+		// Fractional movement can change a rounded rectangle edge without
+		// changing the integer scroll offsets exposed by IHTMLElement2.
 		POINT before = {static_cast<LONG>(oldX), static_cast<LONG>(oldY)};
 		POINT after = {static_cast<LONG>(x), static_cast<LONG>(y)};
-		if(before.x != after.x || before.y != after.y)
-		{
-			m_viewObserver->ScrollChanged(m_srContent, element, before, origin);
-		}
+		m_viewObserver->ScrollChanged(m_srContent, element, before, before.x != after.x || before.y != after.y, origin);
 	}
 }
 

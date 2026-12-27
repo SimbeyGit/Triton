@@ -39,7 +39,8 @@ static PCWSTR ElementEventName (DWORD kind)
 		{TritonEventPointerLeave, L"pointerleave"},
 		{TritonEventDoubleClick, L"dblclick"},
 		{TritonEventScroll, L"scroll"},
-		{TritonEventResize, L"resize"}
+		{TritonEventResize, L"resize"},
+		{TritonEventBoundsChange, L"boundschange"}
 	};
 	for(UINT i = 0; i < ARRAYSIZE(names); ++i)
 	{
@@ -193,9 +194,9 @@ public:
 		return node.generation == key.generation && node.serial == key.serial && node.kind == key.kind;
 	}
 
-	bool WatchesSize () const
+	bool WatchesGeometry () const
 	{
-		return !scope && TritonEventResize == kind && (options & TritonIncludeSynthetic);
+		return !scope && (TritonEventResize == kind || TritonEventBoundsChange == kind) && (options & TritonIncludeSynthetic);
 	}
 
 	bool Capture () const
@@ -468,10 +469,10 @@ HRESULT CTritonDocument::ChangeNativeListener (CTritonDomBinding* binding, DWORD
 	listener->extended.Attach(extended.Detach());
 	listener->documentSink.Attach(scoped.Detach());
 	CheckNoTrace(m_domEvents.Add(editId, name, listener, capture, false, (options & TritonPassive) != 0,
-		TritonEventScroll == kind || TritonEventResize == kind));
-	if(listener->WatchesSize())
+		TritonEventScroll == kind || TritonEventResize == kind || TritonEventBoundsChange == kind));
+	if(listener->WatchesGeometry())
 	{
-		hr = WatchSize(editId, index);
+		hr = WatchGeometry(editId, index, kind);
 		if(FAILED(hr))
 		{
 			m_domEvents.Remove(editId, name, listener, capture);
@@ -489,11 +490,11 @@ Cleanup:
 VOID CTritonDocument::ChangeListenerCount (const CNativeElementListener* listener, bool add)
 {
 	const DWORD kind = listener->kind;
-	if(listener->WatchesSize())
+	if(listener->WatchesGeometry())
 	{
 		if(!add)
 		{
-			UnwatchSize(listener->editId);
+			UnwatchGeometry(listener->editId, kind);
 		}
 	}
 	else if(TritonEventScroll == kind)
@@ -518,56 +519,69 @@ VOID CTritonDocument::ChangeListenerCount (const CNativeElementListener* listene
 	}
 }
 
+bool CTritonDocument::GeometryPending () const
+{
+	return m_layoutPending || m_boundsPending;
+}
+
 VOID CTritonControl::PostViewEvents ()
 {
 	if(!m_viewEventHold && !m_viewEventPosted && m_hwnd && m_srDocument &&
-		(m_srDocument->m_scrollEvents.Length() || m_srDocument->m_resizePending))
+		(m_srDocument->m_scrollEvents.Length() || m_srDocument->GeometryPending()))
 	{
 		m_viewEventPosted = 0 != PostMessageW(m_hwnd, WM_TRITON_VIEW_EVENTS, 0, 0);
 	}
 }
 
-HRESULT CTritonDocument::WatchSize (ULONG identity, sysint element)
+HRESULT CTritonDocument::WatchGeometry (ULONG identity, sysint element, DWORD kind)
 {
 	HRESULT hr;
-	ResizeWatch watch = {identity, element, 1};
-	for(sysint i = 0; i < m_resizeWatches.Length(); ++i)
+	bool changed;
+	GeometryWatch watch = {identity, element, kind, 1};
+	for(sysint i = 0; i < m_geometryWatches.Length(); ++i)
 	{
-		if(m_resizeWatches[i].identity == identity)
+		if(m_geometryWatches[i].identity == identity && m_geometryWatches[i].kind == kind)
 		{
-			++m_resizeWatches[i].listeners;
+			++m_geometryWatches[i].listeners;
 			hr = S_OK;
 			goto Cleanup;
 		}
 	}
 	// The first listener establishes a baseline, even before the first paint.
-	Check(GetElementClientSize(element, watch.size));
-	watch.valid = true;
-	hr = m_resizeWatches.Append(watch);
+	Check(MeasureGeometry(watch, changed));
+	Check(m_geometryWatches.Append(watch));
+	if(TritonEventBoundsChange == kind)
+	{
+		++m_boundsWatches;
+	}
 
 Cleanup:
 	return hr;
 }
 
-VOID CTritonDocument::UnwatchSize (ULONG identity)
+VOID CTritonDocument::UnwatchGeometry (ULONG identity, DWORD kind)
 {
-	for(sysint i = 0; i < m_resizeWatches.Length(); ++i)
+	for(sysint i = 0; i < m_geometryWatches.Length(); ++i)
 	{
-		ResizeWatch& watch = m_resizeWatches[i];
-		if(watch.identity == identity)
+		GeometryWatch& watch = m_geometryWatches[i];
+		if(watch.identity == identity && watch.kind == kind)
 		{
 			if(!--watch.listeners)
 			{
 				// A once listener or callback can remove an earlier entry.
-				if(i < m_resizeCursor)
+				if(i < m_geometryCursor)
 				{
-					--m_resizeCursor;
+					--m_geometryCursor;
 				}
-				m_resizeWatches.Remove(i, NULL);
-				if(!m_resizeWatches.Length())
+				if(TritonEventBoundsChange == kind && !--m_boundsWatches)
 				{
-					m_resizePending = false;
-					m_resizeRounds = 0;
+					m_boundsPending = false;
+				}
+				m_geometryWatches.Remove(i, NULL);
+				if(!m_geometryWatches.Length())
+				{
+					m_layoutPending = false;
+					m_geometryRounds = 0;
 				}
 			}
 			break;
@@ -575,13 +589,14 @@ VOID CTritonDocument::UnwatchSize (ULONG identity)
 	}
 }
 
-VOID CTritonDocument::ResetSizeBaselines ()
+VOID CTritonDocument::ResetGeometryBaselines ()
 {
-	m_resizePending = false;
-	m_resizeRounds = 0;
-	for(sysint i = 0; i < m_resizeWatches.Length(); ++i)
+	m_layoutPending = false;
+	m_boundsPending = false;
+	m_geometryRounds = 0;
+	for(sysint i = 0; i < m_geometryWatches.Length(); ++i)
 	{
-		m_resizeWatches[i].valid = false;
+		m_geometryWatches[i].valid = false;
 	}
 }
 
@@ -590,28 +605,30 @@ VOID CTritonControl::LayoutChanged (CTritonTextContent* content)
 	// Layout can run during painting, a DOM read or a script. Only queue
 	// work here. A page capture listener alone never requests measurements.
 	CTritonDocument* document = m_srDocument;
-	if(document && document->m_resizeWatches.Length() && document->GetTextContent() == content &&
+	if(document && document->m_geometryWatches.Length() && document->GetTextContent() == content &&
 		document->IsNativeDomActive())
 	{
-		document->m_resizePending = true;
+		document->m_layoutPending = true;
 		PostViewEvents();
 	}
 }
 
-VOID CTritonDocument::DeliverResizeEvents ()
+VOID CTritonDocument::DeliverGeometryEvents ()
 {
-	if(!m_resizePending)
+	if(!GeometryPending())
 	{
 		return;
 	}
-	m_resizePending = false;
+	const bool layoutRequested = m_layoutPending;
+	m_layoutPending = false;
+	m_boundsPending = false;
 	if(!IsNativeDomActive())
 	{
-		ResetSizeBaselines();
+		ResetGeometryBaselines();
 		return;
 	}
 	// A later edit may have invalidated the layout that posted the message.
-	// Finish that layout before comparing any sizes. The control holds posts
+	// Finish that layout before comparing geometry. The control holds posts
 	// across this whole pass, including nested message pumps in listeners.
 	TStackRef<CTritonControl> control(m_pControl);
 	const ULONG generation = m_domGeneration;
@@ -620,12 +637,19 @@ VOID CTritonDocument::DeliverResizeEvents ()
 	{
 		return;
 	}
-	m_resizePending = false;
-	const UINT round = m_resizeRounds;
-	m_resizeCursor = 0;
-	while(m_resizeCursor < m_resizeWatches.Length())
+	// Scroll alone needs only viewport bounds. Layout can affect both kinds.
+	const bool layout = layoutRequested || m_layoutPending;
+	m_layoutPending = false;
+	m_boundsPending = false;
+	const UINT round = m_geometryRounds;
+	m_geometryCursor = 0;
+	while(m_geometryCursor < m_geometryWatches.Length())
 	{
-		ResizeWatch& watch = m_resizeWatches[m_resizeCursor++];
+		GeometryWatch& watch = m_geometryWatches[m_geometryCursor++];
+		if(!layout && TritonEventResize == watch.kind)
+		{
+			continue;
+		}
 		// A live edit may shift the element. Reuse the last index only
 		// while it still identifies the observed node.
 		if(watch.element < 0 || watch.element >= m_srTextContent->ElementCount() ||
@@ -634,49 +658,57 @@ VOID CTritonDocument::DeliverResizeEvents ()
 			watch.element = FindDomIdentity(watch.identity);
 		}
 		const sysint element = watch.element;
-		SIZE current;
-		if(element < 0 || FAILED(GetElementClientSize(element, current)))
+		bool changed;
+		if(element < 0 || FAILED(MeasureGeometry(watch, changed)))
 		{
 			continue;
 		}
-		const bool changed = watch.valid && (current.cx != watch.size.cx || current.cy != watch.size.cy);
-		watch.size = current;
-		watch.valid = true;
 		if(changed && round < 8 && DialogAllowsElement(element))
 		{
-			CTritonDomEvent event(L"resize", TritonEventSynthetic, false, false);
+			CTritonDomEvent event(ElementEventName(watch.kind), TritonEventSynthetic, false, false);
 			event.nativeOnly = true;
 			DispatchDomEvent(element, event);
 			// Do not use watch after host code. Rebuilds remap surviving IDs,
 			// and removal can retire any observation, including this one.
-			if(generation != m_domGeneration || !IsNativeDomActive() || !m_resizeWatches.Length())
+			if(generation != m_domGeneration || !IsNativeDomActive() || !m_geometryWatches.Length())
 			{
 				break;
 			}
-			if(m_resizePending || control->m_renderer.Display().Content() != m_srTextContent)
+			const bool stale = control->m_renderer.Display().Content() != m_srTextContent;
+			if(GeometryPending() || stale)
 			{
-				// Defer listener-induced layout. After eight consecutive rounds,
-				// accept the resulting sizes silently and resume on the next edit.
-				m_resizePending = true;
-				m_resizeRounds = round + 1;
+				// Resume the whole pass after listener-induced layout or scroll.
+				// Accept new baselines silently after eight consecutive rounds.
+				m_layoutPending = layout || stale || m_layoutPending;
+				m_geometryRounds = round + 1;
 				break;
 			}
 		}
 	}
-	m_resizeCursor = 0;
-	if(!m_resizePending)
+	m_geometryCursor = 0;
+	if(!GeometryPending())
 	{
-		m_resizeRounds = 0;
+		m_geometryRounds = 0;
 	}
 }
 
-VOID CTritonControl::ScrollChanged (CTritonTextContent* content, sysint element, POINT before, TritonEventOrigin origin)
+VOID CTritonControl::ScrollChanged (CTritonTextContent* content, sysint element, POINT before, bool pixelChanged, TritonEventOrigin origin)
 {
 	// A screen renderer can outlive its content. Record identities only,
 	// never a display-list pointer, element object or host reference.
 	CTritonDocument* document = m_srDocument;
-	if(!document || !document->m_scrollListeners || content != document->GetTextContent() ||
-		!document->IsNativeDomActive() || !content->DomTree())
+	if(!document || (!document->m_scrollListeners && !document->m_boundsWatches) ||
+		content != document->GetTextContent() || !document->IsNativeDomActive() || !content->DomTree())
+	{
+		return;
+	}
+	// A watched descendant may move even with no scroll subscriptions.
+	if(document->m_boundsWatches)
+	{
+		document->m_boundsPending = true;
+		PostViewEvents();
+	}
+	if(!pixelChanged || !document->m_scrollListeners)
 	{
 		return;
 	}

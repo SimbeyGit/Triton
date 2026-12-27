@@ -6720,6 +6720,34 @@ Cleanup:
 	return hr;
 }
 
+HRESULT CTritonDocument::MeasureGeometry (GeometryWatch& watch, bool& changed)
+{
+	HRESULT hr;
+	changed = false;
+	if(TritonEventResize == watch.kind)
+	{
+		SIZE size;
+		Check(GetElementClientSize(watch.element, size));
+		changed = watch.valid && (watch.size.cx != size.cx || watch.size.cy != size.cy);
+		watch.size = size;
+	}
+	else
+	{
+		// Use the same transformed, scrolled fragments as getBoundingClientRect.
+		TArray<RECT> rects;
+		Check(GetElementRects(watch.element, false, rects));
+		const RECT bounds = UnionGeometry(rects);
+		const bool hasBox = rects.Length() != 0;
+		changed = watch.valid && (watch.hasBox != hasBox || !EqualRect(&watch.bounds, &bounds));
+		watch.bounds = bounds;
+		watch.hasBox = hasBox;
+	}
+	watch.valid = true;
+
+Cleanup:
+	return hr;
+}
+
 HRESULT CTritonHtmlElement::ClientDimension (LONG* value, bool width)
 {
 	HRESULT hr = S_OK;

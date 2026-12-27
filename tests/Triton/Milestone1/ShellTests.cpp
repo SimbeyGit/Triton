@@ -3543,11 +3543,12 @@ class CResizeSink : public CBaseUnknown, public ITritonElementEventSink
 {
 public:
 	UINT count;
+	UINT bounds;
 	LONG width;
 	HWND feedback;
 	UINT responses;
 
-	CResizeSink () : count(0), width(0), feedback(NULL), responses(0)
+	CResizeSink () : count(0), bounds(0), width(0), feedback(NULL), responses(0)
 	{
 	}
 
@@ -3561,7 +3562,14 @@ public:
 		HRESULT hr;
 		TStackRef<IHTMLElement2> box;
 		*actions = 0;
-		CheckIf(TritonEventResize != info->kind || TritonPhaseTarget != info->phase, E_FAIL);
+		CheckIf(TritonPhaseTarget != info->phase, E_FAIL);
+		if(TritonEventBoundsChange == info->kind)
+		{
+			++bounds;
+			hr = S_OK;
+			goto Cleanup;
+		}
+		CheckIf(TritonEventResize != info->kind, E_FAIL);
 		Check(info->target->QueryInterface(IID_IHTMLElement2, reinterpret_cast<void**>(&box)));
 		Check(box->get_clientWidth(&width));
 		++count;
@@ -3612,14 +3620,15 @@ static HRESULT TestResizeLifetime (IOleObject* control, HWND child)
 	CheckAlloc(sink);
 	VerifyShell(GetClientRect(child, &rect) && rect.right > 80);
 	Check(panel->get_clientWidth(&before));
-	VerifyShell(E_INVALIDARG == events->AddEventListener(34, sink, TritonIncludeSynthetic));
+	VerifyShell(E_INVALIDARG == events->AddEventListener(35, sink, TritonIncludeSynthetic));
+	Check(events->AddEventListener(TritonEventBoundsChange, sink, TritonIncludeSynthetic));
 	Check(events->AddEventListener(TritonEventResize, sink, TritonIncludeSynthetic));
 	VerifyShell(SetWindowPos(child, NULL, 0, 0, rect.right - 60, rect.bottom, flags));
 	SendMessageW(child, WM_PAINT, 0, 0);
-	VerifyShell(!sink->count);
+	VerifyShell(!sink->count && !sink->bounds);
 	PumpHostEvents();
 	Check(panel->get_clientWidth(&after));
-	VerifyShell(after < before && 1 == sink->count && after == sink->width);
+	VerifyShell(after < before && 1 == sink->count && 1 == sink->bounds && after == sink->width);
 	wprintf(L"PASS resize events percentage width after host resize, deferred outside paint\n");
 
 	Check(modal->ShowModal());
@@ -3630,18 +3639,20 @@ static HRESULT TestResizeLifetime (IOleObject* control, HWND child)
 	Check(modal->Close(NULL));
 	SendMessageW(child, WM_PAINT, 0, 0);
 	PumpHostEvents();
-	VerifyShell(1 == sink->count);
+	VerifyShell(1 == sink->count && 1 == sink->bounds);
 	VerifyShell(SetWindowPos(child, NULL, 0, 0, rect.right - 60, rect.bottom, flags));
 	Check(panel->get_clientWidth(&after));
 	ShowWindow(child, SW_HIDE);
 	VerifyShell(E_ACCESSDENIED == events->AddEventListener(TritonEventResize, sink, TritonCapture | TritonIncludeSynthetic));
+	VerifyShell(E_ACCESSDENIED == events->AddEventListener(TritonEventBoundsChange, sink, TritonCapture | TritonIncludeSynthetic));
 	ShowWindow(child, SW_SHOWNOACTIVATE);
 	PumpHostEvents();
-	VerifyShell(1 == sink->count);
+	VerifyShell(1 == sink->count && 1 == sink->bounds);
 	VerifyShell(SetWindowPos(child, NULL, 0, 0, rect.right, rect.bottom, flags));
 	Check(panel->get_clientWidth(&after));
 	PumpHostEvents();
-	VerifyShell(2 == sink->count && before == sink->width);
+	VerifyShell(2 == sink->count && 2 == sink->bounds && before == sink->width);
+	wprintf(L"PASS bounds change host resize outside paint, modal exclusion, hide and restore\n");
 	wprintf(L"PASS resize events modal exclusion, hidden view discards pending work and resumes\n");
 
 	VerifyShell(SetWindowPos(child, NULL, 0, 0, rect.right - 60, rect.bottom, flags));
@@ -3649,11 +3660,11 @@ static HRESULT TestResizeLifetime (IOleObject* control, HWND child)
 	sink->feedback = child;
 	PumpHostEvents();
 	sink->feedback = NULL;
-	VerifyShell(8 == sink->responses && 10 == sink->count);
+	VerifyShell(8 == sink->responses && 10 == sink->count && 10 == sink->bounds);
 	VerifyShell(SetWindowPos(child, NULL, 0, 0, rect.right, rect.bottom, flags));
 	SendMessageW(child, WM_PAINT, 0, 0);
 	PumpHostEvents();
-	VerifyShell(11 == sink->count && before == sink->width);
+	VerifyShell(11 == sink->count && 11 == sink->bounds && before == sink->width);
 	wprintf(L"PASS resize events host window feedback limit and recovery after layout\n");
 
 	VerifyShell(SetWindowPos(child, NULL, 0, 0, rect.right - 60, rect.bottom, flags));
@@ -3661,17 +3672,19 @@ static HRESULT TestResizeLifetime (IOleObject* control, HWND child)
 	Check(document->put_designMode(CStackBSTR(L"On")));
 	Check(document->put_designMode(CStackBSTR(L"Off")));
 	PumpHostEvents();
-	VerifyShell(11 == sink->count);
+	VerifyShell(11 == sink->count && 11 == sink->bounds);
 	events.Release();
 	panel.Release();
 	Check(FindField(dom, L"panel", &panel));
 	Check(panel.QueryInterface(&events));
+	Check(events->AddEventListener(TritonEventBoundsChange, sink, TritonIncludeSynthetic));
 	Check(events->AddEventListener(TritonEventResize, sink, TritonIncludeSynthetic));
 	VerifyShell(SetWindowPos(child, NULL, 0, 0, rect.right, rect.bottom, flags));
 	Check(panel->get_clientWidth(&after));
 	Check(loader->LoadHtml(SLP(page), L"about:blank"));
 	PumpHostEvents();
-	VerifyShell(11 == sink->count);
+	VerifyShell(11 == sink->count && 11 == sink->bounds);
+	wprintf(L"PASS bounds change shared feedback limit, recovery, Design mode and reload\n");
 	wprintf(L"PASS resize events discard pending work on Design mode and navigation\n");
 
 Cleanup:

@@ -74,7 +74,7 @@ private:
 	CTritonWindowRenderer m_renderer;
 	UINT m_viewEventHold;
 	bool m_viewEventPosted;
-	virtual VOID ScrollChanged (CTritonTextContent* content, sysint element, POINT before, TritonEventOrigin origin);
+	virtual VOID ScrollChanged (CTritonTextContent* content, sysint element, POINT before, bool pixelChanged, TritonEventOrigin origin);
 	virtual VOID LayoutChanged (CTritonTextContent* content);
 	VOID PostViewEvents ();
 	TritonPickerView m_picker;

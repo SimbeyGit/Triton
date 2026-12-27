@@ -225,7 +225,7 @@ class ITritonViewObserver
 {
 public:
 	virtual VOID LayoutChanged (CTritonTextContent* content) = 0;
-	virtual VOID ScrollChanged (CTritonTextContent* content, sysint element, POINT before, TritonEventOrigin origin) = 0;
+	virtual VOID ScrollChanged (CTritonTextContent* content, sysint element, POINT before, bool pixelChanged, TritonEventOrigin origin) = 0;
 };
 
 class CTritonDisplayList

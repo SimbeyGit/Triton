@@ -2495,8 +2495,313 @@ static void VerifyFormFeedback (View& view, bool mixed)
 	wprintf(L"PASS form feedback clean source and retained submitted entries after teardown\n");
 }
 
+static void ReadAnchorBounds (CSink* sink, const TritonElementEvent* info)
+{
+	RECT& bounds = *static_cast<RECT*>(sink->context);
+	TStackRef<IHTMLElement2> element;
+	TStackRef<IHTMLRect> rect;
+	REQUIRE(TritonEventBoundsChange == info->kind && TritonPhaseTarget == info->phase);
+	REQUIRE(TritonOriginSynthetic == info->origin && !info->state);
+	REQUIRE(S_OK == info->target->QueryInterface(IID_IHTMLElement2, reinterpret_cast<void**>(&element)));
+	REQUIRE(S_OK == element->getBoundingClientRect(&rect) && rect);
+	REQUIRE(S_OK == rect->get_left(&bounds.left));
+	REQUIRE(S_OK == rect->get_top(&bounds.top));
+	REQUIRE(S_OK == rect->get_right(&bounds.right));
+	REQUIRE(S_OK == rect->get_bottom(&bounds.bottom));
+}
+
+static void VerifyBoundsEdges (View& view)
+{
+	static const char page[] = "<!doctype html><style>body{margin:0}#pane{width:200px;height:120px;overflow:scroll}"
+		"#marker{width:60px;height:12px}#zero{position:absolute;left:0;top:0;width:10px;height:10px;"
+		"transform:scale(0);transform-origin:0 0}#zero.hidden{display:none}</style>"
+		"<div id='pane'><div id='marker'></div><div style='height:108.5px'></div></div>"
+		"<div id='zero'></div><input id='text'>";
+	view.Load(SLP(page));
+	Element pane(view.dom, L"pane");
+	Element marker(view.dom, L"marker");
+	Element zero(view.dom, L"zero");
+	TStackRef<IHTMLElement2> scroller;
+	TStackRef<IHTMLElement2> flat;
+	TStackRef<CSink> move;
+	TStackRef<CSink> scroll;
+	TStackRef<CSink> visible;
+	RECT bounds = {0};
+	LONG offset;
+	move.Attach(__new CSink);
+	scroll.Attach(__new CSink);
+	visible.Attach(__new CSink);
+	REQUIRE(S_OK == pane.html.QueryInterface(&scroller));
+	REQUIRE(S_OK == zero.html.QueryInterface(&flat));
+	move->context = &bounds;
+	move->during = ReadAnchorBounds;
+	marker.Add(TritonEventBoundsChange, move, TritonIncludeSynthetic);
+	pane.Add(TritonEventScroll, scroll, TritonIncludeSynthetic);
+
+	// The pane clamps to half a pixel. Only the rounded top edge changes.
+	REQUIRE(S_OK == scroller->put_scrollTop(1));
+	Pump();
+	REQUIRE(S_OK == scroller->get_scrollTop(&offset) && !offset);
+	REQUIRE(1 == move->count && -1 == bounds.top && 12 == bounds.bottom && !scroll->count);
+	REQUIRE(S_OK == scroller->put_scrollTop(0));
+	Pump();
+	REQUIRE(2 == move->count && !bounds.top && !scroll->count);
+	wprintf(L"PASS bounds change fractional scrolling without an integer scroll event\n");
+
+	// Both the transformed box and an absent box have four zero edges.
+	zero.Add(TritonEventBoundsChange, visible, TritonIncludeSynthetic);
+	for(UINT i = 0; i < 3; ++i)
+	{
+		if(i)
+		{
+			REQUIRE(S_OK == zero.html->put_className(CStackBSTR(1 == i ? L"hidden" : L"")));
+		}
+		TStackRef<IHTMLRectCollection> rects;
+		LONG count;
+		REQUIRE(S_OK == flat->getClientRects(&rects));
+		REQUIRE(S_OK == rects->get_length(&count) && count == (1 == i ? 0 : 1));
+		Pump();
+		REQUIRE(i == visible->count);
+	}
+	view.CheckDenied(0);
+	wprintf(L"PASS bounds change distinguishes a zero rectangle from no rendered box\n");
+}
+
+static void MoveAnchorAgain (CSink* sink, const TritonElementEvent*)
+{
+	const UINT count = sink->count;
+	IHTMLElement2* pane = static_cast<IHTMLElement2*>(sink->context);
+	REQUIRE(S_OK == pane->put_scrollTop(count % 2 ? 20 : 10));
+	Pump();
+	REQUIRE(count == sink->count);
+}
+
+static void VerifyBoundsNotifications (View& view, bool mixed)
+{
+	static const char page[] = "<!doctype html><style>body{margin:0}#pane{width:200px;height:120px;overflow:scroll}"
+		"#spacer{height:20px}#spacer.tall{height:60px}#anchor{width:60px;height:12px}"
+		"#anchor.shift{transform:translate(9px,6px)}#anchor.wide{width:80px}#anchor.hidden{display:none}"
+		"#pin{position:fixed;left:220px;top:30px;width:40px;height:10px}</style>"
+		"<div id='pane'><div id='spacer'></div><div id='anchor'></div><div style='height:500px'></div></div>"
+		"<div id='pin'></div><input id='text' value='initial'><div style='height:1800px'></div>"
+		"<script>var a=document.getElementById('anchor'),n=0;"
+		"a.addEventListener('boundschange',function(){document.getElementById('text').value=String(++n);});"
+		"function tritonCommand(x){if(x==='dispatch'){a.dispatchEvent(new Event('boundschange'));}"
+		"else{a.className='shift';}}</script>";
+	view.Load(SLP(page), mixed);
+	Element pane(view.dom, L"pane");
+	Element spacer(view.dom, L"spacer");
+	Element anchor(view.dom, L"anchor");
+	Element pin(view.dom, L"pin");
+	const DWORD kind = TritonEventBoundsChange;
+	const DWORD opt = TritonIncludeSynthetic;
+	const DWORD capture = opt | TritonCapture;
+	HWND hwnd = view.Control();
+	TStackRef<ITritonDocumentEvents> events;
+	TStackRef<CViewCapture> pageSink;
+	TStackRef<CSink> target;
+	TStackRef<CSink> once;
+	TStackRef<CSink> filtered;
+	TStackRef<CSink> parent;
+	TStackRef<CSink> bubble;
+	TStackRef<CSink> resize;
+	TStackRef<IHTMLElement2> scroller;
+	TStackRef<IHTMLElement2> box;
+	RECT bounds = {0};
+	LONG width;
+	REQUIRE(34 == kind);
+	REQUIRE(S_OK == pane.html.QueryInterface(&scroller));
+	REQUIRE(S_OK == anchor.html.QueryInterface(&box));
+	REQUIRE(S_OK == view.dom.QueryInterface(&events));
+	pageSink.Attach(__new CViewCapture(kind));
+	target.Attach(__new CSink);
+	once.Attach(__new CSink);
+	filtered.Attach(__new CSink);
+	parent.Attach(__new CSink(TritonPreventDefault));
+	bubble.Attach(__new CSink);
+	resize.Attach(__new CSink);
+	target->target = anchor.html;
+	target->context = &bounds;
+	target->during = ReadAnchorBounds;
+	REQUIRE(S_OK == events->AddEventListener(TritonScopeWindow, kind, pageSink, capture));
+	REQUIRE(S_OK == events->AddEventListener(TritonScopeDocument, kind, pageSink, capture));
+	anchor.Add(kind, filtered, TritonOnce);
+	if(!mixed)
+	{
+		REQUIRE(S_OK == spacer.html->put_className(CStackBSTR(L"tall")));
+		SendMessageW(hwnd, WM_PAINT, 0, 0);
+		Pump();
+		REQUIRE(!filtered->count && !pageSink->count);
+		REQUIRE(S_OK == spacer.html->put_className(CStackBSTR(L"")));
+	}
+	anchor.Add(kind, target, opt);
+	anchor.Add(kind, once, opt | TritonOnce);
+	REQUIRE(S_FALSE == anchor.events->AddEventListener(kind, target, opt));
+	pane.Add(kind, parent, capture);
+	pane.Add(kind, bubble, opt);
+	anchor.Add(TritonEventResize, resize, opt);
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(!target->count && !pageSink->count);
+	if(mixed)
+	{
+		Command(view, L"dispatch");
+		Pump();
+		view.CheckValue(L"1");
+		REQUIRE(!once->count && !target->count && !pageSink->count);
+		Command(view, L"move");
+		SendMessageW(hwnd, WM_PAINT, 0, 0);
+		Pump();
+		REQUIRE(1 == target->count && 1 == once->count && 2 == pageSink->count);
+		REQUIRE(9 == bounds.left && 26 == bounds.top && !resize->count);
+		view.CheckValue(L"1");
+		wprintf(L"PASS bounds change isolated from script dispatch, script layout triggers native observation\n");
+		return;
+	}
+
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLWindow2> window;
+	TStackRef<ITritonAuthoredMarkup> source;
+	TStackRef<IPersistStreamInit> persist;
+	CStackBSTR before;
+	CStackBSTR original;
+	CStackBSTR after;
+	CStackBSTR saved;
+	VARIANT_BOOL enabled;
+	REQUIRE(S_OK == view.dom.QueryInterface(&document));
+	REQUIRE(S_OK == document->get_parentWindow(&window));
+	REQUIRE(S_OK == view.dom.QueryInterface(&source));
+	REQUIRE(S_OK == view.dom.QueryInterface(&persist));
+	REQUIRE(S_OK == source->CopyAuthoredMarkup(&before, &original));
+	REQUIRE(S_OK == spacer.html->put_className(CStackBSTR(L"tall")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	REQUIRE(!target->count);
+	Pump();
+	REQUIRE(1 == target->count && 1 == once->count && 1 == parent->count && 2 == pageSink->count);
+	REQUIRE(parent->order < target->order && TritonPhaseCapture == parent->phase);
+	REQUIRE(!bubble->count && !filtered->count && !resize->count);
+	REQUIRE(!bounds.left && 60 == bounds.top && 60 == bounds.right && 72 == bounds.bottom);
+	REQUIRE(S_FALSE == anchor.events->RemoveEventListener(kind, once, 0));
+	REQUIRE(S_OK == anchor.html->put_className(CStackBSTR(L"shift")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(2 == target->count && 1 == once->count && 4 == pageSink->count && !resize->count);
+	REQUIRE(9 == bounds.left && 66 == bounds.top && 69 == bounds.right && 78 == bounds.bottom);
+	wprintf(L"PASS bounds change sibling reflow, transforms, page and ancestor capture, once and synthetic opt-in\n");
+
+	REQUIRE(S_OK == anchor.html->put_className(CStackBSTR(L"")));
+	REQUIRE(S_OK == box->get_clientWidth(&width) && 60 == width);
+	REQUIRE(S_OK == anchor.html->put_className(CStackBSTR(L"shift")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(2 == target->count);
+	REQUIRE(S_OK == anchor.html->put_className(CStackBSTR(L"wide")));
+	REQUIRE(S_OK == box->get_clientWidth(&width) && 80 == width);
+	REQUIRE(S_OK == spacer.html->put_className(CStackBSTR(L"")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(3 == target->count && 1 == resize->count && 6 == pageSink->count);
+	REQUIRE(!bounds.left && 20 == bounds.top && 80 == bounds.right && 32 == bounds.bottom);
+	REQUIRE(S_OK == anchor.html->put_className(CStackBSTR(L"hidden")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(4 == target->count && 2 == resize->count && IsRectEmpty(&bounds));
+	REQUIRE(S_OK == anchor.html->put_className(CStackBSTR(L"")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(5 == target->count && 3 == resize->count && 20 == bounds.top && 60 == bounds.right);
+	wprintf(L"PASS bounds change net-zero suppression, coalesced size and position, box loss and restoration\n");
+
+	// No resize or scroll listener is needed to track an anchor through scrolling.
+	pane.Remove(kind, parent, TritonCapture);
+	pane.Remove(kind, bubble);
+	anchor.Remove(TritonEventResize, resize);
+	TStackRef<CSink> fixed;
+	TStackRef<CSink> scroll;
+	fixed.Attach(__new CSink);
+	scroll.Attach(__new CSink);
+	pin.Add(kind, fixed, opt);
+	REQUIRE(S_OK == scroller->put_scrollTop(5));
+	REQUIRE(S_OK == scroller->put_scrollTop(15));
+	REQUIRE(5 == target->count);
+	Pump();
+	REQUIRE(6 == target->count && 5 == bounds.top && 17 == bounds.bottom);
+	REQUIRE(S_OK == window->scrollTo(0, 25));
+	Pump();
+	REQUIRE(7 == target->count && -20 == bounds.top && !fixed->count);
+	REQUIRE(S_OK == scroller->put_scrollTop(0));
+	REQUIRE(S_OK == window->scrollTo(0, 40));
+	Pump();
+	REQUIRE(7 == target->count && 14 == pageSink->count && !fixed->count);
+	pane.Add(TritonEventScroll, scroll, opt);
+	REQUIRE(S_OK == window->scrollTo(0, 0));
+	REQUIRE(S_OK == scroller->put_scrollTop(10));
+	Pump();
+	REQUIRE(8 == target->count && 10 == bounds.top && 1 == scroll->count && !fixed->count);
+	pane.Remove(TritonEventScroll, scroll);
+	wprintf(L"PASS bounds change pane and viewport scroll, fixed anchor, canceling offsets and scroll coexistence\n");
+
+	anchor.Remove(kind, target);
+	REQUIRE(S_OK == scroller->put_scrollTop(0));
+	Pump();
+	REQUIRE(8 == target->count && 16 == pageSink->count && !filtered->count);
+	TStackRef<CSink> again;
+	again.Attach(__new CSink);
+	again->context = static_cast<IHTMLElement2*>(scroller);
+	again->during = MoveAnchorAgain;
+	anchor.Add(kind, again, opt);
+	REQUIRE(S_OK == scroller->put_scrollTop(10));
+	Pump();
+	REQUIRE(8 == again->count);
+	again->during = NULL;
+	REQUIRE(S_OK == scroller->put_scrollTop(0));
+	Pump();
+	REQUIRE(9 == again->count);
+	wprintf(L"PASS bounds change removal, nested pumping, eight scroll feedback rounds and recovery\n");
+
+	REQUIRE(S_OK == anchor.html->insertAdjacentHTML(CStackBSTR(L"beforebegin"), CStackBSTR(L"<div style='height:8px'></div>")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(10 == again->count);
+	REQUIRE(S_OK == scroller->put_scrollTop(10));
+	REQUIRE(S_OK == pane.html->put_innerHTML(CStackBSTR(L"<div id='anchor' class='wide'></div>")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(10 == again->count && S_FALSE == anchor.events->RemoveEventListener(kind, again, 0));
+	Element replacement(view.dom, L"anchor");
+	TStackRef<CSink> fresh;
+	fresh.Attach(__new CSink);
+	replacement.Add(kind, fresh, opt);
+	REQUIRE(S_OK == replacement.html->put_className(CStackBSTR(L"shift")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(1 == fresh->count && 10 == again->count);
+	wprintf(L"PASS bounds change follows a surviving node and retires a replaced node with the same ID\n");
+
+	REQUIRE(S_OK == source->CopyAuthoredMarkup(&after, &saved));
+	REQUIRE(!lstrcmpW(before, after) && !lstrcmpW(original, saved));
+	REQUIRE(S_FALSE == persist->IsDirty());
+	REQUIRE(S_OK == document->queryCommandEnabled(CStackBSTR(L"Undo"), &enabled) && !enabled);
+	REQUIRE(S_OK == document->queryCommandEnabled(CStackBSTR(L"Redo"), &enabled) && !enabled);
+	view.CheckDenied(1);
+	REQUIRE(S_OK == window->scrollTo(0, 15));
+	view.Close();
+	Pump();
+	REQUIRE(1 == fresh->count);
+	wprintf(L"PASS bounds change clean authored source, dirty state and history, scripting denied and teardown\n");
+}
+
 static void NativeDom (IClassFactory* factory, bool mixed)
 {
+	if(!mixed)
+	{
+		View edges(factory);
+		VerifyBoundsEdges(edges);
+	}
+	{
+		View bounds(factory);
+		VerifyBoundsNotifications(bounds, mixed);
+	}
 	{
 		View feedback(factory);
 		VerifyFormFeedback(feedback, mixed);
