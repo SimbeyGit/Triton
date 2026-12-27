@@ -79,6 +79,7 @@ library TritonBrowser
 	interface IHTMLInputElement;
 	interface IHTMLSelectElement;
 	interface IHTMLOptionElement;
+	interface IHTMLOptionElement3;
 	interface IHTMLTextAreaElement;
 	interface IHTMLButtonElement;
 	dispinterface DispHTMLFormElement;

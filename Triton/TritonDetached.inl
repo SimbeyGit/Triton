@@ -253,7 +253,8 @@ HRESULT EditTritonNode (TritonLiveBatch& batch, CTritonDomBinding* target, CTrit
 		}
 		else if(joining || (inside && add))
 		{
-			Check(CheckInertBranch(from, add, NativeSubtree, 1));
+			const InertSource import = edit == NativeOptionEdit ? NativeOptionSubtree : NativeSubtree;
+			Check(CheckInertBranch(from, add, import, 1));
 		}
 	}
 	else

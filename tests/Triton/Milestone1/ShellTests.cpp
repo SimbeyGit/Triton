@@ -6653,8 +6653,12 @@ static HRESULT CheckGroupAttributes (IHTMLDocument3* dom, IHTMLSelectElement* li
 	Check(group->getAttribute(label, 0, &read));
 	VerifyShell(VT_BSTR == read.vt && !lstrcmpW(read.bstrVal, caption));
 	VariantClear(&read);
+
+	VerifyShell(HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE) == first->setAttribute(label, value, 0));
 	value.bstrVal = literal;
-	VerifyShell(E_ACCESSDENIED == first->setAttribute(label, value, 0));
+	VerifyShell(S_OK == first->getAttribute(label, 0, &read) && VT_NULL == read.vt);
+	Check(first->setAttribute(label, value, 0));
+	VerifyShell(S_OK == first->removeAttribute(label, 0, &state) && state);
 	VerifyShell(E_ACCESSDENIED == first->setAttribute(disabled, value, 0));
 	VerifyShell(E_ACCESSDENIED == group->setAttribute(CStackBSTR(L"onclick"), value, 0));
 	VerifyShell(E_ACCESSDENIED == group->setAttribute(CStackBSTR(L"src"), value, 0));
@@ -6907,6 +6911,258 @@ static HRESULT TestOptionGroups (IOleObject* control, HWND window)
 
 Cleanup:
 	VariantClear(&label);
+	return hr;
+}
+
+static HRESULT CheckOptionCaption (IHTMLElement* element, PCWSTR caption, PCWSTR text, PCWSTR value, bool explicitLabel)
+{
+	HRESULT hr;
+	TStackRef<IHTMLOptionElement> option;
+	TStackRef<IHTMLOptionElement3> labels;
+	CStackBSTR read;
+	VARIANT stored = {0};
+	Check(element->QueryInterface(&option));
+	Check(element->QueryInterface(&labels));
+	VerifyShell(S_OK == labels->get_label(&read) && read && !lstrcmpW(read, caption));
+	read.Clear();
+	VerifyShell(S_OK == option->get_text(&read) && !lstrcmpW(read, text));
+	read.Clear();
+	VerifyShell(S_OK == option->get_value(&read) && !lstrcmpW(read, value));
+	Check(element->getAttribute(CStackBSTR(L"label"), 0, &stored));
+	VerifyShell(explicitLabel ? (VT_BSTR == stored.vt && !lstrcmpW(stored.bstrVal, caption)) : VT_NULL == stored.vt);
+
+Cleanup:
+	VariantClear(&stored);
+	return hr;
+}
+
+static HRESULT DispatchOptionLabel (IHTMLElement* element, BSTR caption)
+{
+	HRESULT hr;
+	LPOLESTR name = L"label";
+	DISPID id;
+	DISPID put = DISPID_PROPERTYPUT;
+	VARIANT value = {VT_BSTR};
+	VARIANT result = {0};
+	DISPPARAMS write = {&value, &put, 1, 1};
+	DISPPARAMS read = {0};
+	value.bstrVal = caption;
+	Check(element->GetIDsOfNames(IID_NULL, &name, 1, LOCALE_USER_DEFAULT, &id));
+	Check(element->Invoke(id, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYPUT, &write, NULL, NULL, NULL));
+	Check(element->Invoke(id, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYGET, &read, &result, NULL, NULL));
+	VerifyShell(VT_BSTR == result.vt && !lstrcmpW(result.bstrVal, caption));
+
+Cleanup:
+	VariantClear(&result);
+	return hr;
+}
+
+static DWORD WINAPI WrongThreadOptionLabel (void* data)
+{
+	IHTMLOptionElement3* option = static_cast<IHTMLOptionElement3*>(data);
+	BSTR result = reinterpret_cast<BSTR>(data);
+	return RPC_E_WRONG_THREAD == option->get_label(&result) && !result &&
+		RPC_E_WRONG_THREAD == option->put_label(NULL);
+}
+
+static HRESULT CheckLabeledImport (IHTMLDocument2* document, IHTMLDocument3* dom, IHTMLSelectElement* list)
+{
+	HRESULT hr;
+	TStackRef<IHTMLElement> item;
+	TStackRef<IHTMLElement> retained;
+	TStackRef<IHTMLOptionElement> option;
+	TStackRef<IHTMLOptionElement3> labels;
+	TStackRef<IHTMLElement3> flags;
+	CStackBSTR label(L"label");
+	CStackBSTR name(L"Added");
+	CStackBSTR caption(L"Orange");
+	VARIANT value = {VT_BSTR};
+	VARIANT before = {VT_I4};
+	VARIANT append = {0};
+	VARIANT_BOOL state;
+	LONG n;
+	before.lVal = 1;
+	value.bstrVal = caption;
+	Check(document->createElement(CStackBSTR(L"option"), &item));
+	Check(item->put_id(name));
+	Check(item.QueryInterface(&option));
+	Check(item.QueryInterface(&labels));
+	Check(item.QueryInterface(&flags));
+	Check(option->put_text(CStackBSTR(L"Fruit")));
+	Check(item->setAttribute(label, value, 0));
+	Check(CheckOptionCaption(item, L"Orange", L"Fruit", L"Fruit", true));
+	VerifyShell(S_OK == item->removeAttribute(label, 0, &state) && state);
+	Check(CheckOptionCaption(item, L"Fruit", L"Fruit", L"Fruit", false));
+	Check(labels->put_label(caption));
+	Check(option->put_defaultSelected(VARIANT_TRUE));
+	Check(flags->put_disabled(VARIANT_TRUE));
+	Check(item->setAttribute(CStackBSTR(L"onclick"), value, 0));
+	VerifyShell(E_ACCESSDENIED == list->add(item, before));
+	Check(item->removeAttribute(CStackBSTR(L"onclick"), 0, &state));
+	Check(item->put_innerHTML(CStackBSTR(L"<b>nested</b>")));
+	VerifyShell(FAILED(list->add(item, before)));
+	VerifyShell(S_OK == list->get_length(&n) && 3 == n);
+	Check(option->put_text(CStackBSTR(L"Fruit")));
+
+	// Insert inside the group, move out, then reuse the detached option.
+	Check(list->add(item, before));
+	VerifyShell(S_OK == option->get_index(&n) && 1 == n);
+	Check(CheckOptionCaption(item, L"Orange", L"Fruit", L"Fruit", true));
+	Check(list->add(item, append));
+	VerifyShell(S_OK == option->get_index(&n) && 3 == n);
+	Check(option->put_value(CStackBSTR(L"fruit-key")));
+	Check(list->remove(n));
+	Check(labels->put_label(CStackBSTR(L"Citrus")));
+	Check(list->add(item, append));
+	Check(FindField(dom, name, &retained));
+	VerifyShell(retained == static_cast<IHTMLElement*>(item));
+	VerifyShell(S_OK == option->get_defaultSelected(&state) && state);
+	VerifyShell(S_OK == flags->get_disabled(&state) && state);
+	Check(CheckOptionCaption(item, L"Citrus", L"Fruit", L"fruit-key", true));
+	wprintf(L"PASS option label detached configuration, checked import, move, removal and reinsertion\n");
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT TestOptionLabels (IOleObject* control)
+{
+	static const WCHAR page[] = L"<!doctype html><form id='form'><select id='list' name='color' required>"
+		L"<optgroup id='warm' label='Warm'><option id='red' label='Scarlet' value='R' selected>Red</option>"
+		L"<option id='blue'>Blue</option></optgroup><option id='gold' label='Sun'>Gold</option>"
+		L"</select></form><div id='panel'></div>";
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> dispatch;
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<ITritonAuthoredMarkup> authored;
+	TStackRef<IPersistStreamInit> persist;
+	TStackRef<IHTMLFormElement> form;
+	TStackRef<ITritonFormDataSource> entries;
+	TStackRef<IHTMLSelectElement> list;
+	TStackRef<IHTMLElement2> focus;
+	TStackRef<IHTMLElement> red;
+	TStackRef<IHTMLElement> blue;
+	TStackRef<IHTMLElement> gold;
+	TStackRef<IHTMLElement> group;
+	TStackRef<IHTMLElement> panel;
+	TStackRef<IHTMLOptionElement> option;
+	TStackRef<IHTMLOptionElement3> labels;
+	TStackRef<IHTMLOptionElement3> invalid;
+	TStackRef<ITritonElementEvents> listener;
+	TStackRef<CCustomValiditySink> sink;
+	CStackBSTR original;
+	CStackBSTR before;
+	CStackBSTR after;
+	CStackBSTR markup;
+	CStackBSTR label(L"label");
+	CStackBSTR caption(L"Berry <&> \x2603");
+	CStackBSTR bad(SLP(L"a\0b"));
+	CStackBSTR stale;
+	VARIANT_BOOL state;
+	LONG n;
+	HANDLE worker = NULL;
+	DWORD code;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&document));
+	Check(dispatch.QueryInterface(&dom));
+	Check(dispatch.QueryInterface(&authored));
+	Check(dispatch.QueryInterface(&persist));
+	Check(authored->CopyAuthoredMarkup(&before, &original));
+	Check(FindField(dom, L"form", &form));
+	Check(form.QueryInterface(&entries));
+	Check(FindField(dom, L"list", &list));
+	Check(FindField(dom, L"red", &red));
+	Check(FindField(dom, L"blue", &blue));
+	Check(FindField(dom, L"gold", &gold));
+	Check(FindField(dom, L"warm", &group));
+	Check(FindField(dom, L"panel", &panel));
+	VerifyShell(E_NOINTERFACE == group.QueryInterface(&invalid) && !invalid);
+	VerifyShell(E_NOINTERFACE == list.QueryInterface(&invalid) && !invalid);
+	VerifyShell(E_NOINTERFACE == panel.QueryInterface(&invalid) && !invalid);
+	Check(list.QueryInterface(&listener));
+	sink.Attach(__new CCustomValiditySink);
+	CheckAlloc(sink);
+	Check(listener->AddEventListener(TritonEventInput, sink, TritonIncludeSynthetic));
+	Check(listener->AddEventListener(TritonEventChange, sink, TritonIncludeSynthetic));
+	Check(list.QueryInterface(&focus));
+	Check(focus->focus());
+	Check(red.QueryInterface(&labels));
+	Check(red.QueryInterface(&option));
+	VerifyShell(E_POINTER == labels->get_label(NULL));
+	Check(CheckOptionCaption(red, L"Scarlet", L"Red", L"R", true));
+	Check(option->put_text(CStackBSTR(L"Ruby")));
+	Check(CheckOptionCaption(red, L"Scarlet", L"Ruby", L"R", true));
+	Check(labels->put_label(caption));
+	Check(labels->put_label(caption));
+	Check(CheckOptionCaption(red, caption, L"Ruby", L"R", true));
+	VerifyShell(S_OK == option->get_selected(&state) && state);
+	VerifyShell(S_OK == option->get_defaultSelected(&state) && state);
+	Check(CheckSelectEntry(entries, L"R"));
+	Check(CheckFieldValidity(dom, L"list", true, true, 0));
+	Check(DispatchOptionLabel(red, CStackBSTR(L"Cherry")));
+	Check(CheckOptionCaption(red, L"Cherry", L"Ruby", L"R", true));
+	Check(labels->put_label(NULL));
+	Check(CheckOptionCaption(red, L"", L"Ruby", L"R", true));
+	VerifyShell(S_OK == red->removeAttribute(label, 0, &state) && state);
+	VerifyShell(S_OK == red->removeAttribute(label, 0, &state) && !state);
+	Check(CheckOptionCaption(red, L"Ruby", L"Ruby", L"R", false));
+	VerifyShell(E_INVALIDARG == labels->put_label(bad));
+	Check(CheckOptionCaption(red, L"Ruby", L"Ruby", L"R", false));
+	Check(labels->put_label(caption));
+	VerifyShell(HostFocus(document, L"list"));
+	wprintf(L"PASS option label typed and Automation writes, literal Unicode, empty and absent labels, focus and stable key\n");
+
+	option.Release();
+	Check(blue.QueryInterface(&option));
+	Check(option->put_text(CStackBSTR(L"Azure")));
+	Check(CheckOptionCaption(blue, L"Azure", L"Azure", L"Azure", false));
+	option.Release();
+	Check(gold.QueryInterface(&option));
+	Check(option->put_text(CStackBSTR(L"Yellow")));
+	Check(CheckOptionCaption(gold, L"Sun", L"Yellow", L"Yellow", true));
+	Check(list->put_selectedIndex(2));
+	Check(DispatchGroupAttribute(gold, label, CStackBSTR(L"Light")));
+	Check(CheckOptionCaption(gold, L"Light", L"Yellow", L"Yellow", true));
+	Check(CheckSelectEntry(entries, L"Yellow"));
+	Check(DispatchGroupAttribute(gold, label, NULL));
+	Check(CheckOptionCaption(gold, L"Yellow", L"Yellow", L"Yellow", false));
+	Check(form->reset());
+	VerifyShell(S_OK == list->get_selectedIndex(&n) && !n);
+	Check(CheckSelectEntry(entries, L"R"));
+	Check(CheckOptionCaption(red, caption, L"Ruby", L"R", true));
+	VerifyShell(!sink->calls[TritonEventInput] && !sink->calls[TritonEventChange]);
+	Check(listener->RemoveEventListener(TritonEventInput, sink, 0));
+	Check(listener->RemoveEventListener(TritonEventChange, sink, 0));
+	wprintf(L"PASS option label grouped and ungrouped text fallback, implicit values, snapshots, Reset and quiet edits\n");
+
+	worker = CreateThread(NULL, 0, WrongThreadOptionLabel, static_cast<IHTMLOptionElement3*>(labels), 0, NULL);
+	VerifyShell(worker && WAIT_OBJECT_0 == WaitForSingleObject(worker, INFINITE));
+	VerifyShell(GetExitCodeThread(worker, &code) && code == 1);
+	VerifyShell(E_ACCESSDENIED == panel->put_innerHTML(CStackBSTR(L"<select><option label='X'>Y</option></select>")));
+	Check(CheckLabeledImport(document, dom, list));
+	Check(authored->CopyAuthoredMarkup(&after, &markup));
+	VerifyShell(!lstrcmpW(before, after) && !lstrcmpW(original, markup));
+	VerifyShell(S_FALSE == persist->IsDirty() && !GetModuleHandleW(L"chakra.dll"));
+	VerifyShell(S_OK == document->queryCommandEnabled(CStackBSTR(L"Undo"), &state) && !state);
+	VerifyShell(S_OK == document->queryCommandEnabled(CStackBSTR(L"Redo"), &state) && !state);
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	VerifyShell(FAILED(labels->get_label(&stale)) && !stale);
+	VerifyShell(FAILED(labels->put_label(caption)));
+	wprintf(L"PASS option label targets, STA, markup policy, stale load, authored source, history and script denial\n");
+
+Cleanup:
+	if(worker)
+	{
+		CloseHandle(worker);
+	}
 	return hr;
 }
 
@@ -8725,6 +8981,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	Check(TestCustomValidity(srObject, hwndChild));
 	Check(TestSelectSize(srObject, hwndChild));
 	Check(TestOptionGroups(srObject, hwndChild));
+	Check(TestOptionLabels(srObject));
 	Check(TestNativeSnapshots(srObject));
 	Check(TestNativeConstraints(srObject, hwndChild));
 	Check(TestNativeValidity(srObject, hwndChild));

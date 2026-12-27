@@ -657,6 +657,7 @@ class CTritonHtmlElement : public CBaseUnknown, public CTritonHtmlElementBase, p
 	public CTritonIFrameElement3Base,
 	public CTritonHTMLFormElementBase, public CTritonHTMLInputElementBase, public CTritonHTMLTextAreaElementBase,
 	public CTritonHTMLSelectElementBase, public CTritonHTMLButtonElementBase, public CTritonHTMLOptionElementBase,
+	public IHTMLOptionElement3,
 	public ITritonElementEvents, public ITritonHtmlDialogElement, public ITritonHtmlFormElement, public ITritonFormDataSource
 {
 private:
@@ -990,6 +991,7 @@ public:
 		if(Entry().iOption >= 0)
 		{
 			UNK_INTERFACE_PATH(IHTMLOptionElement, CTritonHTMLOptionElementBase)
+			UNK_INTERFACE(IHTMLOptionElement3)
 			UNK_INTERFACE_PATH(IHTMLElement3, CTritonHtmlElement3Base)
 		}
 		*ppvObj = NULL;
@@ -1713,6 +1715,31 @@ public:
 	IFACEMETHODIMP get_text (BSTR* value)
 	{
 		return Option().Text(m_node, value);
+	}
+
+	IFACEMETHODIMP get_label (BSTR* value)
+	{
+		HRESULT hr;
+		CheckIf(!value, E_POINTER);
+		*value = NULL;
+		Check(CheckQueryAccess());
+		// The form model already resolves an absent label to the option text.
+		hr = CopyElementString(Option().label, value);
+
+	Cleanup:
+		return hr;
+	}
+
+	IFACEMETHODIMP put_label (BSTR value)
+	{
+		HRESULT hr;
+		CStackBSTR name(SLP(L"label"));
+		Check(CheckFieldAccess());
+		CheckAlloc(name);
+		hr = WriteDomAttribute(m_arena, m_node, name, value, 0, NULL);
+
+	Cleanup:
+		return hr;
 	}
 
 	IFACEMETHODIMP get_index (LONG* value)
@@ -4481,7 +4508,7 @@ Cleanup:
 }
 
 #include "TritonLiveTree.inl"
-enum InertSource { DocumentMarkup, FragmentMarkup, NativeSubtree, NativeGroupSubtree };
+enum InertSource { DocumentMarkup, FragmentMarkup, NativeSubtree, NativeGroupSubtree, NativeOptionSubtree };
 static HRESULT CheckInertBranch (CTritonDomArena* arena, const GumboNode* node, InertSource source, UINT depth);
 #include "TritonDetached.inl"
 #include "TritonInertMarkup.inl"
@@ -5216,6 +5243,7 @@ static HRESULT WriteDomAttribute (CTritonDomArena* arena, GumboNode* node, BSTR 
 	CTritonDomEditScope storage(arena);
 	CTritonDocument::DomEditSnapshot snapshot;
 	bool native = false;
+	bool detachedLabel = false;
 	const GumboNode* changedSelect = NULL;
 	CStackBSTR validated;
 	CHAR utf8[4096];
@@ -5235,6 +5263,7 @@ static HRESULT WriteDomAttribute (CTritonDomArena* arena, GumboNode* node, BSTR 
 	if(!batch)
 	{
 		Check(CheckMutation(arena, node, &document, &native, &fragment));
+		const bool optionLabel = ChoiceTag(node, GUMBO_TAG_OPTION) && !strcmp(utf8, "label");
 		if(fragment)
 		{
 			// CTritonStyle already validated the complete declaration list.
@@ -5242,6 +5271,12 @@ static HRESULT WriteDomAttribute (CTritonDomArena* arena, GumboNode* node, BSTR 
 			const bool validatedStyle = typedEdit && !strcmp(utf8, "style");
 			CheckIf(!LiveContainer(node, fragment) ||
 				(!validatedStyle && !OrdinaryAttribute(node->v.element.tag, utf8)), E_ACCESSDENIED);
+		}
+		else if(optionLabel && !document && arena->Detached() && !arena->Basic() && !arena->owner->document->IsDesignMode())
+		{
+			// Named and typed writes must refresh the same detached option.
+			Check(CheckFragmentEdit(arena));
+			detachedLabel = true;
 		}
 		if(native)
 		{
@@ -5253,6 +5288,11 @@ static HRESULT WriteDomAttribute (CTritonDomArena* arena, GumboNode* node, BSTR 
 					Check(TransformInline(InlineReplace, "", "", value, &validated));
 					value = validated;
 				}
+			}
+			else if(optionLabel)
+			{
+				CheckIf(!ChoiceContainer(node->parent), E_ACCESSDENIED);
+				changedSelect = OwningSelect(node->parent);
 			}
 			else if(ChoiceTag(node, GUMBO_TAG_OPTGROUP) && (!strcmp(utf8, "label") || !strcmp(utf8, "disabled")))
 			{
@@ -5269,11 +5309,16 @@ static HRESULT WriteDomAttribute (CTritonDomArena* arena, GumboNode* node, BSTR 
 				CheckIf(!checked && !OrdinaryAttribute(node->v.element.tag, utf8), E_ACCESSDENIED);
 			}
 		}
+		if(optionLabel && (native || detachedLabel) && !removed)
+		{
+			CheckIf(SysStringByteLen(value) % sizeof(WCHAR), E_INVALIDARG);
+			CheckIf(SysStringLen(value) > TRITON_MAX_INPUT_BYTES, HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
+		}
 	}
 	previous = node->v.element.attributes;
 	UINT index = FindDomAttribute(previous, utf8, flags);
 	CheckIfIgnore(removed && index == previous.length, S_OK);
-	if((native || fragment) && !removed && index < previous.length)
+	if((native || fragment || detachedLabel) && !removed && index < previous.length)
 	{
 		const GumboAttribute* old = static_cast<const GumboAttribute*>(previous.data[index]);
 		CStackBSTR current;
@@ -5341,7 +5386,11 @@ static HRESULT WriteDomAttribute (CTritonDomArena* arena, GumboNode* node, BSTR 
 		snapshot.SetDisclosureChange(node, !removed && 0 == lstrcmpiA(utf8, "open") && index == previous.length);
 	}
 	node->v.element.attributes = changed;
-	if(fragment)
+	if(detachedLabel)
+	{
+		hr = PublishChoices(arena);
+	}
+	else if(fragment)
 	{
 		hr = RefreshFragment(arena);
 	}
@@ -7202,7 +7251,8 @@ IFACEMETHODIMP CTritonHtmlElement::Invoke (DISPID dispid, REFIID riid, LCID, WOR
 		__uuidof(IHTMLIFrameElement3), __uuidof(IHTMLFrameBase), __uuidof(IHTMLFrameBase2),
 		__uuidof(IHTMLIFrameElement), __uuidof(IHTMLIFrameElement2),
 		__uuidof(IHTMLFormElement), __uuidof(IHTMLInputElement), __uuidof(IHTMLSelectElement),
-		__uuidof(IHTMLTextAreaElement), __uuidof(IHTMLButtonElement), __uuidof(IHTMLOptionElement)
+		__uuidof(IHTMLTextAreaElement), __uuidof(IHTMLButtonElement), __uuidof(IHTMLOptionElement),
+		__uuidof(IHTMLOptionElement3)
 	};
 	CheckIf(IID_NULL != riid, DISP_E_UNKNOWNINTERFACE);
 	CheckIf(!pParams, E_POINTER);

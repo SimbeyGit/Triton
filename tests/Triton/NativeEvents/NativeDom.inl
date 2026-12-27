@@ -663,8 +663,15 @@ static void VerifyCustomValidity (View& view, bool mixed)
 static void VerifyGroupAccessibility (View& view)
 {
 	view.Load(SLP("<!doctype html><select id='list' size='3'><option>A</option><option>B</option>"
-		"<option>C</option><option>D</option><optgroup id='group' label='Warm'><option>Red</option></optgroup></select><input id='text'>"));
+		"<option>C</option><option>D</option><optgroup id='group' label='Warm'><option id='red'>Red</option></optgroup></select>"
+		"<select><option id='blue' selected>Blue</option></select><input id='text'>"));
 	Element group(view.dom, L"group");
+	Element red(view.dom, L"red");
+	Element blue(view.dom, L"blue");
+	TStackRef<IHTMLOptionElement3> caption;
+	TStackRef<IHTMLOptionElement3> dropdown;
+	REQUIRE(S_OK == red.html.QueryInterface(&caption));
+	REQUIRE(S_OK == blue.html.QueryInterface(&dropdown));
 	CStackBSTR disabled(L"disabled");
 	VARIANT value = {VT_BSTR};
 	VARIANT option = {VT_I4};
@@ -679,11 +686,16 @@ static void VerifyGroupAccessibility (View& view)
 	{
 		if(1 == pass)
 		{
+			REQUIRE(S_OK == caption->put_label(CStackBSTR(L"Scarlet")));
+			REQUIRE(S_OK == dropdown->put_label(CStackBSTR(L"Azure")));
 			REQUIRE(S_OK == group.html->setAttribute(disabled, value, 0));
 		}
 		else if(2 == pass)
 		{
+			CStackBSTR label(L"label");
 			REQUIRE(S_OK == group.html->removeAttribute(disabled, 0, &removed) && removed);
+			REQUIRE(S_OK == red.html->removeAttribute(label, 0, &removed) && removed);
+			REQUIRE(S_OK == blue.html->removeAttribute(label, 0, &removed) && removed);
 		}
 		SendMessageW(window, WM_PAINT, 0, 0);
 		TStackRef<IAccessible> root;
@@ -695,7 +707,11 @@ static void VerifyGroupAccessibility (View& view)
 			reinterpret_cast<void**>(&root)));
 		REQUIRE(S_OK == root->get_accChild(child, &first) && first);
 		REQUIRE(S_OK == first.QueryInterface(&select));
-		REQUIRE(S_OK == select->get_accName(option, &name) && !lstrcmpW(name, L"Red"));
+		REQUIRE(S_OK == select->get_accName(option, &name) && !lstrcmpW(name, 1 == pass ? L"Scarlet" : L"Red"));
+		VARIANT picker = {VT_I4};
+		picker.lVal = 2;
+		name.Clear();
+		REQUIRE(S_OK == root->get_accValue(picker, &name) && !lstrcmpW(name, 1 == pass ? L"Azure" : L"Blue"));
 		REQUIRE(S_OK == select->get_accState(option, &state) && VT_I4 == state.vt);
 		REQUIRE((state.lVal & STATE_SYSTEM_SELECTED) && !!(state.lVal & STATE_SYSTEM_UNAVAILABLE) == (1 == pass));
 		VariantClear(&state);
@@ -706,6 +722,13 @@ static void VerifyGroupAccessibility (View& view)
 		REQUIRE(S_OK == select->accLocation(&x, &y, &width, &height, option));
 		REQUIRE(width > 0 && height > 0);
 	}
+	view.Key(list, VK_HOME);
+	view.Key(list, VK_END);
+	TStackRef<IHTMLSelectElement> choices;
+	LONG selected;
+	REQUIRE(S_OK == list.html.QueryInterface(&choices));
+	REQUIRE(S_OK == choices->get_selectedIndex(&selected) && 4 == selected);
+	wprintf(L"PASS option label accessible list and dropdown captions, restored text, scrolling and keyboard\n");
 	wprintf(L"PASS group attributes scrolled option stays visible, selected and accessible with inherited disabling\n");
 }
 
@@ -715,6 +738,7 @@ struct GroupCallback
 	IHTMLElement* group;
 	IHTMLDOMNode* parent;
 	IHTMLDOMNode* node;
+	IHTMLOptionElement3* option;
 };
 
 static void EditGroupDuringClick (CSink* sink, const TritonElementEvent*)
@@ -729,6 +753,7 @@ static void EditGroupDuringClick (CSink* sink, const TritonElementEvent*)
 	if(1 == sink->count)
 	{
 		REQUIRE(S_OK == edit.select->add(edit.group, empty));
+		REQUIRE(S_OK == edit.option->put_label(CStackBSTR(L"Member")));
 		REQUIRE(S_OK == edit.group->setAttribute(label, value, 0));
 		value.bstrVal = NULL;
 		REQUIRE(S_OK == edit.group->setAttribute(disabled, value, 0));
@@ -737,6 +762,11 @@ static void EditGroupDuringClick (CSink* sink, const TritonElementEvent*)
 	{
 		TStackRef<IHTMLDOMNode> result;
 		VARIANT_BOOL removed = VARIANT_TRUE;
+		TStackRef<IHTMLElement> member;
+		REQUIRE(S_OK == edit.option->QueryInterface(&member));
+		REQUIRE(E_ACCESSDENIED == edit.option->put_label(heading));
+		REQUIRE(E_ACCESSDENIED == member->setAttribute(label, value, 0));
+		REQUIRE(E_ACCESSDENIED == member->removeAttribute(label, 0, &removed) && !removed);
 		REQUIRE(E_ACCESSDENIED == edit.group->setAttribute(label, value, 0));
 		REQUIRE(E_ACCESSDENIED == edit.group->removeAttribute(disabled, 0, &removed) && !removed);
 		REQUIRE(E_ACCESSDENIED == edit.select->add(edit.group, empty));
@@ -762,7 +792,11 @@ static void VerifyOptionGroups (View& view, bool mixed)
 	REQUIRE(S_OK == group.QueryInterface(&node));
 	REQUIRE(S_OK == list.html.QueryInterface(&select));
 	REQUIRE(S_OK == list.html.QueryInterface(&parent));
-	GroupCallback edit = {select, group, parent, node};
+	TStackRef<IHTMLDOMNode> member;
+	TStackRef<IHTMLOptionElement3> option;
+	REQUIRE(S_OK == node->get_firstChild(&member) && member);
+	REQUIRE(S_OK == member.QueryInterface(&option));
+	GroupCallback edit = {select, group, parent, node, option};
 	sink.Attach(__new CSink);
 	sink->during = EditGroupDuringClick;
 	sink->context = &edit;
@@ -781,6 +815,9 @@ static void VerifyOptionGroups (View& view, bool mixed)
 	}
 	line.Remove(TritonEventClick, sink);
 	VARIANT attr = {0};
+	CStackBSTR caption;
+	REQUIRE(S_OK == option->get_label(&caption) && !lstrcmpW(caption, L"Member"));
+	wprintf(L"PASS option label native callback, script reads and blocked script reentry\n");
 	REQUIRE(S_OK == group->getAttribute(CStackBSTR(L"label"), 0, &attr));
 	REQUIRE(VT_BSTR == attr.vt && !lstrcmpW(attr.bstrVal, L"Native"));
 	VariantClear(&attr);
@@ -1009,7 +1046,7 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 {
 	View owner(factory);
 	View foreign(factory);
-	owner.Load(SLP(FORM "<div id='output'>authored</div><select id='sizes'><option>A</option></select>"));
+	owner.Load(SLP(FORM "<div id='output'>authored</div><select id='sizes'><option id='choice'>A</option></select>"));
 	foreign.Load(SLP(FORM));
 	Element output(owner.dom, L"output");
 	Element foreignField(foreign.dom, L"text");
@@ -1125,7 +1162,14 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	REQUIRE(S_OK == select->add(group, append));
 	REQUIRE(S_OK == sizes.html.QueryInterface(&listNode));
 	REQUIRE(S_OK == group.QueryInterface(&groupNode));
+	Element choice(owner.dom, L"choice");
+	TStackRef<IHTMLOptionElement3> caption;
+	CStackBSTR stale;
+	REQUIRE(S_OK == choice.html.QueryInterface(&caption));
+	REQUIRE(S_OK == caption->put_label(value));
 	REQUIRE(S_OK == edit->put_designMode(CStackBSTR(L"On")));
+	REQUIRE(FAILED(caption->get_label(&stale)) && !stale);
+	REQUIRE(FAILED(caption->put_label(value)));
 	REQUIRE(FAILED(group->setAttribute(CStackBSTR(L"label"), append, 0)));
 	REQUIRE(FAILED(group->removeAttribute(CStackBSTR(L"disabled"), 0, &hit)));
 	REQUIRE(FAILED(select->add(group, append)));
@@ -1237,9 +1281,13 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 		"c.replace('next','done');});"
 		"function tritonCommand(x){"
 		"if(x==='groups'){var group=document.querySelector('#sizes > optgroup');"
+		"var member=document.querySelector('#sizes > optgroup > option');"
+		"try{member.setAttribute('label','Script');}catch(err){}"
+		"try{member.removeAttribute('label');}catch(err){}"
 		"try{group.setAttribute('label','Script');}catch(err){}"
 		"try{group.removeAttribute('disabled');}catch(err){}"
-		"document.getElementById('text').value=group.getAttribute('label')==='Native'&&"
+		"document.getElementById('text').value=member.getAttribute('label')==='Member'&&"
+		"group.getAttribute('label')==='Native'&&"
 		"group.hasAttribute('disabled')&&document.querySelectorAll('#sizes > optgroup > option').length===1?"
 		"'grouped':'wrong';"
 		"line.click();return;}"

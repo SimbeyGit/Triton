@@ -143,6 +143,12 @@ extern __declspec(selectany) const IID IID_ITritonInlineStyle = __uuidof(ITriton
 // removeAttribute before import or on a direct group of a live select.
 // The presence of disabled disables the group, even with value "false".
 // Selected options retain selection but disabled choices are not submitted.
+//
+// Query an option for IHTMLOptionElement3. get_label returns its display
+// caption. put_label sets a literal caption without changing text or value.
+// An empty label stays empty. Remove the label with IHTMLElement::removeAttribute
+// to restore the text fallback. getAttribute distinguishes an absent label
+// (VT_NULL) from an empty one (VT_BSTR). IHTMLSelectElement::add accepts both.
 
 // Query a text input or textarea. Offsets are UTF-16 code units. The
 // direction is "forward" or "backward". NULL and "none" use forward.

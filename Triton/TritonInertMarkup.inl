@@ -175,7 +175,7 @@ static HRESULT CheckInertBranch (CTritonDomArena* arena, const GumboNode* node, 
 				LONG rows = strtol(attr->value, &end, 10);
 				CheckIf(*end || rows < 1 || rows > TritonMaxSelectRows, E_ACCESSDENIED);
 			}
-			else if(NativeSubtree == source && !strcmp(attr->name, "tabindex"))
+			else if((NativeSubtree == source || NativeOptionSubtree == source) && !strcmp(attr->name, "tabindex"))
 			{
 				// Allow a numeric tab stop to travel with its element. The markup
 				// parser and script attribute policy remain unchanged.
@@ -189,7 +189,10 @@ static HRESULT CheckInertBranch (CTritonDomArena* arena, const GumboNode* node, 
 				bool multiple = !arena->owner->guard && GUMBO_TAG_SELECT == e.tag && !strcmp(attr->name, "multiple");
 				bool groupAttribute = source == NativeGroupSubtree && (!strcmp(attr->name, "label") ||
 					(e.tag == GUMBO_TAG_OPTGROUP && !strcmp(attr->name, "disabled")));
-				CheckIf(!multiple && !groupAttribute && !OrdinaryAttribute(e.tag, attr->name) &&
+				// Only the option passed to select.add gets this import permission.
+				const bool optionLabel = source == NativeOptionSubtree && depth == 1 &&
+					e.tag == GUMBO_TAG_OPTION && !strcmp(attr->name, "label");
+				CheckIf(!multiple && !groupAttribute && !optionLabel && !OrdinaryAttribute(e.tag, attr->name) &&
 					!ConstructionAttribute(e.tag, attr->name, attr->value), E_ACCESSDENIED);
 			}
 		}
