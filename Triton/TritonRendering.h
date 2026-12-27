@@ -219,6 +219,14 @@ struct TritonScrollBox
 	sysint clip;
 };
 
+// Installed only on the control's screen display. Never call out to a
+// host here, as layout and paint may still be in progress.
+class ITritonScrollObserver
+{
+public:
+	virtual VOID ScrollChanged (CTritonTextContent* content, sysint element, POINT before, TritonEventOrigin origin) = 0;
+};
+
 class CTritonDisplayList
 {
 private:
@@ -278,6 +286,8 @@ private:
 		FLOAT fileButtonWidth;
 	};
 	TArray<TritonScrollBox> m_scrollBoxes;
+	ITritonScrollObserver* m_scrollObserver;
+	VOID CommitScroll (const TritonScrollBox& box, TritonEventOrigin origin);
 	HRESULT ArrangeScrollBox (const CTritonTextContent& content, sysint element, sysint clip, sysint firstText,
 		const D2D1_RECT_F& client, FLOAT bottom);
 	const PaintItem* ScrollClip (sysint element) const;
@@ -521,7 +531,9 @@ public:
 	D2D1_SIZE_F GetScrollExtent () const;
 	HRESULT ReadElementOverflow (sysint index, const RECT& client, LONG& width, LONG& height) const;
 	const TritonScrollBox* ScrollBox (sysint element) const;
-	bool ScrollElement (sysint element, FLOAT x, FLOAT y);
+	VOID SetScrollObserver (ITritonScrollObserver* observer);
+	VOID NotifyScroll (sysint element, FLOAT oldX, FLOAT oldY, FLOAT x, FLOAT y, TritonEventOrigin origin);
+	bool ScrollElement (sysint element, FLOAT x, FLOAT y, TritonEventOrigin origin = TritonEventSynthetic);
 	bool RevealAncestors (sysint element, D2D1_RECT_F& target, INT align);
 	VOID ClipToAncestors (sysint element, D2D1_RECT_F& target, FLOAT scrollX, FLOAT scrollY) const;
 	bool ScrollDrag (sysint element, FLOAT x, FLOAT y, FLOAT scrollX, FLOAT scrollY);
@@ -638,7 +650,7 @@ private:
 		ITritonFramePresenter* presenter);
 	UINT GetWindowDpi (HWND hwnd);
 	VOID DiscardTarget ();
-	VOID ClampScroll ();
+	VOID SetScrollPosition (FLOAT x, FLOAT y, TritonEventOrigin origin);
 
 protected:
 	virtual HRESULT DrawFrame (ID2D1RenderTarget* pTarget, ID2D1SolidColorBrush* pBrush,
@@ -687,14 +699,14 @@ public:
 	FLOAT FormBoxHeight (sysint field) const;
 	bool ChoiceRowRect (sysint field, sysint row, FLOAT height, D2D1_RECT_F& rect) const;
 	bool ScrollWheel (HWND hwnd, SHORT nDelta, bool horizontal = false);
-	VOID ScrollTo (HWND hwnd, FLOAT x, FLOAT y);
+	VOID ScrollTo (HWND hwnd, FLOAT x, FLOAT y, TritonEventOrigin origin = TritonEventSynthetic);
 	bool ScrollSelection (HWND hwnd, POINT point);
 	bool ScrollFormSelection (TritonFormControl& field, sysint index, POINT point) const;
 	VOID ReadScroll (FLOAT& x, FLOAT& y) const;
 	VOID ReadScrollSize (LONG& width, LONG& height) const;
 	VOID UpdateScrollBars (HWND hwnd);
 	VOID ReadViewportScrollbars (TritonViewportScrollbar (&bars)[2]) const;
-	VOID ScrollBar (HWND hwnd, bool horizontal, UINT command);
+	VOID ScrollBar (HWND hwnd, bool horizontal, UINT command, TritonEventOrigin origin = TritonEventPointer);
 	HRESULT GetEmbeddedWindows (HWND hwnd, TArray<TritonFormBox>& boxes);
 	VOID RevealFormControl (HWND hwnd, sysint field);
 	HRESULT HitFormText (const TritonFormControl& field, sysint index, POINT at, UINT& offset, bool& trailing, bool nearest) const;

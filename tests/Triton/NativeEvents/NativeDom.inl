@@ -1553,8 +1553,281 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	wprintf(L"PASS DOM foreign owner, projection rollback, stale references, authored restoration and Design Undo\n");
 }
 
+class CScrollCapture : public CBaseUnknown, public ITritonDocumentEventSink
+{
+public:
+	UINT count;
+	DWORD scope;
+
+	CScrollCapture () : count(0), scope(0)
+	{
+	}
+
+	IMP_BASE_UNKNOWN
+	BEGIN_UNK_MAP
+		UNK_INTERFACE(ITritonDocumentEventSink)
+	END_UNK_MAP
+
+	IFACEMETHODIMP OnDocumentEvent (const TritonDocumentEvent* info, const TritonElementEventDetails* details, DWORD*)
+	{
+		REQUIRE(TritonEventScroll == info->kind && TritonPhaseCapture == info->phase);
+		REQUIRE(info->target && info->currentTarget && !details->available);
+		REQUIRE(!(info->state & (TritonCancelable | TritonBubbles | TritonDefaultPrevented)));
+		REQUIRE(info->scope == static_cast<DWORD>(count % 2 ? TritonScopeDocument : TritonScopeWindow));
+		scope = info->scope;
+		++count;
+		return S_OK;
+	}
+};
+
+static void ScrollAgain (CSink* sink, const TritonElementEvent* info)
+{
+	TStackRef<IHTMLElement2> target;
+	LONG y;
+	REQUIRE(S_OK == info->target->QueryInterface(IID_IHTMLElement2, reinterpret_cast<void**>(&target)));
+	REQUIRE(S_OK == target->get_scrollTop(&y));
+	if(1 == sink->count)
+	{
+		REQUIRE(50 == y);
+		REQUIRE(S_OK == target->put_scrollTop(75));
+		Pump();
+		REQUIRE(1 == sink->count);
+	}
+	else
+	{
+		REQUIRE(2 == sink->count && 75 == y);
+	}
+}
+
+static void RestorePane (CSink* sink, const TritonElementEvent*)
+{
+	REQUIRE(S_OK == static_cast<IHTMLElement2*>(sink->context)->put_scrollLeft(0));
+}
+
+static void VerifyScrollNotifications (View& view, bool mixed)
+{
+	static const char page[] = "<!doctype html><html id='root'><style>body{margin:0}"
+		"#pane{width:180px;height:100px;overflow:scroll}#pane.flat{overflow:visible}"
+		".big{width:2400px;height:2400px}</style>"
+		"<div id='wrap'><div id='pane'><div id='inside' class='big'>Inside</div></div></div>"
+		"<div id='extent' class='big'>Outside</div><input id='text' value='initial'>"
+		"<script>var pane=document.getElementById('pane'),hits=0;"
+		"function note(){document.getElementById('text').value=String(++hits);}"
+		"pane.addEventListener('scroll',note);document.addEventListener('scroll',note);"
+		"window.addEventListener('scroll',note);"
+		"function tritonCommand(x){if(x==='move'){pane.scrollTop=12;return;}"
+		"pane.dispatchEvent(new Event('scroll'));document.dispatchEvent(new Event('scroll'));"
+		"window.dispatchEvent(new Event('scroll'));}</script></html>";
+	view.Load(SLP(page), mixed);
+	Element root(view.dom, L"root");
+	Element pane(view.dom, L"pane");
+	Element wrap(view.dom, L"wrap");
+	Element inside(view.dom, L"inside");
+	Element extent(view.dom, L"extent");
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLWindow2> window;
+	TStackRef<IHTMLElement2> viewport;
+	TStackRef<IHTMLElement2> box;
+	TStackRef<ITritonDocumentEvents> events;
+	TStackRef<CScrollCapture> pageSink;
+	TStackRef<CSink> outer;
+	TStackRef<CSink> inner;
+	TStackRef<CSink> capture;
+	TStackRef<CSink> bubble;
+	TStackRef<CSink> input;
+	TStackRef<CSink> once;
+	TStackRef<CSink> again;
+	TStackRef<ITritonAuthoredMarkup> source;
+	TStackRef<IPersistStreamInit> persist;
+	CStackBSTR before;
+	CStackBSTR original;
+	CStackBSTR after;
+	CStackBSTR saved;
+	VARIANT_BOOL enabled;
+	LONG x;
+	LONG y;
+	const DWORD flags = TritonCapture | TritonIncludeSynthetic;
+	HWND hwnd = view.Control();
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	REQUIRE(S_OK == view.dom.QueryInterface(&document));
+	REQUIRE(S_OK == view.dom.QueryInterface(&source));
+	REQUIRE(S_OK == view.dom.QueryInterface(&persist));
+	REQUIRE(S_OK == source->CopyAuthoredMarkup(&before, &original));
+	REQUIRE(S_OK == document->get_parentWindow(&window));
+	REQUIRE(S_OK == root.html.QueryInterface(&viewport));
+	REQUIRE(S_OK == pane.html.QueryInterface(&box));
+	REQUIRE(S_OK == view.dom.QueryInterface(&events));
+	pageSink.Attach(__new CScrollCapture);
+	outer.Attach(__new CSink);
+	inner.Attach(__new CSink);
+	capture.Attach(__new CSink(TritonPreventDefault));
+	bubble.Attach(__new CSink);
+	input.Attach(__new CSink);
+	once.Attach(__new CSink);
+	outer->target = root.html;
+	inner->target = pane.html;
+	capture->target = pane.html;
+	REQUIRE(S_OK == events->AddEventListener(TritonScopeWindow, TritonEventScroll, pageSink, flags));
+	REQUIRE(S_OK == events->AddEventListener(TritonScopeDocument, TritonEventScroll, pageSink, flags));
+	root.Add(TritonEventScroll, outer, TritonIncludeSynthetic);
+	pane.Add(TritonEventScroll, inner, TritonIncludeSynthetic);
+	pane.Add(TritonEventScroll, input);
+	pane.Add(TritonEventScroll, once, TritonOnce | TritonIncludeSynthetic);
+	wrap.Add(TritonEventScroll, capture, flags);
+	wrap.Add(TritonEventScroll, bubble, TritonIncludeSynthetic);
+	if(mixed)
+	{
+		Command(view, L"dispatch");
+		Pump();
+		view.CheckValue(L"3");
+		REQUIRE(!pageSink->count && !inner->count && !once->count);
+		Command(view, L"move");
+		REQUIRE(!inner->count);
+		Pump();
+		REQUIRE(1 == inner->count && 1 == once->count && !input->count);
+		REQUIRE(TritonOriginSynthetic == inner->origin && !(inner->state & TritonTrusted));
+		REQUIRE(S_OK == box->get_scrollTop(&y) && 12 == y);
+		REQUIRE(S_OK == window->scrollBy(8, 16));
+		Pump();
+		REQUIRE(1 == outer->count && 4 == pageSink->count);
+		view.CheckValue(L"3");
+		wprintf(L"PASS scroll events separate script dispatch, actual movement and native-only delivery\n");
+		return;
+	}
+	view.CheckDenied(1);
+	REQUIRE(S_OK == window->scrollTo(3, 7));
+	REQUIRE(S_OK == window->scrollBy(5, 9));
+	REQUIRE(S_OK == box->put_scrollTop(24));
+	REQUIRE(S_OK == box->put_scrollLeft(13));
+	REQUIRE(!outer->count && !inner->count && !capture->count && !pageSink->count);
+	Pump();
+	REQUIRE(1 == outer->count && 1 == inner->count && 1 == once->count && !input->count);
+	REQUIRE(4 == pageSink->count && TritonScopeDocument == pageSink->scope);
+	REQUIRE(1 == capture->count && !bubble->count && capture->order < inner->order);
+	REQUIRE(TritonPhaseCapture == capture->phase && TritonPhaseTarget == inner->phase);
+	REQUIRE(TritonOriginSynthetic == inner->origin && !inner->state && !outer->state);
+	REQUIRE(S_OK == viewport->get_scrollLeft(&x) && 8 == x);
+	REQUIRE(S_OK == viewport->get_scrollTop(&y) && 16 == y);
+	REQUIRE(S_OK == box->get_scrollTop(&y) && 24 == y);
+	REQUIRE(S_OK == box->get_scrollLeft(&x) && 13 == x);
+	REQUIRE(S_OK == window->scrollBy(0, 0));
+	REQUIRE(S_OK == box->put_scrollTop(24));
+	REQUIRE(S_OK == box->put_scrollLeft(19));
+	REQUIRE(S_OK == box->put_scrollLeft(13));
+	Pump();
+	REQUIRE(4 == pageSink->count && 1 == inner->count && 1 == outer->count);
+	wprintf(L"PASS scroll events root and overflow targets, capture, synthetic opt-in, coalescing and no-ops\n");
+
+	REQUIRE(S_OK == window->scrollTo(0, 0));
+	REQUIRE(S_OK == box->put_scrollTop(0));
+	Pump();
+	POINT overPane = {20, 20};
+	POINT overPage = {320, 160};
+	REQUIRE(ClientToScreen(hwnd, &overPane) && ClientToScreen(hwnd, &overPage));
+	UINT lines = 3;
+	SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+	if(lines)
+	{
+		SendMessageW(hwnd, WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA), MAKELPARAM(overPane.x, overPane.y));
+		Pump();
+		REQUIRE(1 == input->count && 3 == inner->count && 2 == outer->count);
+		REQUIRE(TritonOriginPointer == input->origin && TritonTrusted == input->state);
+		SendMessageW(hwnd, WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA), MAKELPARAM(overPage.x, overPage.y));
+		Pump();
+		REQUIRE(3 == outer->count && 3 == inner->count && TritonOriginPointer == outer->origin);
+		REQUIRE(S_OK == window->scrollTo(0, 0));
+		Pump();
+		REQUIRE(S_OK == box->put_scrollTop(1));
+		SendMessageW(hwnd, WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA), MAKELPARAM(overPane.x, overPane.y));
+		Pump();
+		REQUIRE(4 == inner->count && 1 == input->count && TritonOriginSynthetic == inner->origin);
+	}
+	REQUIRE(1 == once->count && !bubble->count);
+	REQUIRE(S_FALSE == pane.events->RemoveEventListener(TritonEventScroll, once, 0));
+	wprintf(L"PASS scroll events independent wheel routing, mixed origins and once removal\n");
+
+	again.Attach(__new CSink);
+	again->during = ScrollAgain;
+	pane.Add(TritonEventScroll, again, TritonIncludeSynthetic);
+	REQUIRE(S_OK == box->put_scrollTop(50));
+	Pump();
+	REQUIRE(2 == again->count);
+	pane.Remove(TritonEventScroll, again);
+	REQUIRE(S_OK == box->put_scrollTop(LONG_MAX));
+	REQUIRE(S_OK == window->scrollTo(LONG_MAX, LONG_MAX));
+	Pump();
+	UINT count = pageSink->count;
+	REQUIRE(S_OK == window->scrollBy(LONG_MAX, LONG_MAX));
+	REQUIRE(S_OK == box->put_scrollTop(LONG_MAX));
+	Pump();
+	REQUIRE(count == pageSink->count);
+	REQUIRE(S_OK == inside.html->put_className(CStackBSTR(L"small")));
+	REQUIRE(S_OK == extent.html->put_className(CStackBSTR(L"small")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	REQUIRE(count == pageSink->count);
+	Pump();
+	REQUIRE(count + 4 == pageSink->count);
+	REQUIRE(S_OK == viewport->get_scrollTop(&y) && !y);
+	REQUIRE(S_OK == box->get_scrollTop(&y) && !y);
+	wprintf(L"PASS scroll events deferred listener writes, clamping and live layout shrink\n");
+
+	REQUIRE(S_OK == inside.html->put_className(CStackBSTR(L"big")));
+	REQUIRE(S_OK == box->put_scrollLeft(30));
+	Pump();
+	REQUIRE(count + 6 == pageSink->count);
+	REQUIRE(S_OK == box->get_scrollLeft(&x) && 30 == x);
+	REQUIRE(S_OK == box->put_scrollLeft(0));
+	Pump();
+	// The first target's listener undoes the second target's pending move.
+	REQUIRE(S_OK == extent.html->put_className(CStackBSTR(L"big")));
+	outer->context = static_cast<IHTMLElement2*>(box);
+	outer->during = RestorePane;
+	count = pageSink->count;
+	REQUIRE(S_OK == window->scrollBy(9, 0));
+	REQUIRE(S_OK == box->put_scrollLeft(25));
+	Pump();
+	outer->during = NULL;
+	REQUIRE(S_OK == viewport->get_scrollLeft(&x) && 9 == x);
+	REQUIRE(S_OK == box->get_scrollLeft(&x) && !x);
+	REQUIRE(count + 2 == pageSink->count);
+
+	count = pageSink->count;
+	REQUIRE(S_OK == box->put_scrollTop(10));
+	REQUIRE(S_OK == pane.html->put_className(CStackBSTR(L"flat")));
+	REQUIRE(S_OK == box->get_scrollTop(&y) && !y);
+	Pump();
+	REQUIRE(count == pageSink->count);
+	wprintf(L"PASS scroll events horizontal moves, cross-target restoration and loss of overflow before delivery\n");
+
+	REQUIRE(S_OK == pane.html->put_className(CStackBSTR(L"")));
+	REQUIRE(S_OK == box->put_scrollTop(20));
+	REQUIRE(S_OK == box->get_scrollTop(&y) && 20 == y);
+	count = pageSink->count;
+	REQUIRE(S_OK == wrap.html->put_innerHTML(CStackBSTR(L"<div id='pane'>New</div>")));
+	Pump();
+	REQUIRE(count == pageSink->count);
+	REQUIRE(S_OK == source->CopyAuthoredMarkup(&after, &saved));
+	REQUIRE(!lstrcmpW(before, after) && !lstrcmpW(original, saved));
+	REQUIRE(S_FALSE == persist->IsDirty());
+	REQUIRE(S_OK == document->queryCommandEnabled(CStackBSTR(L"Undo"), &enabled) && !enabled);
+	REQUIRE(S_OK == document->queryCommandEnabled(CStackBSTR(L"Redo"), &enabled) && !enabled);
+	view.CheckDenied(1);
+	wprintf(L"PASS scroll events discard replaced targets, scripting denied, clean authored source and history\n");
+
+	REQUIRE(S_OK == window->scrollTo(0, 25));
+	REQUIRE(S_OK == viewport->get_scrollTop(&y) && 25 == y);
+	view.Close();
+	Pump();
+	REQUIRE(count == pageSink->count);
+	wprintf(L"PASS scroll events discard pending notifications on control teardown\n");
+}
+
 static void NativeDom (IClassFactory* factory, bool mixed)
 {
+	{
+		View scroll(factory);
+		VerifyScrollNotifications(scroll, mixed);
+	}
 	{
 		View commands(factory);
 		VerifyFieldCommands(commands, mixed);

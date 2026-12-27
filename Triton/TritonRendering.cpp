@@ -84,7 +84,7 @@ IDWriteFontFallback* CTritonGraphics::FontFallback () const
 	return m_srFallback;
 }
 
-CTritonDisplayList::CTritonDisplayList () : m_rHeight(0.0f), m_background(0), m_pFixed(NULL), m_pFlexMeasurements(NULL)
+CTritonDisplayList::CTritonDisplayList () : m_scrollObserver(NULL), m_rHeight(0.0f), m_background(0), m_pFixed(NULL), m_pFlexMeasurements(NULL)
 {
 	m_emptyCaret = D2D1::RectF();
 }
@@ -160,9 +160,7 @@ HRESULT CTritonDisplayList::Build (CTritonTextContent* pContent, const CTritonGr
 	}
 	for(sysint i = 0; i < m_scrollBoxes.Length(); ++i)
 	{
-		const TritonScrollBox& box = m_scrollBoxes[i];
-		pContent->SetScrollOffset(box.element, 0, box.offset[0]);
-		pContent->SetScrollOffset(box.element, 1, box.offset[1]);
+		CommitScroll(m_scrollBoxes[i], TritonEventSynthetic);
 	}
 	m_rHeight = display.m_rHeight;
 	m_background = display.m_background;
@@ -3444,7 +3442,34 @@ VOID CTritonDisplayList::ClipToAncestors (sysint element, D2D1_RECT_F& target, F
 	}
 }
 
-bool CTritonDisplayList::ScrollElement (sysint element, FLOAT x, FLOAT y)
+VOID CTritonDisplayList::SetScrollObserver (ITritonScrollObserver* observer)
+{
+	m_scrollObserver = observer;
+}
+
+VOID CTritonDisplayList::NotifyScroll (sysint element, FLOAT oldX, FLOAT oldY, FLOAT x, FLOAT y, TritonEventOrigin origin)
+{
+	if(m_scrollObserver && m_srContent)
+	{
+		// Match the integer CSS pixels exposed by IHTMLElement2.
+		POINT before = {static_cast<LONG>(oldX), static_cast<LONG>(oldY)};
+		POINT after = {static_cast<LONG>(x), static_cast<LONG>(y)};
+		if(before.x != after.x || before.y != after.y)
+		{
+			m_scrollObserver->ScrollChanged(m_srContent, element, before, origin);
+		}
+	}
+}
+
+VOID CTritonDisplayList::CommitScroll (const TritonScrollBox& box, TritonEventOrigin origin)
+{
+	const FLOAT* previous = m_srContent->GetElement(box.element).scrollOffset;
+	NotifyScroll(box.element, previous[0], previous[1], box.offset[0], box.offset[1], origin);
+	m_srContent->SetScrollOffset(box.element, 0, box.offset[0]);
+	m_srContent->SetScrollOffset(box.element, 1, box.offset[1]);
+}
+
+bool CTritonDisplayList::ScrollElement (sysint element, FLOAT x, FLOAT y, TritonEventOrigin origin)
 {
 	const PaintItem* clip = ScrollClip(element);
 	if(!clip || (m_srContent->DomArena() && !m_srContent->DomArena()->Permitted()))
@@ -3464,8 +3489,7 @@ bool CTritonDisplayList::ScrollElement (sysint element, FLOAT x, FLOAT y)
 	// intersections from the clip stack so a previously invisible run can return.
 	box.offset[0] = x;
 	box.offset[1] = y;
-	m_srContent->SetScrollOffset(element, 0, x);
-	m_srContent->SetScrollOffset(element, 1, y);
+	CommitScroll(box, origin);
 	D2D1_RECT_F clips[512];
 	UINT depth = 0;
 	UINT active = 0;
@@ -5187,7 +5211,7 @@ HRESULT CTritonWindowRenderer::PrepareViewport (CTritonTextContent* content, FLO
 		const D2D1_SIZE_F extent = m_display.GetScrollExtent();
 		m_scrollWidth = extent.width;
 		m_scrollHeight = extent.height;
-		ClampScroll();
+		SetScrollPosition(m_scrollX, m_rScroll, TritonEventSynthetic);
 	}
 
 Cleanup:
@@ -5250,10 +5274,13 @@ VOID CTritonWindowRenderer::Paint (HWND hwnd, CTritonTextContent* pContent, cons
 	EndPaint(hwnd, &paint);
 }
 
-VOID CTritonWindowRenderer::ClampScroll ()
+VOID CTritonWindowRenderer::SetScrollPosition (FLOAT x, FLOAT y, TritonEventOrigin origin)
 {
-	m_scrollX = min(max(0.0f, m_scrollX), max(0.0f, m_scrollWidth - m_rWidth));
-	m_rScroll = min(max(0.0f, m_rScroll), max(0.0f, m_scrollHeight - m_rViewHeight));
+	x = min(max(0.0f, x), max(0.0f, m_scrollWidth - m_rWidth));
+	y = min(max(0.0f, y), max(0.0f, m_scrollHeight - m_rViewHeight));
+	m_display.NotifyScroll(-1, m_scrollX, m_rScroll, x, y, origin);
+	m_scrollX = x;
+	m_rScroll = y;
 }
 
 bool CTritonWindowRenderer::ScrollWheel (HWND hwnd, SHORT nDelta, bool horizontal)
@@ -5264,8 +5291,8 @@ bool CTritonWindowRenderer::ScrollWheel (HWND hwnd, SHORT nDelta, bool horizonta
 	SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &cLines, 0);
 	FLOAT page = horizontal ? m_rWidth : m_rViewHeight;
 	FLOAT step = WHEEL_PAGESCROLL == cLines ? page : cLines * 16.0f;
-	position += (horizontal ? nDelta : -nDelta) * step / WHEEL_DELTA;
-	ClampScroll();
+	FLOAT next = position + (horizontal ? nDelta : -nDelta) * step / WHEEL_DELTA;
+	SetScrollPosition(horizontal ? next : m_scrollX, horizontal ? m_rScroll : next, TritonEventPointer);
 	if(position != previous)
 	{
 		if(hwnd)
@@ -5289,13 +5316,11 @@ VOID CTritonWindowRenderer::ReadScroll (FLOAT& x, FLOAT& y) const
 	y = m_rScroll;
 }
 
-VOID CTritonWindowRenderer::ScrollTo (HWND hwnd, FLOAT x, FLOAT y)
+VOID CTritonWindowRenderer::ScrollTo (HWND hwnd, FLOAT x, FLOAT y, TritonEventOrigin origin)
 {
 	FLOAT previousX = m_scrollX;
 	FLOAT previous = m_rScroll;
-	m_scrollX = x;
-	m_rScroll = y;
-	ClampScroll();
+	SetScrollPosition(x, y, origin);
 	if(hwnd && (m_scrollX != previousX || m_rScroll != previous))
 	{
 		InvalidateRect(hwnd, NULL, FALSE);
@@ -5328,7 +5353,7 @@ bool CTritonDisplayList::ScrollDrag (sysint element, FLOAT x, FLOAT y, FLOAT scr
 			}
 			FLOAT dx = box->bar[0] ? SelectionScrollStep(point.x, clip->rect.left, clip->rect.right) : 0.0f;
 			FLOAT dy = box->bar[1] ? SelectionScrollStep(point.y, clip->rect.top, clip->rect.bottom) : 0.0f;
-			if((dx || dy) && ScrollElement(i, box->offset[0] + dx, box->offset[1] + dy))
+			if((dx || dy) && ScrollElement(i, box->offset[0] + dx, box->offset[1] + dy, TritonEventPointer))
 			{
 				return true;
 			}
@@ -5348,7 +5373,7 @@ bool CTritonWindowRenderer::ScrollSelection (HWND hwnd, POINT point)
 	const FLOAT x = m_scrollX;
 	const FLOAT y = m_rScroll;
 	ScrollTo(hwnd, x + SelectionScrollStep(point.x * scale, 0.0f, hwnd ? client.right * scale : m_rWidth),
-		y + SelectionScrollStep(point.y * scale, 0.0f, hwnd ? client.bottom * scale : m_rViewHeight));
+		y + SelectionScrollStep(point.y * scale, 0.0f, hwnd ? client.bottom * scale : m_rViewHeight), TritonEventPointer);
 	return x != m_scrollX || y != m_rScroll;
 }
 
@@ -5399,7 +5424,7 @@ VOID CTritonWindowRenderer::UpdateScrollBars (HWND hwnd)
 	SetScrollInfo(hwnd, SB_VERT, &info, TRUE);
 }
 
-VOID CTritonWindowRenderer::ScrollBar (HWND hwnd, bool horizontal, UINT command)
+VOID CTritonWindowRenderer::ScrollBar (HWND hwnd, bool horizontal, UINT command, TritonEventOrigin origin)
 {
 	FLOAT position = horizontal ? m_scrollX : m_rScroll;
 	FLOAT page = horizontal ? m_rWidth : m_rViewHeight;
@@ -5432,7 +5457,7 @@ VOID CTritonWindowRenderer::ScrollBar (HWND hwnd, bool horizontal, UINT command)
 		}
 		break;
 	}
-	ScrollTo(hwnd, horizontal ? position : m_scrollX, horizontal ? m_rScroll : position);
+	ScrollTo(hwnd, horizontal ? position : m_scrollX, horizontal ? m_rScroll : position, origin);
 }
 
 HRESULT CTritonWindowRenderer::GetEmbeddedWindows (HWND hwnd, TArray<TritonFormBox>& boxes)
@@ -5486,17 +5511,9 @@ VOID CTritonWindowRenderer::RevealFormControl (HWND hwnd, sysint field)
 			}
 			if(box.field == field && !box.fFixed)
 			{
-				if(box.rect.bottom > m_rScroll + m_rViewHeight)
-				{
-					m_rScroll = box.rect.bottom - m_rViewHeight;
-				}
-				m_rScroll = min(m_rScroll, box.rect.top);
-				if(box.rect.right > m_scrollX + m_rWidth)
-				{
-					m_scrollX = box.rect.right - m_rWidth;
-				}
-				m_scrollX = min(m_scrollX, box.rect.left);
-				ClampScroll();
+				FLOAT y = box.rect.bottom > m_rScroll + m_rViewHeight ? box.rect.bottom - m_rViewHeight : m_rScroll;
+				FLOAT x = box.rect.right > m_scrollX + m_rWidth ? box.rect.right - m_rWidth : m_scrollX;
+				SetScrollPosition(min(x, box.rect.left), min(y, box.rect.top), TritonEventSynthetic);
 				if(hwnd)
 				{
 					InvalidateRect(hwnd, NULL, FALSE);

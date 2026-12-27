@@ -35,7 +35,8 @@ class CTritonControl :
 	public ITritonLivePrint,
 	public IDropTarget,
 	private ITritonFormSite,
-	private ITritonFramePresenter
+	private ITritonFramePresenter,
+	private ITritonScrollObserver
 {
 private:
 	friend class CTritonDocument;
@@ -71,6 +72,10 @@ private:
 	TStackRef<CTritonDocument> m_srDocument;
 	CTritonDocument* m_pBootstrapDocument;
 	CTritonWindowRenderer m_renderer;
+	UINT m_scrollHold;
+	bool m_scrollPosted;
+	virtual VOID ScrollChanged (CTritonTextContent* content, sysint element, POINT before, TritonEventOrigin origin);
+	VOID PostScrollEvents ();
 	TritonPickerView m_picker;
 	ULONG_PTR m_pickerLoad;
 	DWORD m_pickerTypeTick;
@@ -332,7 +337,7 @@ private:
 	bool RouteViewInput (HWND hwnd, UINT message, WPARAM keys, LPARAM point, LRESULT& result);
 	static LRESULT HandleViewInput (CTritonControl* control, HWND hwnd, UINT message, WPARAM keys, LPARAM point);
 	bool ScrollViewWheel (WPARAM keys, LPARAM point, bool horizontal);
-	bool ScrollAncestor (sysint element, UINT axis, FLOAT step, bool page);
+	bool ScrollAncestor (sysint element, UINT axis, FLOAT step, bool page, TritonEventOrigin origin);
 	bool ScrollElementKey (UINT key);
 	bool HandleElementScrollbar (UINT message, LPARAM point);
 	bool HandleViewScrollbar (UINT message, LPARAM point);
@@ -530,7 +535,7 @@ public:
 private:
 	enum { WM_TRITON_LOAD_DOCUMENT = WM_APP + 1, WM_TRITON_TEXT_SERVICES = WM_APP + 2, WM_TRITON_ACCESSIBILITY = WM_APP + 3,
 		WM_TRITON_DISCLOSURE = WM_APP + 8, WM_TRITON_FRAME_WORK = WM_APP + 9,
-		WM_TRITON_CONNECTIVITY = WM_APP + 10,
+		WM_TRITON_CONNECTIVITY = WM_APP + 10, WM_TRITON_SCROLL = WM_APP + 11,
 		TRITON_FRAME_TIMER = 11, TRITON_SCRIPT_TIMER = 12,
 		TRITON_URL_TIMER = 1, TRITON_IFRAME_TIMER = 2, TRITON_VIEWPORT_TIMER = 3, TRITON_CARET_TIMER = 4,
 		TRITON_SPELL_TIMER = 6, TRITON_SELECTION_TIMER = 7, TRITON_DISCLOSURE_WORK = 8, TRITON_ACCESSIBILITY_WORK = 9, TRITON_DROP_TIMER = 10 };

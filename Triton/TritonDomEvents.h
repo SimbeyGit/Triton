@@ -55,6 +55,7 @@ public:
 	bool bubbles;
 	bool cancelable;
 	bool trusted;
+	bool nativeOnly;
 	bool hasToggle;
 	bool oldOpen;
 	bool newOpen;
@@ -92,6 +93,7 @@ class CTritonDomEvents
 		bool capture;
 		bool once;
 		bool passive;
+		bool nativeOnly;
 	};
 
 	TArray<Listener> m_listeners;
@@ -105,7 +107,7 @@ class CTritonDomEvents
 public:
 	CTritonDomEvents ();
 	~CTritonDomEvents ();
-	HRESULT Add (ULONG target, PCWSTR type, ITritonDomEventListener* callback, bool capture, bool once, bool passive);
+	HRESULT Add (ULONG target, PCWSTR type, ITritonDomEventListener* callback, bool capture, bool once, bool passive, bool nativeOnly = false);
 	VOID Remove (ULONG target, PCWSTR type, ITritonDomEventListener* callback, bool capture);
 	VOID Clear ();
 	bool HasListeners () const;

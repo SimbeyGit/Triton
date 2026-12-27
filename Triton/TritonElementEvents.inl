@@ -37,7 +37,8 @@ static PCWSTR ElementEventName (DWORD kind)
 		{TritonEventPointerMove, L"pointermove"},
 		{TritonEventPointerEnter, L"pointerenter"},
 		{TritonEventPointerLeave, L"pointerleave"},
-		{TritonEventDoubleClick, L"dblclick"}
+		{TritonEventDoubleClick, L"dblclick"},
+		{TritonEventScroll, L"scroll"}
 	};
 	for(UINT i = 0; i < ARRAYSIZE(names); ++i)
 	{
@@ -249,12 +250,6 @@ public:
 				TritonDocumentEvent scoped = {sizeof(scoped), scope, kind, info.phase, info.origin, info.state,
 					target, currentScope, submitter};
 				hr = documentSink->OnDocumentEvent(&scoped, &details, &actions);
-				// Queueing navigation can precede the dispatcher generation
-				// change. Do not continue the old path through the new load.
-				if(!owner->IsNativeDomActive())
-				{
-					event.StopImmediatePropagation();
-				}
 			}
 			else
 			{
@@ -264,6 +259,12 @@ public:
 		else
 		{
 			hr = sink->OnElementEvent(&info, &actions);
+		}
+		// Queueing navigation can precede the dispatcher generation
+		// change. Do not continue the old path through the new load.
+		if((documentSink || event.nativeOnly) && !owner->IsNativeDomActive())
+		{
+			event.StopImmediatePropagation();
 		}
 		CheckIfIgnore(S_OK != hr, hr);
 		CheckIfIgnore(actions & ~(TritonPreventDefault | TritonStopPropagation | TritonStopImmediate), E_INVALIDARG);
@@ -456,13 +457,142 @@ HRESULT CTritonDocument::ChangeNativeListener (CTritonDomBinding* binding, DWORD
 	listener->sink.Attach(retained.Detach());
 	listener->extended.Attach(extended.Detach());
 	listener->documentSink.Attach(scoped.Detach());
-	CheckNoTrace(m_domEvents.Add(editId, name, listener, capture, false, (options & TritonPassive) != 0));
+	CheckNoTrace(m_domEvents.Add(editId, name, listener, capture, false, (options & TritonPassive) != 0,
+		TritonEventScroll == kind));
 	listener->next = m_elementListeners;
 	m_elementListeners = listener.Detach();
-	m_pointerListeners.Change(kind, true);
+	ChangeListenerCount(kind, true);
 
 Cleanup:
 	return hr;
+}
+
+VOID CTritonDocument::ChangeListenerCount (DWORD kind, bool add)
+{
+	if(TritonEventScroll == kind)
+	{
+		if(add)
+		{
+			++m_scrollListeners;
+		}
+		else
+		{
+			Assert(m_scrollListeners);
+			--m_scrollListeners;
+			if(!m_scrollListeners)
+			{
+				m_scrollEvents.Clear();
+			}
+		}
+	}
+	else
+	{
+		m_pointerListeners.Change(kind, add);
+	}
+}
+
+VOID CTritonControl::PostScrollEvents ()
+{
+	if(!m_scrollHold && !m_scrollPosted && m_hwnd && m_srDocument && m_srDocument->m_scrollEvents.Length())
+	{
+		m_scrollPosted = 0 != PostMessageW(m_hwnd, WM_TRITON_SCROLL, 0, 0);
+	}
+}
+
+VOID CTritonControl::ScrollChanged (CTritonTextContent* content, sysint element, POINT before, TritonEventOrigin origin)
+{
+	// A screen renderer can outlive its content. Record identities only,
+	// never a display-list pointer, element object or host reference.
+	CTritonDocument* document = m_srDocument;
+	if(!document || !document->m_scrollListeners || content != document->GetTextContent() ||
+		!document->IsNativeDomActive() || !content->DomTree())
+	{
+		return;
+	}
+	if(element < 0)
+	{
+		element = content->FindDomElement(content->DomTree()->root);
+	}
+	else if(content->GetElement(element).node == content->DomTree()->root ||
+		(document->m_fQuirksMode && element == content->GetBodyIndex()))
+	{
+		// ElementScroll exposes the viewport for both of these aliases.
+		return;
+	}
+	if(element < 0 || !document->DialogAllowsElement(element))
+	{
+		return;
+	}
+	const ULONG identity = content->GetElement(element).editId;
+	TArray<CTritonDocument::PendingScroll>& events = document->m_scrollEvents;
+	for(sysint i = 0; i < events.Length(); ++i)
+	{
+		CTritonDocument::PendingScroll& pending = events[i];
+		if(pending.identity == identity)
+		{
+			// Never promote a programmatic change to trusted input.
+			if(TritonEventSynthetic != pending.origin)
+			{
+				pending.origin = origin;
+			}
+			PostScrollEvents();
+			return;
+		}
+	}
+	CTritonDocument::PendingScroll entry = {identity, before, origin};
+	if(SUCCEEDED(events.Append(entry)))
+	{
+		PostScrollEvents();
+	}
+}
+
+VOID CTritonDocument::DeliverScrollEvents ()
+{
+	TStackRef<CTritonDocument> self(this);
+	TArray<PendingScroll> pending;
+	const ULONG generation = m_domGeneration;
+	pending.Swap(m_scrollEvents);
+	for(sysint i = 0; i < pending.Length() && generation == m_domGeneration && IsNativeDomActive(); ++i)
+	{
+		const PendingScroll& change = pending[i];
+		const sysint element = FindDomIdentity(change.identity);
+		if(element < 0 || !DialogAllowsElement(element))
+		{
+			continue;
+		}
+		// Read through the same layout and viewport rules as IHTMLElement2.
+		// Live edits can remove the overflow box itself between notifications.
+		POINT current = {0};
+		if(S_OK != ElementScroll(element, TritonScrollLeft, current.x, false) ||
+			S_OK != ElementScroll(element, TritonScrollTop, current.y, false) ||
+			generation != m_domGeneration || !IsNativeDomActive())
+		{
+			continue;
+		}
+		// A preceding listener may have moved another pending target.
+		// Keep its original baseline and defer it to the next message.
+		bool deferred = false;
+		for(sysint j = 0; j < m_scrollEvents.Length(); ++j)
+		{
+			PendingScroll& later = m_scrollEvents[j];
+			if(later.identity == change.identity)
+			{
+				later.before = change.before;
+				if(TritonEventSynthetic == change.origin)
+				{
+					later.origin = change.origin;
+				}
+				deferred = true;
+				break;
+			}
+		}
+		if(!deferred && (change.before.x != current.x || change.before.y != current.y))
+		{
+			CTritonDomEvent event(L"scroll", change.origin, false, false);
+			event.nativeOnly = true;
+			DispatchDomEvent(element, event);
+		}
+	}
 }
 
 VOID CTritonDocument::RemoveElementListener (CNativeElementListener* listener)
@@ -475,7 +605,7 @@ VOID CTritonDocument::RemoveElementListener (CNativeElementListener* listener)
 	if(*link)
 	{
 		*link = listener->next;
-		m_pointerListeners.Change(listener->kind, false);
+		ChangeListenerCount(listener->kind, false);
 		listener->document = NULL;
 		m_domEvents.Remove(listener->editId, ElementEventName(listener->kind), listener, listener->Capture());
 		listener->Release();
@@ -526,7 +656,7 @@ CNativeElementListener* CTritonDocument::UnlinkElementListeners (const TArray<sy
 		else
 		{
 			*link = entry->next;
-			m_pointerListeners.Change(entry->kind, false);
+			ChangeListenerCount(entry->kind, false);
 			entry->document = NULL;
 			if(mapping)
 			{

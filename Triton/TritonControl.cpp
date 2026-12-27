@@ -38,6 +38,8 @@ CTritonControl::CTritonControl (HINSTANCE hInstance) :
 	m_browserEvents(this, DIID_DWebBrowserEvents2, &m_nDocumentLoad),
 	m_fUpdatingViewport(false),
 	m_pBootstrapDocument(NULL),
+	m_scrollHold(0),
+	m_scrollPosted(false),
 	m_picker(),
 	m_pickerLoad(0),
 	m_pickerTypeTick(0),
@@ -124,6 +126,7 @@ CTritonControl::CTritonControl (HINSTANCE hInstance) :
 	m_selectionPoint(0),
 	m_selectionTimer(false)
 {
+	m_renderer.Display().SetScrollObserver(this);
 	ZeroMemory(&m_frameViewport, sizeof(m_frameViewport));
 	ZeroMemory(&m_viewCapturePoint, sizeof(m_viewCapturePoint));
 	DLLAddRef();
@@ -1667,6 +1670,7 @@ LRESULT CALLBACK CTritonControl::WindowProc (HWND hwnd, UINT uMsg, WPARAM wParam
 			}
 			pControl->ClearFrameWork();
 			pControl->m_hwnd = NULL;
+			pControl->m_scrollPosted = false;
 			pControl->m_renderer.ResetWindow();
 			pControl->m_fChangingActivation = changing;
 			if(!changing)
@@ -1674,6 +1678,22 @@ LRESULT CALLBACK CTritonControl::WindowProc (HWND hwnd, UINT uMsg, WPARAM wParam
 				pControl->Close(OLECLOSE_NOSAVE);
 			}
 		}
+	}
+	else if(WM_TRITON_SCROLL == uMsg)
+	{
+		TStackRef<CTritonControl> control(reinterpret_cast<CTritonControl*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA)));
+		if(control)
+		{
+			control->m_scrollPosted = false;
+			if(!control->m_scrollHold && control->m_srDocument)
+			{
+				++control->m_scrollHold;
+				control->m_srDocument->DeliverScrollEvents();
+				--control->m_scrollHold;
+				control->PostScrollEvents();
+			}
+		}
+		return 0;
 	}
 	else if(WM_TRITON_DISCLOSURE == uMsg)
 	{
@@ -1752,24 +1772,22 @@ LRESULT CALLBACK CTritonControl::WindowProc (HWND hwnd, UINT uMsg, WPARAM wParam
 		if(pControl)
 		{
 			TStackRef<CTritonControl> srControl(pControl);
+			++pControl->m_scrollHold;
 			pControl->RefreshViewport();
-			if(hwnd != pControl->m_hwnd)
+			if(hwnd == pControl->m_hwnd)
 			{
-				return 0;
+				TStackRef<CTritonTextContent> srContent(pControl->m_srDocument ? pControl->m_srDocument->GetTextContent() : NULL);
+				TritonViewportPaint paint;
+				pControl->ReadViewPaint(srContent, paint);
+				pControl->m_renderer.Paint(hwnd, srContent, &paint.selection, pControl);
+				pControl->ValidateViewInput();
+				if(hwnd == pControl->m_hwnd && pControl->m_fFrameScrolling)
+				{
+					pControl->m_renderer.UpdateScrollBars(hwnd);
+				}
 			}
-			TStackRef<CTritonTextContent> srContent(pControl->m_srDocument ? pControl->m_srDocument->GetTextContent() : NULL);
-			TritonViewportPaint paint;
-			pControl->ReadViewPaint(srContent, paint);
-			pControl->m_renderer.Paint(hwnd, srContent, &paint.selection, pControl);
-			pControl->ValidateViewInput();
-			if(hwnd != pControl->m_hwnd)
-			{
-				return 0;
-			}
-			if(pControl->m_fFrameScrolling)
-			{
-				pControl->m_renderer.UpdateScrollBars(hwnd);
-			}
+			--pControl->m_scrollHold;
+			pControl->PostScrollEvents();
 			return 0;
 		}
 	}
@@ -1885,6 +1903,14 @@ LRESULT CALLBACK CTritonControl::WindowProc (HWND hwnd, UINT uMsg, WPARAM wParam
 				IDC_WAIT, IDC_APPSTARTING, IDC_HELP, IDC_NO};
 			SetCursor(LoadCursorW(NULL, cursors[cursor]));
 			return TRUE;
+		}
+	}
+	else if(WM_SHOWWINDOW == uMsg && !wParam)
+	{
+		CTritonControl* control = reinterpret_cast<CTritonControl*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+		if(control && control->m_srDocument)
+		{
+			control->m_srDocument->m_scrollEvents.Clear();
 		}
 	}
 	else if(WM_SIZE == uMsg || WM_MOVE == uMsg || (WM_SHOWWINDOW == uMsg && wParam))
@@ -2630,7 +2656,7 @@ LRESULT CTritonControl::HandleViewInput (CTritonControl* pControl, HWND hwnd, UI
 							const UINT action = VK_PRIOR == wParam ? SB_PAGEUP : VK_NEXT == wParam ? SB_PAGEDOWN :
 								VK_UP == wParam ? SB_LINEUP : VK_DOWN == wParam ? SB_LINEDOWN :
 								VK_HOME == wParam ? SB_TOP : SB_BOTTOM;
-							pControl->m_renderer.ScrollBar(NULL, false, action);
+							pControl->m_renderer.ScrollBar(NULL, false, action, TritonEventKeyboard);
 							pControl->InvalidatePresentation();
 							return 0;
 						}

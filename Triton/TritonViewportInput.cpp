@@ -601,7 +601,7 @@ CTritonControl* CTritonControl::ViewAtPoint (POINT point)
 	return view;
 }
 
-bool CTritonControl::ScrollAncestor (sysint element, UINT axis, FLOAT step, bool page)
+bool CTritonControl::ScrollAncestor (sysint element, UINT axis, FLOAT step, bool page, TritonEventOrigin origin)
 {
 	CTritonTextContent* content = m_srDocument->GetTextContent();
 	CTritonDisplayList& display = m_renderer.Display();
@@ -611,7 +611,7 @@ bool CTritonControl::ScrollAncestor (sysint element, UINT axis, FLOAT step, bool
 		if(box && box->bar[axis] && box->limit[axis] > 0.0f)
 		{
 			FLOAT position = box->offset[axis] + step * (page ? box->length[axis] : 1.0f);
-			if(display.ScrollElement(i, axis ? box->offset[0] : position, axis ? position : box->offset[1]))
+			if(display.ScrollElement(i, axis ? box->offset[0] : position, axis ? position : box->offset[1], origin))
 			{
 				InvalidatePresentation();
 				QueueTextServicesUpdate();
@@ -664,7 +664,7 @@ bool CTritonControl::ScrollElementKey (UINT key)
 	{
 		element = m_srDocument->FindDomIdentity(m_scrollKeyElement);
 	}
-	return element >= 0 && m_srDocument->DialogAllowsElement(element) && ScrollAncestor(element, axis, step, page);
+	return element >= 0 && m_srDocument->DialogAllowsElement(element) && ScrollAncestor(element, axis, step, page, TritonEventKeyboard);
 }
 
 bool CTritonControl::HandleElementScrollbar (UINT message, LPARAM point)
@@ -719,7 +719,7 @@ bool CTritonControl::HandleElementScrollbar (UINT message, LPARAM point)
 			{
 				FLOAT position = down ? box->offset[axis] + (at < start ? -box->length[axis] : box->length[axis]) :
 					(at - m_viewScrollGrab) * box->limit[axis] / travel;
-				if(display.ScrollElement(element, axis ? box->offset[0] : position, axis ? position : box->offset[1]))
+				if(display.ScrollElement(element, axis ? box->offset[0] : position, axis ? position : box->offset[1], TritonEventPointer))
 				{
 					InvalidatePresentation();
 					QueueTextServicesUpdate();
@@ -779,7 +779,7 @@ bool CTritonControl::ScrollViewWheel (WPARAM keys, LPARAM point, bool horizontal
 		SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
 		bool page = WHEEL_PAGESCROLL == lines;
 		FLOAT step = (horizontal ? delta : -delta) * (page ? 1.0f : lines * 16.0f) / WHEEL_DELTA;
-		if(ScrollAncestor(hit, horizontal ? 0 : 1, step, page))
+		if(ScrollAncestor(hit, horizontal ? 0 : 1, step, page, TritonEventPointer))
 		{
 			return true;
 		}
@@ -844,7 +844,7 @@ bool CTritonControl::HandleViewScrollbar (UINT message, LPARAM point)
 			FLOAT scrollY;
 			m_renderer.ReadScroll(scrollX, scrollY);
 			const FLOAT offset = ((axis ? y : x) - m_viewScrollGrab) * bar.limit / (track - size);
-			m_renderer.ScrollTo(NULL, axis ? scrollX : offset, axis ? offset : scrollY);
+			m_renderer.ScrollTo(NULL, axis ? scrollX : offset, axis ? offset : scrollY, TritonEventPointer);
 			InvalidatePresentation();
 		}
 		if(WM_LBUTTONUP == message)

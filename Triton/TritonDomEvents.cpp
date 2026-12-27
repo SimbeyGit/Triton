@@ -9,7 +9,7 @@ CTritonDomEvent::CTritonDomEvent (PCWSTR name, TritonEventOrigin source, bool bu
 	source(0), relatedObject(NULL), sourceObject(NULL), command(NULL), formData(NULL),
 	inputType(NULL), data(NULL), dataLength(0), mouse(), key(0), modifiers(0), repeat(false),
 	composing(false), phase(None), bubbles(bubble),
-	cancelable(cancel), trusted(TritonEventSynthetic != source), hasToggle(false), oldOpen(false), newOpen(false),
+	cancelable(cancel), trusted(TritonEventSynthetic != source), nativeOnly(false), hasToggle(false), oldOpen(false), newOpen(false),
 	m_canceled(false), m_stopped(false), m_immediate(false), m_passive(false)
 {
 }
@@ -48,7 +48,7 @@ CTritonDomEvents::~CTritonDomEvents ()
 }
 
 HRESULT CTritonDomEvents::Add (ULONG target, PCWSTR type, ITritonDomEventListener* callback,
-	bool capture, bool once, bool passive)
+	bool capture, bool once, bool passive, bool nativeOnly)
 {
 	HRESULT hr;
 	TStackRef<IUnknown> identity;
@@ -65,7 +65,7 @@ HRESULT CTritonDomEvents::Add (ULONG target, PCWSTR type, ITritonDomEventListene
 	name = SysAllocString(type);
 	CheckAlloc(name);
 	{
-		Listener entry = {++m_serial, target, name, identity, callback, capture, once, passive};
+		Listener entry = {++m_serial, target, name, identity, callback, capture, once, passive, nativeOnly};
 		Check(m_listeners.Append(entry));
 	}
 	identity.Detach();
@@ -133,7 +133,8 @@ VOID CTritonDomEvents::Invoke (CTritonDomEvent& event, const TritonEventTarget& 
 		{
 			break;
 		}
-		if(entry.serial > called && entry.target == target.identity && capture == entry.capture && 0 == lstrcmpW(event.type, entry.type))
+		if(entry.serial > called && entry.target == target.identity && capture == entry.capture &&
+			entry.nativeOnly == event.nativeOnly && 0 == lstrcmpW(event.type, entry.type))
 		{
 			TStackRef<ITritonDomEventListener> callback(entry.callback);
 			called = entry.serial;

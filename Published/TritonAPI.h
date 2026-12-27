@@ -225,7 +225,14 @@ enum TritonElementEventKind
 	TritonEventPointerLeave = 30,
 	// Trusted, bubbling and cancelable. Follows the second completed
 	// primary click on the same ordinary element in a Win32 double-click.
-	TritonEventDoubleClick = 31
+	TritonEventDoubleClick = 31,
+	// Posted after an observable scroll change in the active top-level view.
+	// Target is the document element for the viewport or the overflow element.
+	// Read its IHTMLElement2 scrollLeft/scrollTop. Non-bubbling, noncancelable.
+	// Use capture on ancestors, document or window. Programmatic movement
+	// (including reveal and layout) requires TritonIncludeSynthetic, even
+	// when coalesced with input. Script dispatch cannot raise this notification.
+	TritonEventScroll = 32
 };
 
 enum TritonElementEventOptions

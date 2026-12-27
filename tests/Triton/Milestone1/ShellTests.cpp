@@ -3441,15 +3441,25 @@ class CWindowScrollSink : public CBaseUnknown, public ITritonElementEventSink
 {
 public:
 	TStackRef<IHTMLWindow2> window;
+	UINT scrolls;
+
+	CWindowScrollSink () : scrolls(0)
+	{
+	}
 
 	IMP_BASE_UNKNOWN
 	BEGIN_UNK_MAP
 		UNK_INTERFACE(ITritonElementEventSink)
 	END_UNK_MAP
 
-	IFACEMETHODIMP OnElementEvent (const TritonElementEvent*, DWORD* actions)
+	IFACEMETHODIMP OnElementEvent (const TritonElementEvent* info, DWORD* actions)
 	{
 		*actions = 0;
+		if(TritonEventScroll == info->kind)
+		{
+			++scrolls;
+			return S_OK;
+		}
 		return window->scrollBy(12, -20);
 	}
 };
@@ -3466,6 +3476,8 @@ static HRESULT TestFrameScrolling (ITritonDocumentLoader* loader, IWebBrowser2* 
 	TStackRef<IHTMLDocument3> dom;
 	TStackRef<IHTMLWindow2> top;
 	TStackRef<IHTMLElement2> root;
+	TStackRef<ITritonElementEvents> events;
+	TStackRef<CWindowScrollSink> sink;
 	TStackRef<ITritonHtmlDialogElement> modal;
 	READYSTATE state;
 	DWORD start = GetTickCount();
@@ -3488,6 +3500,10 @@ static HRESULT TestFrameScrolling (ITritonDocumentLoader* loader, IWebBrowser2* 
 	Check(dispatch.QueryInterface(&dom));
 	Check(document->get_parentWindow(&top));
 	Check(WindowScrollRoot(top, &root));
+	Check(root.QueryInterface(&events));
+	sink.Attach(__new CWindowScrollSink);
+	CheckAlloc(sink);
+	Check(events->AddEventListener(TritonEventScroll, sink, TritonIncludeSynthetic | TritonCapture));
 	Check(FindField(dom, L"modal", &modal));
 	for(UINT i = 0; i < 2; ++i)
 	{
@@ -3514,7 +3530,103 @@ static HRESULT TestFrameScrolling (ITritonDocumentLoader* loader, IWebBrowser2* 
 			Check(modal->Close(NULL));
 		}
 	}
+	PumpHostEvents();
+	VerifyShell(!sink->scrolls);
+	Check(events->RemoveEventListener(TritonEventScroll, sink, TritonCapture));
 	wprintf(L"PASS window scroll independent child viewport, parent modal scope and scrolling=no\n");
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT TestScrollEventLifetime (IOleObject* control, HWND child)
+{
+	// In quirks mode the body aliases the viewport. Only the root is a target.
+	static const WCHAR page[] = L"<html><body style='margin:0'><div style='width:2000px;height:1600px'>Start</div>"
+		L"<div id='marker'>Reveal</div><dialog id='modal'>Modal</dialog></body></html>";
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> dispatch;
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<IHTMLWindow2> window;
+	TStackRef<IHTMLElement2> root;
+	TStackRef<IHTMLElement> body;
+	TStackRef<IHTMLElement2> box;
+	TStackRef<IHTMLElement> marker;
+	TStackRef<ITritonHtmlDialogElement> modal;
+	TStackRef<ITritonElementEvents> events;
+	TStackRef<ITritonElementEvents> alias;
+	TStackRef<CWindowScrollSink> sink;
+	VARIANT align = {VT_BOOL};
+	align.boolVal = VARIANT_TRUE;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&document));
+	Check(dispatch.QueryInterface(&dom));
+	Check(document->get_parentWindow(&window));
+	Check(WindowScrollRoot(window, &root));
+	Check(root.QueryInterface(&events));
+	Check(document->get_body(&body));
+	Check(body.QueryInterface(&box));
+	Check(body.QueryInterface(&alias));
+	Check(FindField(dom, L"marker", &marker));
+	Check(FindField(dom, L"modal", &modal));
+	sink.Attach(__new CWindowScrollSink);
+	CheckAlloc(sink);
+	Check(events->AddEventListener(TritonEventScroll, sink, TritonIncludeSynthetic));
+	Check(alias->AddEventListener(TritonEventScroll, sink, TritonIncludeSynthetic));
+	Check(box->put_scrollTop(16));
+	Check(CheckScrollOffset(root, 0, 16));
+	VerifyShell(!sink->scrolls);
+	PumpHostEvents();
+	VerifyShell(1 == sink->scrolls);
+	Check(marker->scrollIntoView(align));
+	PumpHostEvents();
+	VerifyShell(2 == sink->scrolls);
+	Check(window->scrollTo(0, 0));
+	Check(events->RemoveEventListener(TritonEventScroll, sink, 0));
+	PumpHostEvents();
+	VerifyShell(2 == sink->scrolls);
+	Check(events->AddEventListener(TritonEventScroll, sink, TritonIncludeSynthetic));
+	Check(modal->ShowModal());
+	Check(window->scrollBy(20, 30));
+	Check(CheckScrollOffset(root, 0, 0));
+	Check(modal->Close(NULL));
+	PumpHostEvents();
+	VerifyShell(2 == sink->scrolls);
+	Check(window->scrollTo(0, 40));
+	ShowWindow(child, SW_HIDE);
+	hr = window->scrollBy(10, 15);
+	ShowWindow(child, SW_SHOWNOACTIVATE);
+	VerifyShell(S_OK == hr);
+	PumpHostEvents();
+	Check(CheckScrollOffset(root, 0, 40));
+	VerifyShell(2 == sink->scrolls);
+	wprintf(L"PASS scroll events quirks body alias, reveal, listener removal, modal and hidden views\n");
+
+	Check(window->scrollTo(0, 60));
+	Check(document->put_designMode(CStackBSTR(L"On")));
+	Check(document->put_designMode(CStackBSTR(L"Off")));
+	PumpHostEvents();
+	VerifyShell(2 == sink->scrolls);
+	events.Release();
+	root.Release();
+	Check(WindowScrollRoot(window, &root));
+	Check(root.QueryInterface(&events));
+	Check(events->AddEventListener(TritonEventScroll, sink, TritonIncludeSynthetic));
+	Check(window->scrollTo(0, 80));
+	PumpHostEvents();
+	VerifyShell(3 == sink->scrolls);
+	Check(window->scrollTo(0, 100));
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	VerifyShell(3 == sink->scrolls);
+	wprintf(L"PASS scroll events retire pending work on mode change and navigation\n");
 
 Cleanup:
 	return hr;
@@ -9465,6 +9577,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	VerifyShell(srObject->DoVerb(OLEIVERB_INPLACEACTIVATE, NULL, srSite.StaticCast<IOleClientSite>(), 0, NULL, NULL) == S_OK);
 	VerifyShell(srObject->DoVerb(OLEIVERB_UIACTIVATE, NULL, NULL, 0, NULL, NULL) == S_OK);
 	Check(srWindow->GetWindow(&hwndChild));
+	Check(TestScrollEventLifetime(srObject, hwndChild));
 	Check(TestWindowScrolling(srObject, hwndChild));
 	Check(TestElementPress(srObject, hwndChild));
 	Check(TestPointerMotion(srObject, hwndChild, false));

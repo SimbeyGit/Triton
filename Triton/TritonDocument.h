@@ -180,6 +180,17 @@ private:
 	CNativeElementListener* m_elementListeners;
 	bool m_retiringListeners;
 
+	struct PendingScroll
+	{
+		ULONG identity;
+		POINT before;
+		TritonEventOrigin origin;
+	};
+	TArray<PendingScroll> m_scrollEvents;
+	UINT m_scrollListeners;
+	VOID ChangeListenerCount (DWORD kind, bool add);
+	VOID DeliverScrollEvents ();
+
 	// The last ordinary hit is independent of CSS hover and button capture.
 	struct PointerListeners
 	{
