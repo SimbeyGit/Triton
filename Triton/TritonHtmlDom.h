@@ -422,12 +422,14 @@ private:
 		IDispatch* pObject;
 	};
 
+	DWORD m_dwThread;
 	CTritonDocument* m_pDocument;
 	TArray<HostProperty> m_aProperties;
 	CStackBSTR m_name;
 	DISPID m_nNextProperty;
 
 	sysint FindProperty (DISPID dispid);
+	HRESULT ScrollViewport (LONG x, LONG y, bool relative);
 
 public:
 	CTritonHtmlWindow (CTritonDocument* pDocument);
@@ -457,6 +459,8 @@ public:
 	IFACEMETHOD(get_frameElement)(IHTMLFrameBase** ppFrame);
 	IFACEMETHOD(item)(VARIANT* index, VARIANT* result);
 	IFACEMETHOD(get_length)(LONG* pcFrames);
+	IFACEMETHOD(scroll)(LONG x, LONG y);
+	IFACEMETHOD(scrollBy)(LONG x, LONG y);
 	IFACEMETHOD(scrollTo)(LONG x, LONG y);
 	IFACEMETHOD(GetTypeInfoCount)(UINT* pcTypeInfo);
 	IFACEMETHOD(GetTypeInfo)(UINT iTypeInfo, LCID lcid, ITypeInfo** ppTypeInfo);

@@ -1996,21 +1996,50 @@ VOID CTritonDocument::AdoptInlineWindow (CTritonDocument* previous)
 	}
 }
 
-VOID CTritonDocument::ScrollTo (LONG x, LONG y)
+HRESULT CTritonDocument::ScrollViewport (LONG x, LONG y, bool relative)
 {
+	HRESULT hr = S_OK;
 	TStackRef<CTritonControl> control(m_pControl);
-	if(control && control->PresentationWindow() && control->m_fFrameScrolling)
+	TStackRef<CTritonTextContent> content(m_srTextContent);
+	FLOAT originX = 0.0f;
+	FLOAT originY = 0.0f;
+	CheckIf(m_dwThread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
+	// As with scrollTo, a window without a usable viewport is a no-op.
+	CheckIfIgnore(!control || control->m_srDocument != this || !content || !control->m_fFrameScrolling ||
+		!control->FrameRoot()->IsBrowserVisible() || control->m_fChangingActivation || control->m_srPendingDocument ||
+		control->m_modeChanges || ModalDialog() >= 0, S_OK);
+	HWND window = control->PresentationWindow();
+	const ULONG_PTR load = control->m_nDocumentLoad;
+	UpdateWindow(window);
+	CheckIf(m_pControl != control || control->m_srDocument != this || load != control->m_nDocumentLoad ||
+		m_srTextContent != static_cast<CTritonTextContent*>(content) || window != control->PresentationWindow(), E_ABORT);
+	Check(control->PrepareDocumentLayout(content));
+	CheckIf(m_pControl != control || control->m_srDocument != this || load != control->m_nDocumentLoad ||
+		m_srTextContent != static_cast<CTritonTextContent*>(content) || window != control->PresentationWindow(), E_ABORT);
+	CTritonWindowRenderer& renderer = control->m_renderer;
+	CheckIfIgnore(S_FALSE == hr || renderer.Display().Content() != content || !control->FrameRoot()->IsBrowserVisible() ||
+		!control->m_fFrameScrolling || ModalDialog() >= 0 || (content->DomArena() && !content->DomArena()->Permitted()), S_OK);
+	for(CTritonControl* frame = control; frame->m_frameParent; frame = frame->m_frameParent)
 	{
-		UpdateWindow(control->PresentationWindow());
-		if(m_pControl == control && S_OK == control->PrepareDocumentLayout(m_srTextContent))
-		{
-			control->m_renderer.ScrollTo(control->m_hwnd, static_cast<FLOAT>(x), static_cast<FLOAT>(y));
-			if(control->IsFrameContext())
-			{
-				control->InvalidatePresentation();
-			}
-		}
+		CTritonDocument* owner = frame->m_frameParent->m_srDocument;
+		CheckIfIgnore(!frame->HasCurrentViewport() || !owner || !owner->DialogAllowsElement(frame->m_frameElement), S_OK);
 	}
+
+	// Read after layout has clamped the old position. Keep fractional CSS
+	// pixels and avoid signed LONG arithmetic at the ends of the range.
+	if(relative)
+	{
+		renderer.ReadScroll(originX, originY);
+	}
+	renderer.ScrollTo(control->m_hwnd, originX + static_cast<FLOAT>(x), originY + static_cast<FLOAT>(y));
+	if(control->IsFrameContext())
+	{
+		control->InvalidatePresentation();
+	}
+	control->QueueTextServicesUpdate();
+
+Cleanup:
+	return hr;
 }
 
 HRESULT CTritonDocument::ElementScroll (sysint element, TritonScrollOperation operation, LONG& value, bool write)

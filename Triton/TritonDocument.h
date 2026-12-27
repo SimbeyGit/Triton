@@ -489,7 +489,7 @@ public:
 	HRESULT GetRelatedWindow (bool fTop, IHTMLWindow2** ppWindow);
 	HRESULT GetFrameElement (IHTMLFrameBase** ppFrame);
 	VOID AdoptInlineWindow (CTritonDocument* previous);
-	VOID ScrollTo (LONG x, LONG y);
+	HRESULT ScrollViewport (LONG x, LONG y, bool relative);
 	HRESULT ElementScroll (sysint element, TritonScrollOperation operation, LONG& value, bool write);
 	HRESULT RangeFromPoint (LONG x, LONG y, TritonBoundary& boundary);
 	HRESULT GetElementRects (sysint element, bool layout, TArray<RECT>& rects);

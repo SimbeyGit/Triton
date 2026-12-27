@@ -7465,7 +7465,10 @@ Cleanup:
 	return hr;
 }
 
-CTritonHtmlWindow::CTritonHtmlWindow (CTritonDocument* pDocument) : m_pDocument(pDocument), m_nNextProperty(0x10000)
+CTritonHtmlWindow::CTritonHtmlWindow (CTritonDocument* pDocument) :
+	m_dwThread(GetCurrentThreadId()),
+	m_pDocument(pDocument),
+	m_nNextProperty(0x10000)
 {
 }
 
@@ -7562,13 +7565,35 @@ Cleanup:
 	return hr;
 }
 
-IFACEMETHODIMP CTritonHtmlWindow::scrollTo (LONG x, LONG y)
+HRESULT CTritonHtmlWindow::ScrollViewport (LONG x, LONG y, bool relative)
 {
+	HRESULT hr = S_OK;
+	// The window holds a weak document pointer. Pin its current target on
+	// the owning thread before painting can navigate or detach the view.
+	CheckIf(m_dwThread != GetCurrentThreadId(), RPC_E_WRONG_THREAD);
 	if(m_pDocument)
 	{
-		m_pDocument->ScrollTo(x, y);
+		TStackRef<CTritonDocument> document(m_pDocument);
+		hr = document->ScrollViewport(x, y, relative);
 	}
-	return S_OK;
+
+Cleanup:
+	return hr;
+}
+
+IFACEMETHODIMP CTritonHtmlWindow::scroll (LONG x, LONG y)
+{
+	return scrollTo(x, y);
+}
+
+IFACEMETHODIMP CTritonHtmlWindow::scrollBy (LONG x, LONG y)
+{
+	return ScrollViewport(x, y, true);
+}
+
+IFACEMETHODIMP CTritonHtmlWindow::scrollTo (LONG x, LONG y)
+{
+	return ScrollViewport(x, y, false);
 }
 
 IFACEMETHODIMP CTritonHtmlWindow::item (VARIANT* index, VARIANT* result)

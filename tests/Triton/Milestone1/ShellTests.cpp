@@ -3380,6 +3380,307 @@ static DWORD WINAPI WrongThreadClick (PVOID data)
 	return RPC_E_WRONG_THREAD == static_cast<IHTMLElement*>(data)->click();
 }
 
+static HRESULT WindowScrollRoot (IHTMLWindow2* window, IHTMLElement2** root)
+{
+	HRESULT hr;
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<IHTMLElement> element;
+	Check(window->get_document(&document));
+	Check(document.QueryInterface(&dom));
+	Check(dom->get_documentElement(&element));
+	hr = element.QueryInterface(root);
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT CheckScrollOffset (IHTMLElement2* element, LONG x, LONG y)
+{
+	HRESULT hr;
+	LONG left;
+	LONG top;
+	Check(element->get_scrollLeft(&left));
+	Check(element->get_scrollTop(&top));
+	if(left != x || top != y)
+	{
+		wprintf(L"FAIL expected scroll (%ld, %ld), got (%ld, %ld)\n", x, y, left, top);
+		hr = E_FAIL;
+	}
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT DispatchWindowScroll (IHTMLWindow2* window, LPOLESTR method, LONG x, LONG y)
+{
+	HRESULT hr;
+	DISPID id;
+	VARIANT args[2] = {0};
+	DISPPARAMS params = {args, NULL, 2, 0};
+	args[0].vt = VT_I4;
+	args[0].lVal = y;
+	args[1].vt = VT_I4;
+	args[1].lVal = x;
+	Check(window->GetIDsOfNames(IID_NULL, &method, 1, LOCALE_USER_DEFAULT, &id));
+	hr = window->Invoke(id, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_METHOD, &params, NULL, NULL, NULL);
+
+Cleanup:
+	return hr;
+}
+
+static DWORD WINAPI WrongThreadScroll (void* data)
+{
+	IHTMLWindow2* window = static_cast<IHTMLWindow2*>(data);
+	return RPC_E_WRONG_THREAD == window->scroll(8, 9) &&
+		RPC_E_WRONG_THREAD == window->scrollBy(8, 9) &&
+		RPC_E_WRONG_THREAD == window->scrollTo(8, 9);
+}
+
+class CWindowScrollSink : public CBaseUnknown, public ITritonElementEventSink
+{
+public:
+	TStackRef<IHTMLWindow2> window;
+
+	IMP_BASE_UNKNOWN
+	BEGIN_UNK_MAP
+		UNK_INTERFACE(ITritonElementEventSink)
+	END_UNK_MAP
+
+	IFACEMETHODIMP OnElementEvent (const TritonElementEvent*, DWORD* actions)
+	{
+		*actions = 0;
+		return window->scrollBy(12, -20);
+	}
+};
+
+static HRESULT TestFrameScrolling (ITritonDocumentLoader* loader, IWebBrowser2* browser, HWND child)
+{
+	static const WCHAR page[] = L"<!doctype html><style>body{margin:0}iframe{width:90px;height:60px}</style>"
+		L"<iframe id='pane' srcdoc='<div style=&quot;width:700px;height:900px&quot;>A</div>'></iframe>"
+		L"<iframe id='locked' scrolling='no' srcdoc='<div style=&quot;width:700px;height:900px&quot;>B</div>'></iframe>"
+		L"<dialog id='modal'>Test</dialog><div style='height:2000px'></div>";
+	HRESULT hr;
+	TStackRef<IDispatch> dispatch;
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<IHTMLWindow2> top;
+	TStackRef<IHTMLElement2> root;
+	TStackRef<ITritonHtmlDialogElement> modal;
+	READYSTATE state;
+	DWORD start = GetTickCount();
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	do
+	{
+		PumpHostEvents();
+		Check(browser->get_ReadyState(&state));
+		if(READYSTATE_COMPLETE == state)
+		{
+			break;
+		}
+		Sleep(5);
+	} while(GetTickCount() - start < 5000);
+	VerifyShell(READYSTATE_COMPLETE == state);
+	// The hidden test host must paint once to establish the child viewports.
+	SendMessageW(child, WM_PAINT, 0, 0);
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&document));
+	Check(dispatch.QueryInterface(&dom));
+	Check(document->get_parentWindow(&top));
+	Check(WindowScrollRoot(top, &root));
+	Check(FindField(dom, L"modal", &modal));
+	for(UINT i = 0; i < 2; ++i)
+	{
+		TStackRef<IHTMLFrameBase2> frame;
+		TStackRef<IHTMLWindow2> window;
+		TStackRef<IHTMLElement2> inner;
+		LONG extent;
+		Check(FindField(dom, i ? L"locked" : L"pane", &frame));
+		Check(frame->get_contentWindow(&window));
+		VerifyShell(window);
+		Check(WindowScrollRoot(window, &inner));
+		Check(inner->get_scrollHeight(&extent));
+		VerifyShell(extent >= 900);
+		Check(window->scroll(36, 80));
+		Check(window->scrollBy(12, -20));
+		SendMessageW(child, WM_PAINT, 0, 0);
+		Check(CheckScrollOffset(inner, i ? 0 : 48, i ? 0 : 60));
+		Check(CheckScrollOffset(root, 0, 0));
+		if(!i)
+		{
+			Check(modal->ShowModal());
+			Check(window->scrollBy(5, 5));
+			Check(CheckScrollOffset(inner, 48, 60));
+			Check(modal->Close(NULL));
+		}
+	}
+	wprintf(L"PASS window scroll independent child viewport, parent modal scope and scrolling=no\n");
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT TestWindowScrolling (IOleObject* control, HWND child)
+{
+	static const WCHAR page[] = L"<!doctype html><style>body{margin:0}.big{width:2400px;height:2500px}"
+		L"#marker{margin-left:60px;width:80px;height:30px}#nested{width:90px;height:40px;overflow:scroll}</style>"
+		L"<div id='extent' class='big'><div style='height:100px'></div><div id='marker'>Scroll</div>"
+		L"<div id='nested'><div style='height:600px;width:600px'>Inner</div></div></div>"
+		L"<dialog id='modal'>Modal</dialog>";
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> dispatch;
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<IHTMLWindow2> window;
+	TStackRef<IHTMLWindow2> replacement;
+	TStackRef<IHTMLDocument2> detached;
+	TStackRef<IHTMLElement2> root;
+	TStackRef<IHTMLElement2> nested;
+	TStackRef<IHTMLElement> marker;
+	TStackRef<IHTMLElement2> geometry;
+	TStackRef<IHTMLElement> extent;
+	TStackRef<ITritonElementEvents> events;
+	TStackRef<CWindowScrollSink> sink;
+	TStackRef<ITritonHtmlDialogElement> modal;
+	TStackRef<ITritonAuthoredMarkup> authored;
+	TStackRef<IPersistStreamInit> persist;
+	CStackBSTR before;
+	CStackBSTR source;
+	CStackBSTR after;
+	CStackBSTR saved;
+	VARIANT_BOOL enabled;
+	LONG width;
+	LONG height;
+	LONG maxX;
+	LONG maxY;
+	HANDLE worker = NULL;
+	DWORD code;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&document));
+	Check(dispatch.QueryInterface(&dom));
+	Check(dispatch.QueryInterface(&authored));
+	Check(dispatch.QueryInterface(&persist));
+	Check(authored->CopyAuthoredMarkup(&before, &source));
+	Check(document->get_parentWindow(&window));
+	Check(WindowScrollRoot(window, &root));
+	Check(FindField(dom, L"nested", &nested));
+	Check(FindField(dom, L"marker", &marker));
+	Check(FindField(dom, L"extent", &extent));
+	Check(FindField(dom, L"modal", &modal));
+	Check(marker.QueryInterface(&geometry));
+	Check(marker.QueryInterface(&events));
+	Check(nested->put_scrollLeft(13));
+	Check(nested->put_scrollTop(19));
+	for(UINT pass = 0; pass < 2; ++pass)
+	{
+		TStackRef<IHTMLRect> rect;
+		LONG left;
+		LONG top;
+		Check(pass ? DispatchWindowScroll(window, L"scrollTo", 36, 80) : window->scrollTo(36, 80));
+		Check(CheckScrollOffset(root, 36, 80));
+		Check(pass ? DispatchWindowScroll(window, L"scrollBy", 12, -20) : window->scrollBy(12, -20));
+		Check(CheckScrollOffset(root, 48, 60));
+		Check(geometry->getBoundingClientRect(&rect));
+		Check(rect->get_left(&left));
+		Check(rect->get_top(&top));
+		VerifyShell(12 == left && 40 == top);
+		Check(pass ? DispatchWindowScroll(window, L"scroll", 7, 15) : window->scroll(7, 15));
+		Check(CheckScrollOffset(root, 7, 15));
+		Check(CheckScrollOffset(nested, 13, 19));
+	}
+	wprintf(L"PASS window scroll typed and Automation methods, CSS coordinates and nested overflow\n");
+
+	Check(window->scrollTo(36, 80));
+	sink.Attach(__new CWindowScrollSink);
+	CheckAlloc(sink);
+	sink->window.Set(window);
+	Check(events->AddEventListener(TritonEventClick, sink, TritonIncludeSynthetic));
+	Check(marker->click());
+	Check(events->RemoveEventListener(TritonEventClick, sink, 0));
+	Check(CheckScrollOffset(root, 48, 60));
+	worker = CreateThread(NULL, 0, WrongThreadScroll, static_cast<IHTMLWindow2*>(window), 0, NULL);
+	VerifyShell(worker && WAIT_OBJECT_0 == WaitForSingleObject(worker, INFINITE));
+	VerifyShell(GetExitCodeThread(worker, &code) && 1 == code);
+	Check(CheckScrollOffset(root, 48, 60));
+	ShowWindow(child, SW_HIDE);
+	hr = window->scroll(0, 0);
+	ShowWindow(child, SW_SHOWNOACTIVATE);
+	VerifyShell(S_OK == hr);
+	Check(CheckScrollOffset(root, 48, 60));
+	Check(window->scroll(0, 0));
+	Check(modal->ShowModal());
+	Check(window->scroll(10, 50));
+	Check(window->scrollBy(10, 50));
+	Check(window->scrollTo(10, 50));
+	Check(CheckScrollOffset(root, 0, 0));
+	Check(modal->Close(NULL));
+	wprintf(L"PASS window scroll native callback, owning thread, hidden view and modal isolation\n");
+
+	Check(window->scroll(7, 15));
+	Check(window->scrollBy(0, 0));
+	Check(CheckScrollOffset(root, 7, 15));
+	Check(window->scrollBy(LONG_MAX, LONG_MAX));
+	Check(root->get_scrollLeft(&maxX));
+	Check(root->get_scrollTop(&maxY));
+	Check(root->get_scrollWidth(&width));
+	Check(root->get_scrollHeight(&height));
+	VerifyShell(maxX > 0 && maxX < width && maxY > 0 && maxY < height);
+	Check(window->scrollBy(LONG_MAX, 0));
+	Check(CheckScrollOffset(root, maxX, maxY));
+	Check(window->scrollBy(LONG_MIN, LONG_MIN));
+	Check(CheckScrollOffset(root, 0, 0));
+	Check(window->scroll(LONG_MAX, LONG_MAX));
+	Check(CheckScrollOffset(root, maxX, maxY));
+	Check(extent->put_className(CStackBSTR(L"small")));
+	Check(window->scrollBy(20, 30));
+	Check(CheckScrollOffset(root, 0, 0));
+	Check(extent->put_className(CStackBSTR(L"big")));
+	Check(window->scrollBy(12, 25));
+	Check(CheckScrollOffset(root, 12, 25));
+	wprintf(L"PASS window scroll extreme signed deltas, clamping, layout changes and non-scrollable viewport\n");
+
+	Check(authored->CopyAuthoredMarkup(&after, &saved));
+	VerifyShell(!lstrcmpW(before, after) && !lstrcmpW(source, saved));
+	VerifyShell(S_FALSE == persist->IsDirty() && !GetModuleHandleW(L"chakra.dll"));
+	VerifyShell(S_OK == document->queryCommandEnabled(CStackBSTR(L"Undo"), &enabled) && !enabled);
+	VerifyShell(S_OK == document->queryCommandEnabled(CStackBSTR(L"Redo"), &enabled) && !enabled);
+	Check(TestFrameScrolling(loader, browser, child));
+	// A retained top-level window cannot scroll the replacement document.
+	dispatch.Release();
+	document.Release();
+	root.Release();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&document));
+	Check(document->get_parentWindow(&replacement));
+	Check(WindowScrollRoot(replacement, &root));
+	Check(replacement->scroll(0, 40));
+	Check(window->scroll(5, 5));
+	Check(window->scrollBy(8, 8));
+	Check(window->scrollTo(0, 0));
+	Check(CheckScrollOffset(root, 0, 40));
+	dom.Release();
+	authored.Release();
+	persist.Release();
+	VerifyShell(OLE_E_NOCONNECTION == window->get_document(&detached) && !detached);
+	VerifyShell(S_OK == window->scrollBy(3, 4));
+	VerifyShell(S_OK == window->scroll(1, 2));
+	Check(CheckScrollOffset(root, 0, 40));
+	wprintf(L"PASS window scroll reload, detached window, scripting denied, clean source and history\n");
+
+Cleanup:
+	if(worker)
+	{
+		CloseHandle(worker);
+	}
+	return hr;
+}
+
 static HRESULT TestElementPress (IOleObject* object, HWND child)
 {
 	static const WCHAR html[] = L"<!doctype html><style>body{margin:0}#leaf{display:block;width:180px;height:36px;"
@@ -9116,6 +9417,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	VerifyShell(srObject->DoVerb(OLEIVERB_INPLACEACTIVATE, NULL, srSite.StaticCast<IOleClientSite>(), 0, NULL, NULL) == S_OK);
 	VerifyShell(srObject->DoVerb(OLEIVERB_UIACTIVATE, NULL, NULL, 0, NULL, NULL) == S_OK);
 	Check(srWindow->GetWindow(&hwndChild));
+	Check(TestWindowScrolling(srObject, hwndChild));
 	Check(TestElementPress(srObject, hwndChild));
 	Check(TestPointerMotion(srObject, hwndChild, false));
 	Check(TestPointerMotion(srObject, hwndChild, true));
