@@ -2,6 +2,7 @@
 
 #include "Library\Core\BaseUnknown.h"
 #include "Library\Core\Array.h"
+#include "Library\Core\Pointers.h"
 #include "Library\Core\Map.h"
 #include "Library\Core\MemoryStream.h"
 #include "Library\Util\StackBSTR.h"
@@ -27,6 +28,7 @@ class CTritonFormData
 
 	TArray<Entry> m_entries;
 	ULONG m_units;
+	TStackRef<ITritonFormDataSnapshot> m_snapshot;
 
 	CTritonFormData (const CTritonFormData&);
 	CTritonFormData& operator= (const CTritonFormData&);
@@ -37,6 +39,7 @@ public:
 	CTritonFormData ();
 	~CTritonFormData ();
 	HRESULT AppendText (PCWSTR name, PCWSTR value);
+	HRESULT CopySnapshot (ITritonFormDataSnapshot** snapshot);
 	sysint Count () const;
 	BSTR Name (sysint index) const;
 	BSTR Value (sysint index) const;

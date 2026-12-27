@@ -453,6 +453,19 @@ interface __declspec(uuid("71CFFC3D-471D-4F4A-A4D9-C4F73B63203B")) ITritonContro
 
 extern __declspec(selectany) const IID IID_ITritonControlValidity2 = __uuidof(ITritonControlValidity2);
 
+// Query the same controls as ITritonControlValidity. This read is silent:
+// no invalid event, focus change, UI or submission. Free the owned BSTR
+// with SysFreeString. Valid and excluded controls return an empty string.
+// An active custom error wins, then missing value, bad input, type, minimum
+// length, maximum length, underflow, overflow and step, in that order.
+// For application-specific wording use GetValidity and GetCustomValidity.
+interface __declspec(uuid("B0039F35-A4A5-4118-8B28-D208398A8952")) ITritonControlValidity3 : ITritonControlValidity2
+{
+	IFACEMETHOD(GetValidationMessage)(BSTR* message) = 0;
+};
+
+extern __declspec(selectany) const IID IID_ITritonControlValidity3 = __uuidof(ITritonControlValidity3);
+
 // Query a validation-capable control on the owning STA in active Normal
 // mode. The host supplies plain text (up to 32767 UTF-16 units, no embedded
 // NUL). NULL or empty clears the error. GetCustomValidity returns an owned
@@ -547,6 +560,20 @@ interface __declspec(uuid("328B311F-AEB2-4F04-B778-5E378A70030B")) ITritonFormDa
 };
 
 extern __declspec(selectany) const IID IID_ITritonFormDataSource = __uuidof(ITritonFormDataSource);
+
+// Query the target form during a native formdata callback. The collected
+// entries include the actual submitter where applicable and precede encoding
+// or dialog completion. Later field edits cannot change them. The snapshot
+// has the same redaction, ownership and STA rules as GetFormDataSnapshot.
+// S_FALSE and NULL on a live form outside its own innermost submission
+// callback, including submit and script-created events. Failure clears the
+// output. Use TritonIncludeSynthetic for events raised by RequestSubmit.
+interface __declspec(uuid("C74A2A7F-22B2-4A14-96D3-D1065F4C9478")) ITritonFormDataSource2 : ITritonFormDataSource
+{
+	IFACEMETHOD(GetSubmittingFormDataSnapshot)(ITritonFormDataSnapshot** snapshot) = 0;
+};
+
+extern __declspec(selectany) const IID IID_ITritonFormDataSource2 = __uuidof(ITritonFormDataSource2);
 
 // Query an HTML <details> element. Calls require a connected element on
 // the owning STA in the active top-level Normal-mode document. Read the

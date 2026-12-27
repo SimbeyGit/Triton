@@ -33,6 +33,16 @@ IDI_TRITON_PRINT ICON "TritonPrint.ico"
 STRINGTABLE
 BEGIN
 	IDS_TRITON_DETAILS_LABEL "Details"
+	IDS_TRITON_FIELD_REQUIRED "Please fill in this field."
+	IDS_TRITON_FIELD_BAD_INPUT "Please enter a valid number."
+	IDS_TRITON_FIELD_TYPE "Please enter a valid email address."
+	IDS_TRITON_FIELD_SHORT "Please enter a longer value."
+	IDS_TRITON_FIELD_LONG "Please enter a shorter value."
+	IDS_TRITON_FIELD_MIN "Please enter a value at or above the minimum."
+	IDS_TRITON_FIELD_MAX "Please enter a value at or below the maximum."
+	IDS_TRITON_FIELD_STEP "Please enter a value that matches the allowed step."
+	IDS_TRITON_FIELD_DATE "Please enter a valid date."
+	IDS_TRITON_FIELD_URL "Please enter a valid URL."
 END
 
 IDD_TRITON_HYPERLINK DIALOGEX 0, 0, 232, 70

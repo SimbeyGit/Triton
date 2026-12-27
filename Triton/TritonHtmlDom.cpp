@@ -12,6 +12,7 @@
 #include "Gumbo/gumbo.h"
 #include "TritonHtmlDom.h"
 #include "TritonFormInterfaces.h"
+#include "TritonEditingResources.h"
 #include "TritonTextContent.h"
 #include "TritonDocument.h"
 #include "TritonAutomation.h"
@@ -651,7 +652,7 @@ static HRESULT ReplaceDomMarkup (CTritonDomArena* arena, GumboNode* node, PCWSTR
 
 class CTritonHtmlElement : public CBaseUnknown, public CTritonHtmlElementBase, public CTritonHtmlElement2Base, public CTritonDomBinding,
 	public CTritonHtmlControlElementBase, public CTritonHtmlElement3Base, public IElementSelector,
-	public ITritonElementMatcher, public ITritonAttributeSource, public ITritonTextControl, public ITritonControlValidity2,
+	public ITritonElementMatcher, public ITritonAttributeSource, public ITritonTextControl, public ITritonControlValidity3,
 	public ITritonControlConstraints, public ITritonCustomValidity,
 	public CTritonFrameBase, public CTritonFrameBase2, public CTritonIFrameElementBase, public CTritonIFrameElement2Base,
 	public CTritonIFrameElement3Base,
@@ -659,7 +660,7 @@ class CTritonHtmlElement : public CBaseUnknown, public CTritonHtmlElementBase, p
 	public CTritonHTMLSelectElementBase, public CTritonHTMLButtonElementBase, public CTritonHTMLOptionElementBase,
 	public IHTMLOptionElement3,
 	public ITritonElementEvents, public ITritonHtmlDialogElement, public ITritonHtmlDetailsElement,
-	public ITritonHtmlFormElement, public ITritonFormDataSource
+	public ITritonHtmlFormElement, public ITritonFormDataSource2
 {
 private:
 	friend class CTritonFormCollection;
@@ -944,6 +945,7 @@ public:
 		{
 			UNK_INTERFACE(ITritonControlValidity)
 			UNK_INTERFACE(ITritonControlValidity2)
+			UNK_INTERFACE(ITritonControlValidity3)
 			if(Field().SupportsValidation())
 			{
 				UNK_INTERFACE(ITritonControlConstraints)
@@ -982,6 +984,7 @@ public:
 			UNK_INTERFACE_PATH(IHTMLFormElement, CTritonHTMLFormElementBase)
 			UNK_INTERFACE(ITritonHtmlFormElement)
 			UNK_INTERFACE(ITritonFormDataSource)
+			UNK_INTERFACE(ITritonFormDataSource2)
 		}
 		if(Entry().iField >= 0)
 		{
@@ -2099,6 +2102,69 @@ public:
 		return hr;
 	}
 
+	IFACEMETHODIMP GetValidationMessage (BSTR* message)
+	{
+		HRESULT hr;
+		static const struct
+		{
+			DWORD reason;
+			UINT resource;
+		} priority[] =
+		{
+			{TritonValidityValueMissing, IDS_TRITON_FIELD_REQUIRED},
+			{TritonValidityBadInput, IDS_TRITON_FIELD_BAD_INPUT},
+			{TritonValidityTypeMismatch, IDS_TRITON_FIELD_TYPE},
+			{TritonValidityTooShort, IDS_TRITON_FIELD_SHORT},
+			{TritonValidityTooLong, IDS_TRITON_FIELD_LONG},
+			{TritonValidityRangeUnderflow, IDS_TRITON_FIELD_MIN},
+			{TritonValidityRangeOverflow, IDS_TRITON_FIELD_MAX},
+			{TritonValidityStepMismatch, IDS_TRITON_FIELD_STEP}
+		};
+		VARIANT_BOOL eligible;
+		DWORD reasons;
+		CheckIf(!message, E_POINTER);
+		*message = NULL;
+		Check(GetValidity(&eligible, &reasons));
+		if(!eligible || !reasons)
+		{
+			hr = CopyElementString(NULL, message);
+		}
+		else if(reasons & TritonValidityCustomError)
+		{
+			hr = CopyElementString(Field().customError, message);
+		}
+		else
+		{
+			hr = E_UNEXPECTED;
+			for(UINT i = 0; i < ARRAYSIZE(priority); ++i)
+			{
+				if(reasons & priority[i].reason)
+				{
+					UINT resource = priority[i].resource;
+					if(TritonValidityBadInput == priority[i].reason && TritonFormControl::Date == Field().kind)
+					{
+						resource = IDS_TRITON_FIELD_DATE;
+					}
+					else if(TritonValidityTypeMismatch == priority[i].reason && !lstrcmpiW(Field().type, L"url"))
+					{
+						resource = IDS_TRITON_FIELD_URL;
+					}
+					PCWSTR text = NULL;
+					const int length = LoadStringW(CDLLServer::m_pThis->m_hModule, resource,
+						reinterpret_cast<PWSTR>(&text), 0);
+					CheckIf(!length, HRESULT_FROM_WIN32(ERROR_RESOURCE_NAME_NOT_FOUND));
+					*message = SysAllocStringLen(text, length);
+					CheckAlloc(*message);
+					hr = S_OK;
+					break;
+				}
+			}
+		}
+
+	Cleanup:
+		return hr;
+	}
+
 	IFACEMETHODIMP CheckControlValidity (VARIANT_BOOL* valid)
 	{
 		return RunValidity(valid, false);
@@ -2128,6 +2194,22 @@ public:
 		*snapshot = NULL;
 		Check(ResolveSubmitter(submitter, false, field));
 		hr = m_srContent->Forms()->GetFormDataSnapshot(Entry().iForm, field, snapshot);
+
+	Cleanup:
+		return hr;
+	}
+
+	IFACEMETHODIMP GetSubmittingFormDataSnapshot (ITritonFormDataSnapshot** snapshot)
+	{
+		HRESULT hr;
+		CTritonDocument* document;
+		CTritonFormData* data;
+		CheckIf(!snapshot, E_POINTER);
+		*snapshot = NULL;
+		Check(LiveTarget(&document, false));
+		data = document->DomEvents().SubmittingData(Entry().editId);
+		CheckIfIgnore(!data, S_FALSE);
+		hr = data->CopySnapshot(snapshot);
 
 	Cleanup:
 		return hr;

@@ -6,7 +6,7 @@
 
 CTritonDomEvent::CTritonDomEvent (PCWSTR name, TritonEventOrigin source, bool bubble, bool cancel) :
 	type(name), origin(source), target(), current(), related(0), submitter(0), submitterObject(NULL),
-	source(0), relatedObject(NULL), sourceObject(NULL), command(NULL), formData(NULL),
+	source(0), relatedObject(NULL), sourceObject(NULL), command(NULL), formData(NULL), nativeFormCallback(false),
 	inputType(NULL), data(NULL), dataLength(0), mouse(), key(0), modifiers(0), repeat(false),
 	composing(false), phase(None), bubbles(bubble),
 	cancelable(cancel), trusted(TritonEventSynthetic != source), nativeOnly(false), hasToggle(false), oldOpen(false), newOpen(false),
@@ -160,14 +160,40 @@ VOID CTritonDomEvents::Invoke (CTritonDomEvent& event, const TritonEventTarget& 
 	}
 }
 
+// Nested dispatch (even on a different document on this STA) hides the
+// outer submission. Clear() invalidates a frame even if a new load reuses
+// the same form identity and dispatcher.
+struct TritonSubmissionDispatch
+{
+	const CTritonDomEvents* owner;
+	ULONG generation;
+	CTritonDomEvent* event;
+};
+
+static __declspec(thread) const TritonSubmissionDispatch* s_submission;
+
+CTritonFormData* CTritonDomEvents::SubmittingData (ULONG target) const
+{
+	const TritonSubmissionDispatch* active = s_submission;
+	if(active && active->owner == this && active->generation == m_generation &&
+		active->event->nativeFormCallback && active->event->target.identity == target)
+	{
+		return active->event->formData;
+	}
+	return NULL;
+}
+
 HRESULT CTritonDomEvents::Dispatch (CTritonDomEvent& event, const TArray<TritonEventTarget>& path)
 {
 	HRESULT hr;
 	bool entered = false;
+	const TritonSubmissionDispatch* previous = s_submission;
+	const TritonSubmissionDispatch frame = {this, m_generation, &event};
 	CheckIf(!event.type || !path.Length() || CTritonDomEvent::None != event.phase, E_INVALIDARG);
 	CheckIf(m_depth >= 32, HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA));
 	entered = true;
 	++m_depth;
+	s_submission = event.formData ? &frame : NULL;
 	event.target = path[0];
 	for(sysint i = path.Length() - 1; i > 0 && !event.m_stopped; --i)
 	{
@@ -190,6 +216,7 @@ HRESULT CTritonDomEvents::Dispatch (CTritonDomEvent& event, const TArray<TritonE
 Cleanup:
 	if(entered)
 	{
+		s_submission = previous;
 		--m_depth;
 		event.phase = CTritonDomEvent::None;
 		event.current.identity = 0;

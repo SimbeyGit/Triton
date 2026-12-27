@@ -2312,8 +2312,195 @@ static void VerifyResizeNotifications (View& view, bool mixed)
 	wprintf(L"PASS resize events clean source and history, scripting denied and pending work discarded at teardown\n");
 }
 
+static void CheckNoSubmission (ITritonFormDataSource2* form)
+{
+	TStackRef<ITritonFormDataSnapshot> empty;
+	REQUIRE(S_FALSE == form->GetSubmittingFormDataSnapshot(&empty) && !empty);
+}
+
+static void ReadInvalidMessage (CSink* sink, const TritonElementEvent* info)
+{
+	TStackRef<ITritonControlValidity3> field;
+	CStackBSTR message;
+	REQUIRE(S_OK == info->target->QueryInterface(IID_PPV_ARGS(&field)));
+	REQUIRE(S_OK == field->GetValidationMessage(&message));
+	REQUIRE(!lstrcmpW(message, L"Check the code"));
+	CheckNoSubmission(static_cast<ITritonFormDataSource2*>(sink->context));
+}
+
+static void CheckSubmittedValue (ITritonFormDataSnapshot* data, PCWSTR expected)
+{
+	CStackBSTR name;
+	CStackBSTR value;
+	DWORD kind;
+	REQUIRE(S_OK == data->GetEntry(1, &name, &value, &kind));
+	REQUIRE(TritonFormDataText == kind && !lstrcmpW(name, L"item") && !lstrcmpW(value, expected));
+}
+
+class CFormDataPage : public CBaseUnknown, public ITritonDocumentEventSink
+{
+public:
+	IHTMLElement* outer;
+	ITritonFormDataSource2* source;
+	ITritonFormDataSource2* other;
+	ITritonHtmlFormElement* nested;
+	TStackRef<ITritonFormDataSnapshot> retained;
+	UINT calls;
+	bool dispatchedByScript;
+
+	CFormDataPage (IHTMLElement* form, ITritonFormDataSource2* first, ITritonFormDataSource2* second) :
+		outer(form), source(first), other(second), nested(NULL), calls(0), dispatchedByScript(false)
+	{
+	}
+
+	IMP_BASE_UNKNOWN
+	BEGIN_UNK_MAP
+		UNK_INTERFACE(ITritonDocumentEventSink)
+	END_UNK_MAP
+
+	IFACEMETHODIMP OnDocumentEvent (const TritonDocumentEvent* info, const TritonElementEventDetails*, DWORD*)
+	{
+		TStackRef<ITritonFormDataSource2> form;
+		TStackRef<ITritonFormDataSnapshot> snapshot;
+		REQUIRE(TritonEventFormData == info->kind && TritonPhaseCapture == info->phase);
+		REQUIRE(S_OK == info->target->QueryInterface(IID_PPV_ARGS(&form)));
+		++calls;
+		if(dispatchedByScript)
+		{
+			CheckNoSubmission(form);
+		}
+		else if(outer == info->target)
+		{
+			CheckNoSubmission(other);
+			REQUIRE(S_OK == form->GetSubmittingFormDataSnapshot(&retained) && retained);
+			CheckSubmittedValue(retained, L"outside");
+			if(nested)
+			{
+				REQUIRE(S_OK == nested->RequestSubmit(NULL));
+				REQUIRE(2 == calls);
+				CheckNoSubmission(other);
+				REQUIRE(S_OK == source->GetSubmittingFormDataSnapshot(&snapshot));
+				REQUIRE(snapshot == static_cast<ITritonFormDataSnapshot*>(retained));
+			}
+		}
+		else
+		{
+			CheckNoSubmission(source);
+			REQUIRE(S_OK == other->GetSubmittingFormDataSnapshot(&snapshot) && snapshot);
+			CheckSubmittedValue(snapshot, L"inside");
+		}
+		return S_OK;
+	}
+};
+
+static void VerifyFormFeedback (View& view, bool mixed)
+{
+	static const char markup[] = "<!doctype html><input id='text' value='initial'>"
+		"<dialog id='one'><form method='dialog' id='outer'><input id='code' name='item' value='outside'>"
+		"<button type='submit' id='save' value='saved'>Save</button></form></dialog>"
+		"<dialog id='two'><form method='dialog' id='inner'><input name='item' value='inside'></form></dialog>"
+		"<script>var f=document.getElementById('outer'),c=document.getElementById('code'),n=0;"
+		"f.addEventListener('formdata',function(e){if(typeof e.formData==='undefined')++n;});"
+		"function tritonCommand(x){if(x==='fake')f.dispatchEvent(new Event('formdata'));"
+		"if(typeof f.GetSubmittingFormDataSnapshot==='undefined'&&typeof c.GetValidationMessage==='undefined'"
+		"&&typeof c.validationMessage==='undefined')document.getElementById('text').value=String(n);}</script>";
+	view.Load(SLP(markup), mixed);
+	Element outer(view.dom, L"outer");
+	Element inner(view.dom, L"inner");
+	Element one(view.dom, L"one");
+	Element two(view.dom, L"two");
+	Element code(view.dom, L"code");
+	Element save(view.dom, L"save");
+	TStackRef<ITritonDocumentEvents> pageEvents;
+	TStackRef<ITritonFormDataSource2> source;
+	TStackRef<ITritonFormDataSource2> other;
+	TStackRef<ITritonHtmlFormElement> submit;
+	TStackRef<ITritonHtmlFormElement> nested;
+	TStackRef<ITritonHtmlDialogElement> dialog;
+	TStackRef<ITritonHtmlDialogElement> second;
+	TStackRef<ITritonCustomValidity> custom;
+	TStackRef<CFormDataPage> page;
+	TStackRef<CSink> invalid;
+	TStackRef<CSink> cancel;
+	TStackRef<ITritonAuthoredMarkup> authored;
+	TStackRef<IPersistStreamInit> persist;
+	CStackBSTR before;
+	CStackBSTR original;
+	CStackBSTR after;
+	CStackBSTR saved;
+	CStackBSTR result;
+	VARIANT_BOOL open;
+	REQUIRE(S_OK == outer.html.QueryInterface(&source));
+	REQUIRE(S_OK == inner.html.QueryInterface(&other));
+	REQUIRE(S_OK == outer.html.QueryInterface(&submit));
+	REQUIRE(S_OK == inner.html.QueryInterface(&nested));
+	REQUIRE(S_OK == one.html.QueryInterface(&dialog));
+	REQUIRE(S_OK == two.html.QueryInterface(&second));
+	REQUIRE(S_OK == code.html.QueryInterface(&custom));
+	REQUIRE(S_OK == view.dom.QueryInterface(&authored));
+	REQUIRE(S_OK == view.dom.QueryInterface(&persist));
+	REQUIRE(S_OK == authored->CopyAuthoredMarkup(&before, &original));
+	REQUIRE(S_OK == view.dom.QueryInterface(&pageEvents));
+	page.Attach(__new CFormDataPage(outer.html, source, other));
+	REQUIRE(S_OK == pageEvents->AddEventListener(TritonScopeDocument, TritonEventFormData, page, TritonCapture | TritonIncludeSynthetic));
+	REQUIRE(S_OK == dialog->Show());
+	if(mixed)
+	{
+		page->dispatchedByScript = true;
+		Command(view, L"fake");
+		view.CheckValue(L"1");
+		REQUIRE(1 == page->calls && !page->retained);
+		page->dispatchedByScript = false;
+		REQUIRE(S_OK == submit->RequestSubmit(save.html) && 2 == page->calls && page->retained);
+		Command(view, L"read");
+		view.CheckValue(L"2");
+		CheckNoSubmission(source);
+		wprintf(L"PASS form feedback script-created formdata has no submission, native getters stay private\n");
+	}
+	else
+	{
+		invalid.Attach(__new CSink(TritonPreventDefault));
+		invalid->during = ReadInvalidMessage;
+		invalid->context = static_cast<ITritonFormDataSource2*>(source);
+		code.Add(TritonEventInvalid, invalid, TritonIncludeSynthetic);
+		REQUIRE(S_OK == custom->SetCustomValidity(CStackBSTR(L"Check the code")));
+		REQUIRE(S_FALSE == submit->RequestSubmit(save.html));
+		REQUIRE(1 == invalid->count && !page->calls);
+		REQUIRE(S_OK == custom->SetCustomValidity(NULL));
+		cancel.Attach(__new CSink(TritonPreventDefault));
+		cancel->submitter = save.html;
+		outer.Add(TritonEventSubmit, cancel, TritonIncludeSynthetic);
+		REQUIRE(S_FALSE == submit->RequestSubmit(save.html) && 1 == cancel->count && !page->calls);
+		outer.Remove(TritonEventSubmit, cancel);
+		CheckNoSubmission(source);
+		wprintf(L"PASS form feedback read during invalid, validation failure and canceled submit leave no entries\n");
+
+		REQUIRE(S_OK == second->Show());
+		page->nested = nested;
+		REQUIRE(S_OK == submit->RequestSubmit(save.html) && 2 == page->calls);
+		REQUIRE(S_OK == second->get_open(&open) && !open);
+		REQUIRE(S_OK == dialog->get_open(&open) && !open);
+		REQUIRE(S_OK == dialog->get_returnValue(&result) && !lstrcmpW(result, L"saved"));
+		CheckNoSubmission(source);
+		CheckNoSubmission(other);
+		view.CheckDenied(1);
+		wprintf(L"PASS form feedback page capture, nested form isolation, outer restoration and dialog completion\n");
+	}
+	REQUIRE(S_OK == pageEvents->RemoveEventListener(TritonScopeDocument, TritonEventFormData, page, TritonCapture));
+	REQUIRE(S_OK == authored->CopyAuthoredMarkup(&after, &saved));
+	REQUIRE(!lstrcmpW(before, after) && !lstrcmpW(original, saved));
+	REQUIRE(S_FALSE == persist->IsDirty());
+	view.Close();
+	CheckSubmittedValue(page->retained, L"outside");
+	wprintf(L"PASS form feedback clean source and retained submitted entries after teardown\n");
+}
+
 static void NativeDom (IClassFactory* factory, bool mixed)
 {
+	{
+		View feedback(factory);
+		VerifyFormFeedback(feedback, mixed);
+	}
 	{
 		View resize(factory);
 		VerifyResizeNotifications(resize, mixed);

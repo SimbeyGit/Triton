@@ -247,6 +247,9 @@ public:
 		{
 			owner->RemoveElementListener(this);
 		}
+		// Only real collected data is visible, and only while inside a
+		// native formdata sink. A script-created event has no such data.
+		event.nativeFormCallback = NULL != event.formData;
 		if(documentSink || extended)
 		{
 			TritonElementEventDetails details = {sizeof(details)};
@@ -266,6 +269,7 @@ public:
 		{
 			hr = sink->OnElementEvent(&info, &actions);
 		}
+		event.nativeFormCallback = false;
 		// Queueing navigation can precede the dispatcher generation
 		// change. Do not continue the old path through the new load.
 		if((documentSink || event.nativeOnly) && !owner->IsNativeDomActive())

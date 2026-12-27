@@ -1476,6 +1476,7 @@ bool CTritonFormData::IsFile (sysint index) const
 // or form model and never needs to contact the presentation after capture.
 class CTritonFormDataSnapshot : public CBaseUnknown, public ITritonFormDataSnapshot
 {
+	friend class CTritonFormData;
 	friend class CTritonForms;
 
 	CTritonFormData m_data;
@@ -1541,6 +1542,31 @@ public:
 		return hr;
 	}
 };
+
+// Each submission owns its collected data. Copy it only on demand and
+// publish the immutable copy only after every entry has succeeded.
+HRESULT CTritonFormData::CopySnapshot (ITritonFormDataSnapshot** snapshot)
+{
+	HRESULT hr;
+	if(!m_snapshot)
+	{
+		TStackRef<CTritonFormDataSnapshot> result;
+		result.Attach(__new CTritonFormDataSnapshot);
+		CheckAlloc(result);
+		for(sysint i = 0; i < m_entries.Length(); ++i)
+		{
+			const Entry& entry = m_entries[i];
+			// Never copy passwords or file paths into the public snapshot.
+			BSTR text = TritonFormDataText == entry.kind ? entry.value : NULL;
+			Check(result->m_data.Append(entry.kind, entry.name, SysStringLen(entry.name), text, SysStringLen(text)));
+		}
+		m_snapshot.Attach(result.Detach());
+	}
+	hr = m_snapshot.CopyTo(snapshot);
+
+Cleanup:
+	return hr;
+}
 
 HRESULT CTritonForms::GetFormDataSnapshot (sysint form, sysint submitter, ITritonFormDataSnapshot** snapshot) const
 {
@@ -1626,12 +1652,11 @@ HRESULT CTritonForms::CollectData (sysint form, sysint submitter, CTritonFormDat
 			}
 			continue;
 		case TritonFormControl::Password:
-			if(redact)
-			{
-				Check(data.Append(TritonFormDataPassword, field.name, SysStringLen(field.name), NULL, 0));
-				continue;
-			}
-			break;
+			// Keep the kind even for the encoder. A formdata listener can
+			// request a redacted copy after the controls have changed.
+			Check(data.Append(TritonFormDataPassword, field.name, SysStringLen(field.name),
+				redact ? NULL : static_cast<BSTR>(field.value), redact ? 0 : SysStringLen(field.value)));
+			continue;
 		}
 		Check(data.Append(TritonFormDataText, field.name, SysStringLen(field.name), field.value, SysStringLen(field.value)));
 	}

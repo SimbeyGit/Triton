@@ -43,6 +43,7 @@ public:
 	IHTMLElement* sourceObject;
 	PCWSTR command;
 	CTritonFormData* formData;
+	bool nativeFormCallback;
 	PCWSTR inputType;
 	PCWSTR data;
 	UINT dataLength;
@@ -111,5 +112,6 @@ public:
 	VOID Remove (ULONG target, PCWSTR type, ITritonDomEventListener* callback, bool capture);
 	VOID Clear ();
 	bool HasListeners () const;
+	CTritonFormData* SubmittingData (ULONG target) const;
 	HRESULT Dispatch (CTritonDomEvent& event, const TArray<TritonEventTarget>& path);
 };

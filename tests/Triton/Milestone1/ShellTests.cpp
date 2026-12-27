@@ -7978,7 +7978,7 @@ static DWORD WINAPI WrongThreadSnapshot (void* data)
 		RPC_E_WRONG_THREAD == check->snapshot->GetEntry(0, &name, &value, &kind) && !name && !value && !kind;
 }
 
-static HRESULT CheckSnapshotAccess (ITritonFormDataSource* source, ITritonFormDataSnapshot* snapshot)
+static HRESULT CheckSnapshotAccess (ITritonFormDataSource* source, ITritonFormDataSnapshot* snapshot, PCWSTR expected)
 {
 	HRESULT hr;
 	CStackBSTR name;
@@ -8002,8 +8002,7 @@ static HRESULT CheckSnapshotAccess (ITritonFormDataSource* source, ITritonFormDa
 	VerifyShell(name && name.Length() && value && value.Length());
 	static_cast<BSTR>(name)[0] = L'!';
 	static_cast<BSTR>(value)[0] = L'!';
-	Check(CheckFormEntry(snapshot, 1, L"tag", L"alpha"));
-	wprintf(L"PASS snapshot owned strings, bad indices, output pointers and thread checks\n");
+	Check(CheckFormEntry(snapshot, 1, L"tag", expected));
 
 Cleanup:
 	if(thread)
@@ -8079,6 +8078,353 @@ static HRESULT CheckSnapshotLimit (IHTMLDocument3* dom)
 	wprintf(L"PASS snapshot exact data budget, atomic quota failure and recovery\n");
 
 Cleanup:
+	return hr;
+}
+
+struct FormReadThread
+{
+	ITritonControlValidity3* field;
+	ITritonFormDataSource2* source;
+};
+
+static DWORD WINAPI WrongThreadFormReads (void* data)
+{
+	FormReadThread* args = static_cast<FormReadThread*>(data);
+	BSTR message = reinterpret_cast<BSTR>(1);
+	ITritonFormDataSnapshot* entries = reinterpret_cast<ITritonFormDataSnapshot*>(1);
+	return RPC_E_WRONG_THREAD == args->field->GetValidationMessage(&message) && !message &&
+		RPC_E_WRONG_THREAD == args->source->GetSubmittingFormDataSnapshot(&entries) && !entries;
+}
+
+static HRESULT CheckMessage (ITritonControlValidity3* field, PCWSTR expected)
+{
+	HRESULT hr = S_OK;
+	CStackBSTR message;
+	VerifyShell(S_OK == field->GetValidationMessage(&message) && message && !lstrcmpW(message, expected));
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT TestValidationMessages (IOleObject* control, HWND child)
+{
+	static const WCHAR page[] = L"<!doctype html><input id='focus'><form id='f' novalidate>"
+		L"<input id='mail' type='email' minlength='5' value='x'><input id='count' type='number' min='2' max='8' step='2' value='1'>"
+		L"<input id='short' minlength='4' value='x'><textarea id='long' maxlength='3'>long</textarea>"
+		L"<input id='day' type='date' max='2025-01-05' value='2025-01-06'><input id='url' type='url' value='bad'>"
+		L"<select id='choice' required><option value=''>Pick</option></select><input id='locked' readonly required>"
+		L"<button id='save'>Save</button></form><div id='plain'></div>";
+	static const struct
+	{
+		PCWSTR id;
+		PCWSTR expected;
+	} checks[] =
+	{
+		{L"focus", L""},
+		{L"choice", L"Please fill in this field."},
+		{L"mail", L"Please enter a valid email address."},
+		{L"url", L"Please enter a valid URL."},
+		{L"short", L"Please enter a longer value."},
+		{L"long", L"Please enter a shorter value."},
+		{L"count", L"Please enter a value at or above the minimum."},
+		{L"day", L"Please enter a value at or below the maximum."},
+		{L"locked", L""},
+		{L"save", L""}
+	};
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> dispatch;
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<IHTMLElement2> focus;
+	TStackRef<IHTMLFormElement> form;
+	TStackRef<ITritonFormDataSource2> source;
+	TStackRef<ITritonFormDataSnapshot> snapshot;
+	TStackRef<IHTMLInputElement> mail;
+	TStackRef<IHTMLInputElement> count;
+	TStackRef<ITritonControlValidity3> field;
+	TStackRef<ITritonControlValidity3> number;
+	TStackRef<ITritonCustomValidity> custom;
+	TStackRef<ITritonControlValidity2> commands;
+	TStackRef<ITritonFormDataSource> original;
+	TStackRef<IUnknown> a;
+	TStackRef<IUnknown> b;
+	TStackRef<ITritonControlValidity3> unsupported;
+	TStackRef<ITritonFormDataSource2> unrelated;
+	TStackRef<ITritonElementEvents> events;
+	TStackRef<CValiditySink> sink;
+	CStackBSTR message;
+	HANDLE worker = NULL;
+	DWORD result;
+	FormReadThread args;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&document));
+	Check(dispatch.QueryInterface(&dom));
+	Check(FindField(dom, L"f", &form));
+	Check(FindField(dom, L"mail", &mail));
+	Check(FindField(dom, L"count", &count));
+	Check(FindField(dom, L"focus", &focus));
+	Check(form.QueryInterface(&source));
+	Check(source.QueryInterface(&original));
+	Check(original.QueryInterface(&a));
+	Check(source.QueryInterface(&b));
+	VerifyShell(a == static_cast<IUnknown*>(b));
+	a.Release();
+	b.Release();
+	Check(mail.QueryInterface(&field));
+	Check(mail.QueryInterface(&custom));
+	Check(field.QueryInterface(&commands));
+	Check(commands.QueryInterface(&a));
+	Check(field.QueryInterface(&b));
+	VerifyShell(a == static_cast<IUnknown*>(b));
+	VerifyShell(E_NOINTERFACE == form.QueryInterface(&unsupported));
+	VerifyShell(E_NOINTERFACE == mail.QueryInterface(&unrelated));
+	VerifyShell(E_POINTER == field->GetValidationMessage(NULL));
+	VerifyShell(E_POINTER == source->GetSubmittingFormDataSnapshot(NULL));
+	VerifyShell(S_FALSE == source->GetSubmittingFormDataSnapshot(&snapshot) && !snapshot);
+	args.field = field;
+	args.source = source;
+	worker = CreateThread(NULL, 0, WrongThreadFormReads, &args, 0, NULL);
+	CheckIfGetLastError(!worker);
+	VerifyShell(WAIT_OBJECT_0 == WaitForSingleObject(worker, INFINITE));
+	VerifyShell(GetExitCodeThread(worker, &result) && result);
+	wprintf(L"PASS form feedback interface identity, target filtering, null outputs and owning thread\n");
+
+	Check(form.QueryInterface(&events));
+	sink.Attach(__new CValiditySink);
+	CheckAlloc(sink);
+	Check(events->AddEventListener(TritonEventInvalid, sink, TritonCapture | TritonIncludeSynthetic));
+	Check(focus->focus());
+	for(UINT i = 0; i < ARRAYSIZE(checks); ++i)
+	{
+		TStackRef<ITritonControlValidity3> test;
+		Check(FindField(dom, checks[i].id, &test));
+		Check(CheckMessage(test, checks[i].expected));
+	}
+	Check(count.QueryInterface(&number));
+	Check(count->put_value(CStackBSTR(L"bad")));
+	Check(CheckMessage(number, L"Please enter a valid number."));
+	Check(count->put_value(CStackBSTR(L"3")));
+	Check(CheckMessage(number, L"Please enter a value that matches the allowed step."));
+	VerifyShell(!sink->invalid && HostFocus(document, L"focus"));
+	wprintf(L"PASS form feedback silent validation strings, all built-in reasons, precedence and excluded controls\n");
+
+	Check(custom->SetCustomValidity(CStackBSTR(L"Use work email")));
+	Check(field->GetValidationMessage(&message));
+	VerifyShell(message && !lstrcmpW(message, L"Use work email"));
+	static_cast<BSTR>(message)[0] = L'!';
+	message.Clear();
+	Check(CheckMessage(field, L"Use work email"));
+	Check(mail->put_disabled(VARIANT_TRUE));
+	Check(CheckMessage(field, L""));
+	Check(mail->put_disabled(VARIANT_FALSE));
+	Check(CheckMessage(field, L"Use work email"));
+	Check(mail->put_value(CStackBSTR(L"user@example.org")));
+	Check(CheckMessage(field, L"Use work email"));
+	Check(custom->SetCustomValidity(NULL));
+	Check(CheckMessage(field, L""));
+	Check(custom->SetCustomValidity(CStackBSTR(L"Reset me")));
+	Check(form->reset());
+	Check(CheckMessage(field, L"Please enter a valid email address."));
+	VerifyShell(!sink->invalid);
+	wprintf(L"PASS form feedback owned custom message, disable, restore, correction, clear and reset\n");
+
+	ShowWindow(child, SW_HIDE);
+	hr = field->GetValidationMessage(&message);
+	ShowWindow(child, SW_SHOWNOACTIVATE);
+	VerifyShell(FAILED(hr) && !message);
+	Check(document->put_designMode(CStackBSTR(L"On")));
+	VerifyShell(FAILED(source->GetSubmittingFormDataSnapshot(&snapshot)) && !snapshot);
+	VerifyShell(FAILED(field->GetValidationMessage(&message)) && !message);
+	Check(document->put_designMode(CStackBSTR(L"Off")));
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	VerifyShell(FAILED(field->GetValidationMessage(&message)) && !message);
+	VerifyShell(FAILED(source->GetSubmittingFormDataSnapshot(&snapshot)) && !snapshot);
+	wprintf(L"PASS form feedback hidden view, Design mode and stale form and control after reload\n");
+
+Cleanup:
+	if(worker)
+	{
+		CloseHandle(worker);
+	}
+	return hr;
+}
+
+class CSubmissionVeto : public CBrowserSink
+{
+public:
+	CStackBSTR url;
+
+	IFACEMETHODIMP Invoke (DISPID id, REFIID, LCID, WORD, DISPPARAMS* args, VARIANT*, EXCEPINFO*, UINT*)
+	{
+		HRESULT hr = S_OK;
+		if(DISPID_BEFORENAVIGATE2 == id)
+		{
+			VerifyShell(args && 7 == args->cArgs && (VT_BOOL | VT_BYREF) == args->rgvarg[0].vt);
+			*args->rgvarg[0].pboolVal = VARIANT_TRUE;
+			VerifyShell(!url && args->rgvarg[5].pvarVal);
+			url.Attach(SysAllocString(args->rgvarg[5].pvarVal->bstrVal));
+			CheckAlloc(url);
+		}
+
+	Cleanup:
+		return hr;
+	}
+};
+
+class CSubmissionReader : public CBaseUnknown, public ITritonElementEventSink
+{
+public:
+	IHTMLInputElement* field;
+	IHTMLElement* save;
+	TStackRef<ITritonFormDataSnapshot> early;
+	TStackRef<ITritonFormDataSnapshot> collected;
+	TStackRef<ITritonFormDataSnapshot> late;
+	bool complete;
+
+	CSubmissionReader (IHTMLInputElement* input, IHTMLElement* button) : field(input), save(button), complete(false)
+	{
+	}
+
+	IMP_BASE_UNKNOWN
+	BEGIN_UNK_MAP
+		UNK_INTERFACE(ITritonElementEventSink)
+	END_UNK_MAP
+
+	IFACEMETHODIMP OnElementEvent (const TritonElementEvent* info, DWORD* actions)
+	{
+		HRESULT hr;
+		TStackRef<ITritonFormDataSource2> form;
+		TStackRef<ITritonFormDataSnapshot> snapshot;
+		*actions = 0;
+		Check(info->target->QueryInterface(IID_PPV_ARGS(&form)));
+		if(TritonEventSubmit == info->kind)
+		{
+			VerifyShell(info->submitter == save);
+			VerifyShell(S_FALSE == form->GetSubmittingFormDataSnapshot(&snapshot) && !snapshot);
+			if(TritonPhaseCapture == info->phase)
+			{
+				Check(form->GetFormDataSnapshot(info->submitter, &early));
+			}
+			else
+			{
+				Check(field->put_value(CStackBSTR(L"bravo")));
+			}
+		}
+		else
+		{
+			VerifyShell(TritonEventFormData == info->kind && !info->submitter && !(info->state & TritonCancelable));
+			if(TritonPhaseCapture == info->phase)
+			{
+				// Change the live form before even the first on-demand copy.
+				Check(field->put_value(CStackBSTR(L"charlie")));
+				VerifyShell(S_OK == form->GetSubmittingFormDataSnapshot(&collected) && collected);
+			}
+			else
+			{
+				VerifyShell(S_OK == form->GetSubmittingFormDataSnapshot(&snapshot) && snapshot);
+				VerifyShell(snapshot == static_cast<ITritonFormDataSnapshot*>(collected));
+				Check(form->GetFormDataSnapshot(save, &late));
+				complete = true;
+			}
+		}
+
+	Cleanup:
+		return hr;
+	}
+};
+
+static HRESULT TestSubmittedEntries (IOleObject* control)
+{
+	static const WCHAR page[] = L"<!doctype html><div id='wrap'><form id='f' method='get' action='http://127.0.0.1:1/save'>"
+		L"<input id='field' name='tag' value='alpha'><input id='secret' name='tag' type='password'>"
+		L"<input name='tag' type='file'><input name='tag'><input disabled name='skip' value='skip'>"
+		L"<button id='save' type='submit' name='action' value='save'>Save</button></form></div>";
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> dispatch;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<IConnectionPointContainer> container;
+	TStackRef<IConnectionPoint> point;
+	TStackRef<CSubmissionVeto> veto;
+	TStackRef<ITritonHtmlFormElement> form;
+	TStackRef<ITritonFormDataSource2> source;
+	TStackRef<ITritonFormDataSnapshot> empty;
+	TStackRef<IHTMLInputElement> field;
+	TStackRef<IHTMLInputElement> secret;
+	TStackRef<IHTMLElement> save;
+	TStackRef<ITritonElementEvents> parent;
+	TStackRef<ITritonElementEvents> target;
+	TStackRef<CSubmissionReader> reader;
+	DWORD cookie = 0;
+	DWORD start;
+	const DWORD capture = TritonCapture | TritonIncludeSynthetic;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&dom));
+	Check(FindField(dom, L"f", &form));
+	Check(FindField(dom, L"wrap", &parent));
+	Check(FindField(dom, L"field", &field));
+	Check(FindField(dom, L"secret", &secret));
+	Check(FindField(dom, L"save", &save));
+	Check(form.QueryInterface(&target));
+	Check(form.QueryInterface(&source));
+	Check(secret->put_value(CStackBSTR(L"fixture")));
+	veto.Attach(__new CSubmissionVeto);
+	CheckAlloc(veto);
+	Check(control->QueryInterface(&container));
+	Check(container->FindConnectionPoint(DIID_DWebBrowserEvents2, &point));
+	Check(point->Advise(veto.StaticCast<IDispatch>(), &cookie));
+	reader.Attach(__new CSubmissionReader(field, save));
+	CheckAlloc(reader);
+	Check(parent->AddEventListener(TritonEventSubmit, reader, capture));
+	Check(target->AddEventListener(TritonEventSubmit, reader, TritonIncludeSynthetic));
+	Check(parent->AddEventListener(TritonEventFormData, reader, capture));
+	Check(target->AddEventListener(TritonEventFormData, reader, TritonIncludeSynthetic));
+	VerifyShell(S_OK == form->RequestSubmit(save) && reader->complete);
+	start = GetTickCount();
+	while(!veto->url && GetTickCount() - start < 5000)
+	{
+		PumpHostEvents();
+	}
+	VerifyShell(veto->url && !lstrcmpW(veto->url,
+		L"http://127.0.0.1:1/save?_charset_=UTF-8&tag=bravo&tag=fixture&tag=&tag=&action=save"));
+	VerifyShell(S_FALSE == source->GetSubmittingFormDataSnapshot(&empty) && !empty);
+	Check(CheckFormEntry(reader->early, 1, L"tag", L"alpha"));
+	Check(CheckFormEntry(reader->collected, 1, L"tag", L"bravo"));
+	Check(CheckFormEntry(reader->late, 1, L"tag", L"charlie"));
+	wprintf(L"PASS form feedback submit edits, capture and target share collected entries, vetoed GET matches\n");
+
+	Check(CheckFormEntry(reader->collected, 0, L"_charset_", L"UTF-8"));
+	Check(CheckFormEntry(reader->collected, 2, L"tag", NULL, TritonFormDataPassword));
+	Check(CheckFormEntry(reader->collected, 3, L"tag", NULL, TritonFormDataFile));
+	Check(CheckFormEntry(reader->collected, 4, L"tag", L""));
+	Check(CheckFormEntry(reader->collected, 5, L"action", L"save"));
+	Check(CheckSnapshotAccess(source, reader->collected, L"bravo"));
+	Check(point->Unadvise(cookie));
+	cookie = 0;
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	Check(CheckFormEntry(reader->collected, 1, L"tag", L"bravo"));
+	Check(CheckFormEntry(reader->collected, 2, L"tag", NULL, TritonFormDataPassword));
+	VerifyShell(FAILED(source->GetSubmittingFormDataSnapshot(&empty)) && !empty);
+	wprintf(L"PASS form feedback redaction by kind, duplicate names, empty text, submitter and retention across reload\n");
+
+Cleanup:
+	if(cookie)
+	{
+		point->Unadvise(cookie);
+	}
 	return hr;
 }
 
@@ -8184,7 +8530,8 @@ static HRESULT TestNativeSnapshots (IOleObject* control)
 		!sink->calls[TritonEventFormData] && !sink->calls[TritonEventFocus] && HostFocus(document, L"entry"));
 	VerifyShell(S_OK == dialog->get_open(&state) && state);
 	wprintf(L"PASS snapshot ordered duplicates, multi-select, external owner, optional submitter and silent invalid dialog\n");
-	Check(CheckSnapshotAccess(source, saved));
+	Check(CheckSnapshotAccess(source, saved, L"alpha"));
+	wprintf(L"PASS snapshot owned strings, bad indices, output pointers and thread checks\n");
 	Check(dialog->Close(NULL));
 	Check(input->put_name(CStackBSTR(L"newName")));
 	Check(input->put_value(CStackBSTR(L"now")));
@@ -9848,6 +10195,8 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	Check(TestSelectSize(srObject, hwndChild));
 	Check(TestOptionGroups(srObject, hwndChild));
 	Check(TestOptionLabels(srObject));
+	Check(TestValidationMessages(srObject, hwndChild));
+	Check(TestSubmittedEntries(srObject));
 	Check(TestNativeSnapshots(srObject));
 	Check(TestNativeConstraints(srObject, hwndChild));
 	Check(TestDetailsState(srObject, hwndChild));
