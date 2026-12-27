@@ -222,6 +222,23 @@ interface __declspec(uuid("AF84D777-459A-46BB-AEC0-92015AE8D30C")) ITritonTextCo
 
 extern __declspec(selectany) const IID IID_ITritonTextControl = __uuidof(ITritonTextControl);
 
+// Query a live, non-password text input or textarea. Replace the current
+// selection (NULL or empty deletes it), or insert at the caret. The caret
+// follows the normalized insertion. Single-line fields drop line breaks,
+// textareas use LF and embedded NULs become U+FFFD in both. A collapsed
+// range with nothing to insert returns S_FALSE. A nonempty selection
+// collapses even when the replacement text is identical.
+// Disabled, read-only and modal-blocked fields deny edits. A split grapheme,
+// invalid UTF-16 or an over-limit result fails without changing the field.
+// Like put_value, this clears field undo and sends no input/change events.
+// Focus, Reset defaults and authored markup are preserved.
+interface __declspec(uuid("D0A62C46-CD34-4763-846D-C5F70F61740C")) ITritonTextControl2 : ITritonTextControl
+{
+	IFACEMETHOD(ReplaceSelection)(BSTR text) = 0;
+};
+
+extern __declspec(selectany) const IID IID_ITritonTextControl2 = __uuidof(ITritonTextControl2);
+
 // Element event kinds are extensible DWORD values. Registration never
 // changes bubbling. Resize requires an explicit observation as described below.
 enum TritonElementEventKind

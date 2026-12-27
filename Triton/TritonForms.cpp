@@ -925,7 +925,7 @@ Cleanup:
 	return hr;
 }
 
-HRESULT CTritonForms::ReplaceText (sysint field, DWORD start, DWORD end, PCWSTR text, UINT length)
+HRESULT CTritonForms::ReplaceText (sysint field, DWORD start, DWORD end, PCWSTR text, UINT length, TextEditMode mode)
 {
 	HRESULT hr;
 	TritonFormControl& control = Control(field);
@@ -936,8 +936,17 @@ HRESULT CTritonForms::ReplaceText (sysint field, DWORD start, DWORD end, PCWSTR 
 	UINT used = 0;
 	const bool multiline = TritonFormControl::TextArea == control.kind;
 	CheckIf(!control.IsText() || start > end || end > oldLength || (length && !text), E_INVALIDARG);
-	CheckIfIgnore(control.fDisabled || control.fReadOnly, S_FALSE);
+	CheckIfIgnore(control.fDisabled || control.fReadOnly, NativeReplacement == mode ? E_ACCESSDENIED : S_FALSE);
 	CheckIf(length > TRITON_MAX_INPUT_BYTES / sizeof(WCHAR), HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
+	if(NativeReplacement == mode)
+	{
+		CheckIfIgnore(TritonFormControl::Password == control.kind, E_ACCESSDENIED);
+		CheckIfIgnore(length && !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, length, NULL, 0, NULL, NULL), E_INVALIDARG);
+		// Selection setters expose UTF-16 offsets. Never widen a requested
+		// replacement to consume text outside the host's selection.
+		Check(graphemes.Build(control.value, oldLength));
+		CheckIfIgnore(start != graphemes.Snap(start, false) || end != graphemes.Snap(end, true), E_INVALIDARG);
+	}
 	insert.Attach(SysAllocStringLen(NULL, length));
 	CheckAlloc(insert);
 	for(UINT i = 0; i < length; i++)
@@ -962,13 +971,23 @@ HRESULT CTritonForms::ReplaceText (sysint field, DWORD start, DWORD end, PCWSTR 
 	{
 		const UINT retained = oldLength - (end - start);
 		const UINT available = control.maxLength > retained ? control.maxLength - retained : 0;
-		if(used > available)
+		if(NativeReplacement == mode)
 		{
-			Check(graphemes.Build(insert, used));
-			used = graphemes.Snap(available, false);
+			// Host edits are all or nothing. Even an identical replacement
+			// collapses a nonempty selection.
+			CheckIfIgnore(!used && start == end, S_FALSE);
+			CheckIfIgnore(retained > control.maxLength || used > available, HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
 		}
-		CheckIfIgnore((!used && (start == end || length)) || (used == end - start &&
-			0 == memcmp(static_cast<BSTR>(control.value) + start, static_cast<BSTR>(insert), used * sizeof(WCHAR))), S_FALSE);
+		else
+		{
+			if(used > available)
+			{
+				Check(graphemes.Build(insert, used));
+				used = graphemes.Snap(available, false);
+			}
+			CheckIfIgnore((!used && (start == end || length)) || (used == end - start &&
+				0 == memcmp(static_cast<BSTR>(control.value) + start, static_cast<BSTR>(insert), used * sizeof(WCHAR))), S_FALSE);
+		}
 		result.Attach(SysAllocStringLen(NULL, retained + used));
 		CheckAlloc(result);
 		BSTR value = result;
@@ -976,13 +995,23 @@ HRESULT CTritonForms::ReplaceText (sysint field, DWORD start, DWORD end, PCWSTR 
 		CopyMemory(value, before, start * sizeof(WCHAR));
 		CopyMemory(value + start, static_cast<BSTR>(insert), used * sizeof(WCHAR));
 		CopyMemory(value + start + used, before + end, (oldLength - end) * sizeof(WCHAR));
-		TextUndo entry = {field, before, control.selectionStart, control.selectionEnd,
-			control.selectionBackward, control.textTrailing, false};
-		Check(m_textUndo.Append(entry));
-		control.value.Detach();
-		m_undoUnits += oldLength;
-		DiscardTextUndo(field, true);
-		BoundTextUndo();
+		if(NativeReplacement == mode)
+		{
+			// As with SetValue, retire field history and any pending user
+			// change only after all validation and allocations succeeded.
+			DiscardTextUndo(field, false);
+			control.ClearChangeBaseline();
+		}
+		else
+		{
+			TextUndo entry = {field, before, control.selectionStart, control.selectionEnd,
+				control.selectionBackward, control.textTrailing, false};
+			Check(m_textUndo.Append(entry));
+			control.value.Detach();
+			m_undoUnits += oldLength;
+			DiscardTextUndo(field, true);
+			BoundTextUndo();
+		}
 		control.value.Attach(result.Detach());
 		control.selectionStart = control.selectionEnd = start + used;
 		control.selectionBackward = false;

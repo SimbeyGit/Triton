@@ -3914,6 +3914,114 @@ static DWORD WINAPI WrongThreadClip (void* data)
 		RPC_E_WRONG_THREAD == target->GetClippedClientRects(&fragments) && !fragments;
 }
 
+static DWORD WINAPI WrongThreadReplace (void* data)
+{
+	ITritonTextControl2* field = static_cast<ITritonTextControl2*>(data);
+	return RPC_E_WRONG_THREAD == field->ReplaceSelection(NULL);
+}
+
+static HRESULT TestReplaceSelection (IOleObject* control)
+{
+	static const WCHAR page[] = L"<!doctype html><div id='parent'><input id='field' value='abcdef'></div>"
+		L"<input id='secret' type='password'><input id='file' type='file'>"
+		L"<input id='hidden' type='hidden'><input id='box' type='checkbox'>"
+		L"<select id='list'><option>Choice</option></select>"
+		L"<dialog id='modal'><input id='inside'></dialog>";
+	static const PCWSTR excluded[] = {L"secret", L"file", L"hidden", L"box", L"list", L"modal"};
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> dispatch;
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<IHTMLElement> parent;
+	TStackRef<IHTMLInputElement> input;
+	TStackRef<ITritonTextControl> original;
+	TStackRef<ITritonTextControl2> field;
+	TStackRef<ITritonTextControl2> inside;
+	TStackRef<ITritonHtmlDialogElement> modal;
+	TStackRef<IUnknown> identity;
+	TStackRef<IUnknown> extended;
+	HANDLE worker = NULL;
+	DWORD code;
+	LPOLESTR name = L"ReplaceSelection";
+	DISPID member;
+	CStackBSTR value;
+	CStackBSTR direction;
+	LONG offset;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&dom));
+	Check(dispatch.QueryInterface(&document));
+	Check(FindField(dom, L"secret", &original));
+	original.Release();
+	for(UINT i = 0; i < ARRAYSIZE(excluded); ++i)
+	{
+		VerifyShell(E_NOINTERFACE == FindField(dom, excluded[i], &field) && !field);
+	}
+	Check(FindField(dom, L"field", &input));
+	Check(input.QueryInterface(&original));
+	Check(original.QueryInterface(&field));
+	Check(input.QueryInterface(&identity));
+	Check(field.QueryInterface(&extended));
+	VerifyShell(identity == static_cast<IUnknown*>(extended));
+	VerifyShell(DISP_E_UNKNOWNNAME == input->GetIDsOfNames(IID_NULL, &name, 1, LOCALE_USER_DEFAULT, &member));
+	wprintf(L"PASS replace selection typed COM identity, original range IID and excluded field types\n");
+
+	Check(original->setSelectionRange(1, 4, CStackBSTR(L"backward")));
+	worker = CreateThread(NULL, 0, WrongThreadReplace, static_cast<ITritonTextControl2*>(field), 0, NULL);
+	VerifyShell(worker && WAIT_OBJECT_0 == WaitForSingleObject(worker, INFINITE));
+	VerifyShell(GetExitCodeThread(worker, &code) && 1 == code);
+	Check(FindField(dom, L"modal", &modal));
+	Check(FindField(dom, L"inside", &inside));
+	Check(modal->ShowModal());
+	VerifyShell(E_ACCESSDENIED == field->ReplaceSelection(NULL));
+	VerifyShell(S_OK == inside->ReplaceSelection(CStackBSTR(L"inside")));
+	Check(modal->Close(NULL));
+	PumpHostEvents();
+	VerifyShell(S_OK == input->get_value(&value) && !lstrcmpW(value, L"abcdef"));
+	VerifyShell(S_OK == original->get_selectionStart(&offset) && 1 == offset);
+	VerifyShell(S_OK == original->get_selectionEnd(&offset) && 4 == offset);
+	VerifyShell(S_OK == original->get_selectionDirection(&direction) && !lstrcmpW(direction, L"backward"));
+	wprintf(L"PASS replace selection owning thread, modal containment and unchanged blocked range\n");
+
+	Check(FindField(dom, L"parent", &parent));
+	Check(parent->put_innerHTML(CStackBSTR(L"<input id='field' value='new'>")));
+	VerifyShell(FAILED(field->ReplaceSelection(CStackBSTR(L"stale"))));
+	input.Release();
+	value.Clear();
+	Check(FindField(dom, L"field", &input));
+	VerifyShell(S_OK == input->get_value(&value) && !lstrcmpW(value, L"new"));
+	field.Release();
+	Check(input.QueryInterface(&field));
+	VerifyShell(S_OK == field->ReplaceSelection(CStackBSTR(L"live")));
+	Check(document->put_designMode(CStackBSTR(L"On")));
+	VerifyShell(FAILED(field->ReplaceSelection(NULL)));
+	Check(document->put_designMode(CStackBSTR(L"Off")));
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	VerifyShell(FAILED(field->ReplaceSelection(CStackBSTR(L"stale"))));
+	input.Release();
+	dom.Release();
+	dispatch.Release();
+	value.Clear();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&dom));
+	Check(FindField(dom, L"field", &input));
+	VerifyShell(S_OK == input->get_value(&value) && !lstrcmpW(value, L"abcdef"));
+	wprintf(L"PASS replace selection same-ID replacement, Design mode and stale binding after reload\n");
+
+Cleanup:
+	if(worker)
+	{
+		CloseHandle(worker);
+	}
+	return hr;
+}
+
 static HRESULT TestClippedClientRect (IOleObject* control, HWND child)
 {
 	static const WCHAR page[] = L"<!doctype html><style>body{margin:0}"
@@ -10599,6 +10707,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	Check(TestScrollEventLifetime(srObject, hwndChild));
 	Check(TestWindowScrolling(srObject, hwndChild));
 	Check(TestNearestScroll(srObject, hwndChild));
+	Check(TestReplaceSelection(srObject));
 	Check(TestClippedClientRect(srObject, hwndChild));
 	Check(TestElementPress(srObject, hwndChild));
 	Check(TestPointerMotion(srObject, hwndChild, false));

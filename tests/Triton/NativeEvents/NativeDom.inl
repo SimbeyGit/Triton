@@ -3809,8 +3809,215 @@ static void VerifyFragmentEvents (View& view, bool mixed)
 	wprintf(L"PASS fragment event rechecks layout after a bounds callback, no stale delivery or script engine\n");
 }
 
+static void CheckReplacementRange (ITritonTextControl* field, LONG first, LONG last, PCWSTR direction = L"forward")
+{
+	LONG offset;
+	CStackBSTR actual;
+	REQUIRE(S_OK == field->get_selectionStart(&offset) && first == offset);
+	REQUIRE(S_OK == field->get_selectionEnd(&offset) && last == offset);
+	REQUIRE(S_OK == field->get_selectionDirection(&actual) && !lstrcmpW(actual, direction));
+}
+
+static void CheckReplacementLimits (View& view, ITritonTextControl2* field)
+{
+	const HRESULT tooLong = HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
+	CStackBSTR backward(L"backward");
+	CStackBSTR invalid(L"\xd800");
+	CStackBSTR odd;
+	odd.Attach(SysAllocStringByteLen("x", 1));
+	REQUIRE(odd);
+	REQUIRE(S_OK == field->setSelectionRange(1, 4, backward));
+	REQUIRE(tooLong == field->ReplaceSelection(CStackBSTR(L"wxyz")));
+	REQUIRE(E_INVALIDARG == field->ReplaceSelection(invalid));
+	REQUIRE(E_INVALIDARG == field->ReplaceSelection(odd));
+	view.CheckValue(L"abcdef");
+	CheckReplacementRange(field, 1, 4, backward);
+	REQUIRE(S_OK == field->ReplaceSelection(CStackBSTR(SLP(L"a\0b"))));
+	view.CheckValue(L"aa\xfffd" L"bef");
+	CheckReplacementRange(field, 4, 4);
+
+	// The existing selection API permits positions inside UTF-16 clusters.
+	static const WCHAR clusters[] = L"A\xd83d\xde00" L"e\x0301Z";
+	REQUIRE(S_OK == view.text->put_value(CStackBSTR(clusters)));
+	REQUIRE(S_OK == field->setSelectionRange(2, 3, backward));
+	REQUIRE(E_INVALIDARG == field->ReplaceSelection(NULL));
+	CheckReplacementRange(field, 2, 3, backward);
+	REQUIRE(S_OK == field->setSelectionRange(3, 4, NULL));
+	REQUIRE(E_INVALIDARG == field->ReplaceSelection(NULL));
+	CheckReplacementRange(field, 3, 4);
+	view.CheckValue(clusters);
+	REQUIRE(S_OK == field->setSelectionRange(1, 5, NULL));
+	REQUIRE(S_OK == field->ReplaceSelection(CStackBSTR(L"\xd83d\xde03")));
+	view.CheckValue(L"A\xd83d\xde03Z");
+	CheckReplacementRange(field, 3, 3);
+	wprintf(L"PASS replace selection maxlength, malformed BSTR, embedded NUL, surrogate and combining boundaries\n");
+
+	CStackBSTR limit;
+	limit.Attach(SysAllocStringLen(NULL, 32767));
+	REQUIRE(limit);
+	for(UINT i = 0; i < limit.Length(); ++i)
+	{
+		limit[i] = L'x';
+	}
+	REQUIRE(S_OK == view.text->put_maxLength(-1));
+	REQUIRE(S_OK == field->setSelectionRange(0, 4, NULL));
+	REQUIRE(S_OK == field->ReplaceSelection(limit));
+	REQUIRE(tooLong == field->ReplaceSelection(CStackBSTR(L"y")));
+	view.CheckValue(limit);
+	CheckReplacementRange(field, 32767, 32767);
+	REQUIRE(S_OK == field->setSelectionRange(0, 32767, NULL));
+	REQUIRE(S_OK == field->ReplaceSelection(NULL));
+	view.CheckValue(L"");
+	CheckReplacementRange(field, 0, 0);
+	wprintf(L"PASS replace selection field ceiling, atomic overflow rejection and complete deletion\n");
+}
+
+static void ReplaceFromClick (CSink* sink, const TritonElementEvent*)
+{
+	ITritonTextControl2* field = static_cast<ITritonTextControl2*>(sink->context);
+	sink->result = field->ReplaceSelection(CStackBSTR(L"!"));
+}
+
+static void VerifyReplaceSelection (View& view, bool mixed)
+{
+	static const char page[] = "<!doctype html><form id='form'>"
+		"<input id='text' maxlength='6' value='abcdef'><textarea id='area' maxlength='6'>abcdef</textarea>"
+		"<input id='read' readonly value='abc'><input id='off' disabled value='abc'>"
+		"<fieldset disabled><input id='inherited' value='abc'></fieldset>"
+		"<button id='button' type='button'>Insert</button></form>"
+		"<script>function tritonCommand(x){var t=document.getElementById('text');"
+		"if(typeof t.ReplaceSelection==='undefined'&&typeof t.replaceSelection==='undefined')"
+		"document.getElementById('button').click();}</script>";
+	view.Load(SLP(page), mixed);
+	Element text(view.dom, L"text");
+	Element area(view.dom, L"area");
+	Element button(view.dom, L"button");
+	Element form(view.dom, L"form");
+	TStackRef<ITritonTextControl2> input;
+	TStackRef<ITritonTextControl2> multi;
+	TStackRef<IHTMLTextAreaElement> notes;
+	TStackRef<IHTMLFormElement> reset;
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<ITritonAuthoredMarkup> source;
+	TStackRef<IPersistStreamInit> persist;
+	TStackRef<CSink> callback;
+	TStackRef<CSink> edits;
+	CStackBSTR before;
+	CStackBSTR original;
+	CStackBSTR after;
+	CStackBSTR markup;
+	CStackBSTR value;
+	CStackBSTR backward(L"backward");
+	CStackBSTR lines(L"X\r\nY");
+	VARIANT_BOOL enabled;
+	REQUIRE(S_OK == view.dom.QueryInterface(&document));
+	REQUIRE(S_OK == view.dom.QueryInterface(&source));
+	REQUIRE(S_OK == view.dom.QueryInterface(&persist));
+	REQUIRE(S_OK == source->CopyAuthoredMarkup(&before, &original));
+	REQUIRE(S_OK == text.html.QueryInterface(&input));
+	REQUIRE(S_OK == area.html.QueryInterface(&multi));
+	REQUIRE(S_OK == area.html.QueryInterface(&notes));
+	REQUIRE(S_OK == form.html.QueryInterface(&reset));
+	callback.Attach(__new CSink);
+	callback->context = static_cast<ITritonTextControl2*>(input);
+	callback->during = ReplaceFromClick;
+	button.Add(TritonEventClick, callback, TritonIncludeSynthetic);
+	edits.Attach(__new CSink);
+	form.Add(TritonEventInput, edits, TritonCapture | TritonIncludeSynthetic);
+	form.Add(TritonEventChange, edits, TritonCapture | TritonIncludeSynthetic);
+	button.Focus();
+	REQUIRE(S_OK == input->setSelectionRange(1, 4, backward));
+	if(mixed)
+	{
+		Command(view, L"click");
+		REQUIRE(1 == callback->count && E_ACCESSDENIED == callback->result);
+		view.CheckValue(L"abcdef");
+		CheckReplacementRange(input, 1, 4, backward);
+		REQUIRE(S_OK == input->ReplaceSelection(lines));
+		view.CheckValue(L"aXYef");
+		CheckReplacementRange(input, 3, 3);
+		REQUIRE(!edits->count);
+		wprintf(L"PASS replace selection typed method private, script reentry denied and idle runtime allowed\n");
+		return;
+	}
+
+	REQUIRE(S_OK == multi->setSelectionRange(1, 4, backward));
+	REQUIRE(S_OK == input->ReplaceSelection(lines));
+	REQUIRE(S_OK == multi->ReplaceSelection(lines));
+	view.CheckValue(L"aXYef");
+	CheckReplacementRange(input, 3, 3);
+	REQUIRE(S_OK == notes->get_value(&value) && !lstrcmpW(value, L"aX\nYef"));
+	CheckReplacementRange(multi, 4, 4);
+	REQUIRE(S_OK == button.html->click());
+	REQUIRE(1 == callback->count && S_OK == callback->result);
+	view.CheckValue(L"aXY!ef");
+	CheckReplacementRange(input, 4, 4);
+	REQUIRE(S_FALSE == input->ReplaceSelection(NULL));
+	REQUIRE(S_OK == input->setSelectionRange(1, 4, NULL));
+	REQUIRE(S_OK == input->ReplaceSelection(CStackBSTR(L"XY!")));
+	CheckReplacementRange(input, 4, 4);
+	REQUIRE(S_OK == input->setSelectionRange(3, 4, backward));
+	REQUIRE(S_OK == input->ReplaceSelection(CStackBSTR(L"")));
+	view.CheckValue(L"aXYef");
+	CheckReplacementRange(input, 3, 3);
+	wprintf(L"PASS replace selection backward CRLF carets 3 and 4, callback insertion, identical text and deletion\n");
+
+	REQUIRE(S_OK == text.html->put_title(CStackBSTR(L"Updated")));
+	CheckFieldFocus(document, button);
+	view.CheckValue(L"aXYef");
+	CheckReplacementRange(input, 3, 3);
+	CheckReplacementRange(multi, 4, 4);
+	REQUIRE(S_OK == reset->reset());
+	view.CheckValue(L"abcdef");
+	value.Clear();
+	REQUIRE(S_OK == notes->get_value(&value) && !lstrcmpW(value, L"abcdef"));
+	CheckReplacementLimits(view, input);
+	static const PCWSTR blocked[] = {L"read", L"off", L"inherited"};
+	for(UINT i = 0; i < ARRAYSIZE(blocked); ++i)
+	{
+		Element item(view.dom, blocked[i]);
+		TStackRef<ITritonTextControl2> field;
+		TStackRef<IHTMLInputElement> control;
+		value.Clear();
+		REQUIRE(S_OK == item.html.QueryInterface(&field));
+		REQUIRE(S_OK == item.html.QueryInterface(&control));
+		REQUIRE(S_OK == field->setSelectionRange(0, 2, backward));
+		REQUIRE(E_ACCESSDENIED == field->ReplaceSelection(NULL));
+		REQUIRE(S_OK == control->get_value(&value) && !lstrcmpW(value, L"abc"));
+		CheckReplacementRange(field, 0, 2, backward);
+	}
+	REQUIRE(!edits->count);
+	wprintf(L"PASS replace selection retained ranges, focus, Reset defaults, read-only and disabled fields\n");
+
+	text.Focus();
+	SendMessageW(view.Control(), WM_CHAR, L'x', 1);
+	view.CheckValue(L"x");
+	REQUIRE(1 == edits->count && TritonEventInput == edits->kind);
+	REQUIRE(S_OK == document->queryCommandEnabled(CStackBSTR(L"Undo"), &enabled) && enabled);
+	REQUIRE(E_INVALIDARG == input->ReplaceSelection(CStackBSTR(L"\xdc00")));
+	REQUIRE(S_OK == document->queryCommandEnabled(CStackBSTR(L"Undo"), &enabled) && enabled);
+	REQUIRE(S_OK == input->ReplaceSelection(CStackBSTR(L"y")));
+	view.CheckValue(L"xy");
+	CheckFieldFocus(document, text);
+	REQUIRE(S_OK == document->queryCommandEnabled(CStackBSTR(L"Undo"), &enabled) && !enabled);
+	button.Focus();
+	Pump();
+	REQUIRE(1 == edits->count);
+	REQUIRE(S_OK == source->CopyAuthoredMarkup(&after, &markup));
+	REQUIRE(!lstrcmpW(before, after) && !lstrcmpW(original, markup));
+	REQUIRE(S_FALSE == persist->IsDirty());
+	REQUIRE(S_OK == document->queryCommandEnabled(CStackBSTR(L"Undo"), &enabled) && !enabled);
+	REQUIRE(S_OK == document->queryCommandEnabled(CStackBSTR(L"Redo"), &enabled) && !enabled);
+	view.CheckDenied(1);
+	wprintf(L"PASS replace selection silent native edit, field undo policy, clean markup and history, scripting denied\n");
+}
+
 static void NativeDom (IClassFactory* factory, bool mixed)
 {
+	{
+		View replace(factory);
+		VerifyReplaceSelection(replace, mixed);
+	}
 	if(!mixed)
 	{
 		View quota(factory);

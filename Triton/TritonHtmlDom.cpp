@@ -652,7 +652,7 @@ static HRESULT ReplaceDomMarkup (CTritonDomArena* arena, GumboNode* node, PCWSTR
 
 class CTritonHtmlElement : public CBaseUnknown, public CTritonHtmlElementBase, public CTritonHtmlElement2Base, public CTritonDomBinding,
 	public CTritonHtmlControlElementBase, public CTritonHtmlElement3Base, public IElementSelector,
-	public ITritonElementMatcher, public ITritonAttributeSource, public ITritonTextControl, public ITritonControlValidity3,
+	public ITritonElementMatcher, public ITritonAttributeSource, public ITritonTextControl2, public ITritonControlValidity3,
 	public ITritonControlConstraints, public ITritonCustomValidity,
 	public CTritonFrameBase, public CTritonFrameBase2, public CTritonIFrameElementBase, public CTritonIFrameElement2Base,
 	public CTritonIFrameElement3Base,
@@ -960,6 +960,10 @@ public:
 			if(Field().IsText())
 			{
 				UNK_INTERFACE(ITritonTextControl)
+				if(TritonFormControl::Password != Field().kind)
+				{
+					UNK_INTERFACE(ITritonTextControl2)
+				}
 			}
 		}
 		if(IsTritonDialog(m_node))
@@ -1914,6 +1918,25 @@ public:
 		CheckIf(length && !backward && !(length == StaticLength(L"forward") && !lstrcmpW(direction, L"forward")) &&
 			!(length == StaticLength(L"none") && !lstrcmpW(direction, L"none")), E_INVALIDARG);
 		hr = m_srContent->Forms()->SetSelection(Entry().iField, max(0L, start), max(0L, end), backward);
+
+	Cleanup:
+		return hr;
+	}
+
+	IFACEMETHODIMP ReplaceSelection (BSTR text)
+	{
+		HRESULT hr;
+		CTritonDocument* document;
+		TStackRef<CTritonForms> forms;
+		Check(LiveTarget(&document, true));
+		CheckIf(!m_arena->Permitted(), E_ABORT);
+		CheckIf(!document->DialogAllowsElement(m_iElement), E_ACCESSDENIED);
+		CheckIf(Entry().iField < 0 || Entry().iOption >= 0, E_INVALIDARG);
+		CheckIf(SysStringByteLen(text) % sizeof(WCHAR), E_INVALIDARG);
+		forms.Set(m_srContent->Forms());
+		const TritonFormControl& field = forms->Control(Entry().iField);
+		hr = forms->ReplaceText(Entry().iField, field.selectionStart, field.selectionEnd,
+			text, SysStringLen(text), CTritonForms::NativeReplacement);
 
 	Cleanup:
 		return hr;

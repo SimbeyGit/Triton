@@ -263,6 +263,12 @@ class CTritonForms : public CBaseUnknown
 	bool ValidSubmitter (sysint form, sysint submitter) const;
 	HRESULT CollectData (sysint form, sysint submitter, CTritonFormData& data, bool redact) const;
 public:
+	enum TextEditMode
+	{
+		InteractiveText,
+		NativeReplacement
+	};
+
 	static HRESULT Encode (const CTritonFormData& data, bool fPost, PCWSTR enctype, CMemoryStream& body, CStackBSTR& type);
 
 	CTritonForms ();
@@ -285,7 +291,7 @@ public:
 	HRESULT SetValue (sysint field, BSTR value);
 	HRESULT FormatNumberStep (sysint field, bool up, BSTR* value) const;
 	HRESULT SetSelection (sysint field, DWORD start, DWORD end, bool backwards = false, bool trailing = false);
-	HRESULT ReplaceText (sysint field, DWORD start, DWORD end, PCWSTR text, UINT length);
+	HRESULT ReplaceText (sysint field, DWORD start, DWORD end, PCWSTR text, UINT length, TextEditMode mode = InteractiveText);
 	bool CanUndoText (sysint field, bool redo) const;
 	HRESULT UndoText (sysint field, bool redo);
 	HRESULT SetFile (sysint field, PCWSTR path);
