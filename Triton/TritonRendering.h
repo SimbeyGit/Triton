@@ -518,7 +518,8 @@ public:
 	sysint CaretFragment (UINT offset, bool trailing) const;
 	bool GetObjectBox (sysint element, D2D1_RECT_F& rect, bool& fixed) const;
 	sysint AtomicAtPoint (FLOAT x, FLOAT y, FLOAT scrollX, FLOAT scrollY, bool& after) const;
-	HRESULT GetElementRects (sysint element, FLOAT scrollX, FLOAT scrollY, bool layout, TArray<RECT>& rects) const;
+	HRESULT GetElementRects (sysint element, FLOAT scrollX, FLOAT scrollY, bool layout, TArray<RECT>& rects,
+		const D2D1_RECT_F* clip = NULL) const;
 	HRESULT NavigateCaret (UINT key, FLOAT scrollX, FLOAT scrollY, FLOAT pageHeight, UINT& offset, bool& trailing,
 		FLOAT& column, sysint* atomic = NULL, bool* after = NULL) const;
 	HRESULT GetLineBreaks (TArray<TritonLineBreak>& breaks) const;
@@ -680,6 +681,7 @@ public:
 	HRESULT HitTestCaret (CTritonTextContent* pContent, INT x, INT y, UINT* pOffset, BOOL* pfTrailing, bool fExact = false) const;
 	sysint ElementAtPoint (CTritonTextContent* content, INT x, INT y, bool* text) const;
 	sysint ElementAtCssPoint (CTritonTextContent* content, LONG x, LONG y) const;
+	HRESULT GetClippedClientRects (CTritonTextContent* content, sysint element, TArray<RECT>& rects) const;
 	HRESULT GetElementRects (CTritonTextContent* content, sysint element, bool layout, TArray<RECT>& rects) const;
 	HRESULT GetAccessibleTextBoxes (HWND hwnd, CTritonTextContent* content, UINT first, UINT last, TArray<TritonAccessibleTextBox>& boxes);
 	HRESULT GetAccessibleLines (HWND hwnd, CTritonTextContent* content, TArray<TritonLineBreak>& lines);

@@ -2949,8 +2949,188 @@ static void VerifyNearestScroll (View& view, bool mixed)
 	wprintf(L"PASS nearest scroll replaced element, explicit rebind and teardown\n");
 }
 
+static void ExpectClip (ITritonElementView2* target, LONG left, LONG top, LONG right, LONG bottom)
+{
+	TStackRef<IHTMLRect> rect;
+	LONG edge;
+	REQUIRE(S_OK == target->GetClippedClientRect(&rect) && rect);
+	REQUIRE(S_OK == rect->get_left(&edge) && left == edge);
+	REQUIRE(S_OK == rect->get_top(&edge) && top == edge);
+	REQUIRE(S_OK == rect->get_right(&edge) && right == edge);
+	REQUIRE(S_OK == rect->get_bottom(&edge) && bottom == edge);
+}
+
+static void ExpectEmptyClip (ITritonElementView2* target)
+{
+	IHTMLRect* rect = reinterpret_cast<IHTMLRect*>(1);
+	REQUIRE(S_FALSE == target->GetClippedClientRect(&rect) && !rect);
+}
+
+static void VerifyClippedFragments (View& view)
+{
+	static const char page[] = "<!doctype html><style>body{margin:0}"
+		"#tiny{width:20.5px;height:10.5px;overflow:hidden}"
+		"#shift{width:30px;height:12px;transform:translateY(10.5px)}"
+		"#shift.sliver{transform:translateY(10.25px)}"
+		"#shift.flat{transform:scale(0);transform-origin:3.5px 4.5px}"
+		"#shift.gone{display:none}"
+		"#pane{width:20px;height:8px;overflow:scroll}"
+		"#lines{width:230px;font:16px/32px Arial}</style>"
+		"<div id='tiny'><div id='shift'></div></div>"
+		"<div id='pane'><div id='lines'><span id='words'>MMMMMMMMMMMM<br>i</span></div></div>"
+		"<input id='text'>";
+	view.Load(SLP(page));
+	Element shift(view.dom, L"shift");
+	Element pane(view.dom, L"pane");
+	Element words(view.dom, L"words");
+	TStackRef<ITritonElementView2> target;
+	REQUIRE(S_OK == shift.html.QueryInterface(&target));
+	ExpectEmptyClip(target);
+	REQUIRE(S_OK == shift.html->put_className(CStackBSTR(L"sliver")));
+	ExpectClip(target, 0, 10, 21, 11);
+	REQUIRE(S_OK == shift.html->put_className(CStackBSTR(L"flat")));
+	ExpectEmptyClip(target);
+	REQUIRE(S_OK == shift.html->put_className(CStackBSTR(L"gone")));
+	ExpectEmptyClip(target);
+	wprintf(L"PASS clipped rect fractional edge contact, transformed sliver, zero area and absent box\n");
+
+	// Only the first line extends past x=80. After scrolling down, the
+	// bounding rectangle overlaps the pane but neither line intersects it.
+	TStackRef<IHTMLElement2> scroller;
+	TStackRef<IHTMLElement2> element;
+	TStackRef<IHTMLRect> bounds;
+	TStackRef<IHTMLRect> portion;
+	TStackRef<IHTMLRectCollection> fragments;
+	TStackRef<ITritonElementView2> lines;
+	LONG value;
+	REQUIRE(S_OK == pane.html.QueryInterface(&scroller));
+	REQUIRE(S_OK == words.html.QueryInterface(&element));
+	REQUIRE(S_OK == words.html.QueryInterface(&lines));
+	REQUIRE(S_OK == element->getClientRects(&fragments));
+	REQUIRE(S_OK == fragments->get_length(&value) && value >= 2);
+	REQUIRE(S_OK == scroller->put_scrollLeft(80));
+	REQUIRE(S_OK == lines->GetClippedClientRect(&portion) && portion);
+	REQUIRE(S_OK == scroller->put_scrollTop(40));
+	REQUIRE(S_OK == element->getBoundingClientRect(&bounds));
+	REQUIRE(S_OK == bounds->get_top(&value) && value < 10);
+	REQUIRE(S_OK == bounds->get_bottom(&value) && value > 19);
+	REQUIRE(S_OK == bounds->get_left(&value) && value < 0);
+	REQUIRE(S_OK == bounds->get_right(&value) && value > 20);
+	ExpectEmptyClip(lines);
+	REQUIRE(S_OK == scroller->get_scrollLeft(&value) && 80 == value);
+	REQUIRE(S_OK == scroller->get_scrollTop(&value) && 40 == value);
+	view.CheckDenied(0);
+	wprintf(L"PASS clipped rect multiline gap excluded before union, pane offsets unchanged\n");
+}
+
+static void VerifyClippedAnchor (View& view, bool mixed)
+{
+	static const char page[] = "<!doctype html><style>body{margin:0}"
+		"#pane{width:200px;height:120px;overflow:scroll}"
+		"#pane.part{height:66px;overflow:hidden}#pane.cut{height:55px;overflow:hidden}"
+		"#pane.open{height:55px;overflow:visible}#row{width:80px;height:12px}</style>"
+		"<div id='pane'><div style='height:60px'></div><div id='row'></div></div>"
+		"<input id='text'><script>function tritonCommand(x){var r=document.getElementById('row');"
+		"document.getElementById('pane').className='part';"
+		"if(typeof r.GetClippedClientRect==='undefined')"
+		"document.getElementById('text').value=String(r.getBoundingClientRect().bottom);}</script>";
+	view.Load(SLP(page), mixed);
+	Element pane(view.dom, L"pane");
+	Element row(view.dom, L"row");
+	Element text(view.dom, L"text");
+	TStackRef<ITritonElementView2> target;
+	REQUIRE(S_OK == row.html.QueryInterface(&target));
+	if(mixed)
+	{
+		Command(view, L"clip");
+		view.CheckValue(L"72");
+		ExpectClip(target, 0, 60, 80, 66);
+		wprintf(L"PASS clipped rect typed method private, script bounds unchanged, native read after script edit\n");
+		return;
+	}
+
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<ITritonAuthoredMarkup> source;
+	TStackRef<IPersistStreamInit> persist;
+	TStackRef<IHTMLElement2> element;
+	TStackRef<IHTMLElement2> scroller;
+	TStackRef<IHTMLRect> saved;
+	TStackRef<CSink> moved;
+	TStackRef<CSink> scroll;
+	CStackBSTR root;
+	CStackBSTR original;
+	CStackBSTR after;
+	CStackBSTR markup;
+	VARIANT_BOOL enabled;
+	LONG value;
+	REQUIRE(S_OK == view.dom.QueryInterface(&document));
+	REQUIRE(S_OK == view.dom.QueryInterface(&source));
+	REQUIRE(S_OK == view.dom.QueryInterface(&persist));
+	REQUIRE(S_OK == row.html.QueryInterface(&element));
+	REQUIRE(S_OK == pane.html.QueryInterface(&scroller));
+	REQUIRE(S_OK == source->CopyAuthoredMarkup(&root, &original));
+	text.Focus();
+	moved.Attach(__new CSink);
+	scroll.Attach(__new CSink);
+	row.Add(TritonEventBoundsChange, moved, TritonIncludeSynthetic);
+	pane.Add(TritonEventScroll, scroll, TritonIncludeSynthetic);
+	REQUIRE(S_OK == target->GetClippedClientRect(&saved) && saved);
+	ExpectClip(target, 0, 60, 80, 72);
+	REQUIRE(S_OK == pane.html->put_className(CStackBSTR(L"part")));
+	ExpectClip(target, 0, 60, 80, 66);
+	REQUIRE(S_OK == saved->get_bottom(&value) && 72 == value);
+	REQUIRE(S_OK == saved->put_bottom(1));
+	ExpectClip(target, 0, 60, 80, 66);
+	REQUIRE(S_OK == pane.html->put_className(CStackBSTR(L"cut")));
+	ExpectEmptyClip(target);
+	Pump();
+	REQUIRE(S_OK == pane.html->put_className(CStackBSTR(L"open")));
+	ExpectClip(target, 0, 60, 80, 72);
+	Pump();
+	REQUIRE(S_OK == pane.html->put_className(CStackBSTR(L"cut")));
+	ExpectEmptyClip(target);
+	TStackRef<IHTMLRect> raw;
+	REQUIRE(S_OK == element->getBoundingClientRect(&raw) && raw);
+	REQUIRE(S_OK == raw->get_top(&value) && 60 == value);
+	REQUIRE(S_OK == raw->get_bottom(&value) && 72 == value);
+	Pump();
+	REQUIRE(!moved->count && !scroll->count);
+	REQUIRE(S_OK == scroller->get_scrollTop(&value) && !value);
+	wprintf(L"PASS clipped rect full, partial, empty, overflow visible and hidden, independent snapshot and silent reads\n");
+
+	CheckFieldFocus(document, text);
+	REQUIRE(S_OK == source->CopyAuthoredMarkup(&after, &markup));
+	REQUIRE(!lstrcmpW(root, after) && !lstrcmpW(original, markup));
+	REQUIRE(S_FALSE == persist->IsDirty());
+	REQUIRE(S_OK == document->queryCommandEnabled(CStackBSTR(L"Undo"), &enabled) && !enabled);
+	REQUIRE(S_OK == document->queryCommandEnabled(CStackBSTR(L"Redo"), &enabled) && !enabled);
+	view.CheckDenied(1);
+	wprintf(L"PASS clipped rect focus, authored markup, dirty state and history preserved without scripting\n");
+
+	REQUIRE(S_OK == pane.html->put_innerHTML(CStackBSTR(L"<div id='row'></div>")));
+	IHTMLRect* failed = reinterpret_cast<IHTMLRect*>(1);
+	REQUIRE(FAILED(target->GetClippedClientRect(&failed)) && !failed);
+	Element replacement(view.dom, L"row");
+	TStackRef<ITritonElementView2> fresh;
+	REQUIRE(S_OK == replacement.html.QueryInterface(&fresh));
+	ExpectClip(fresh, 0, 0, 80, 12);
+	view.Close();
+	failed = reinterpret_cast<IHTMLRect*>(1);
+	REQUIRE(FAILED(fresh->GetClippedClientRect(&failed)) && !failed);
+	wprintf(L"PASS clipped rect replacement, explicit rebinding and teardown\n");
+}
+
 static void NativeDom (IClassFactory* factory, bool mixed)
 {
+	{
+		View clipped(factory);
+		VerifyClippedAnchor(clipped, mixed);
+	}
+	if(!mixed)
+	{
+		View fragments(factory);
+		VerifyClippedFragments(fragments);
+	}
 	{
 		View nearest(factory);
 		VerifyNearestScroll(nearest, mixed);

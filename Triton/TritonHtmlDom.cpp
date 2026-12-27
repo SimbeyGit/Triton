@@ -659,7 +659,7 @@ class CTritonHtmlElement : public CBaseUnknown, public CTritonHtmlElementBase, p
 	public CTritonHTMLFormElementBase, public CTritonHTMLInputElementBase, public CTritonHTMLTextAreaElementBase,
 	public CTritonHTMLSelectElementBase, public CTritonHTMLButtonElementBase, public CTritonHTMLOptionElementBase,
 	public IHTMLOptionElement3,
-	public ITritonElementEvents, public ITritonElementView, public ITritonHtmlDialogElement, public ITritonHtmlDetailsElement,
+	public ITritonElementEvents, public ITritonElementView2, public ITritonHtmlDialogElement, public ITritonHtmlDetailsElement,
 	public ITritonHtmlFormElement, public ITritonFormDataSource2
 {
 private:
@@ -871,6 +871,7 @@ public:
 	IFACEMETHOD(get_offsetLeft)(LONG* value);
 	IFACEMETHOD(scrollIntoView)(VARIANT top);
 	IFACEMETHOD(ScrollIntoViewNearest)();
+	IFACEMETHOD(GetClippedClientRect)(IHTMLRect** result);
 	IFACEMETHOD(put_scrollLeft)(LONG value);
 	IFACEMETHOD(put_scrollTop)(LONG value);
 	IFACEMETHOD(get_scrollLeft)(LONG* value);
@@ -934,6 +935,7 @@ public:
 		UNK_INTERFACE_PATH(IHTMLElement2, CTritonHtmlElement2Base)
 		UNK_INTERFACE(ITritonElementEvents)
 		UNK_INTERFACE(ITritonElementView)
+		UNK_INTERFACE(ITritonElementView2)
 		UNK_INTERFACE(IElementSelector)
 		UNK_INTERFACE(ITritonElementMatcher)
 		if(GUMBO_NAMESPACE_HTML == Entry().nameSpace)
@@ -6802,6 +6804,23 @@ IFACEMETHODIMP CTritonHtmlElement::getClientRects (IHTMLRectCollection** result)
 	CheckAlloc(collection);
 	Check(ElementRects(false, collection->rects));
 	*result = collection.Detach();
+
+Cleanup:
+	return hr;
+}
+
+IFACEMETHODIMP CTritonHtmlElement::GetClippedClientRect (IHTMLRect** result)
+{
+	HRESULT hr;
+	CTritonDocument* document;
+	TArray<RECT> rects;
+	CheckIf(!result, E_POINTER);
+	*result = NULL;
+	Check(LiveTarget(&document, false));
+	Check(document->GetClippedClientRects(m_iElement, rects));
+	CheckIfIgnore(!rects.Length(), S_FALSE);
+	*result = __new CTritonHtmlRect(UnionGeometry(rects));
+	CheckAlloc(*result);
 
 Cleanup:
 	return hr;

@@ -530,6 +530,7 @@ public:
 	HRESULT ElementScroll (sysint element, TritonScrollOperation operation, LONG& value, bool write);
 	HRESULT RangeFromPoint (LONG x, LONG y, TritonBoundary& boundary);
 	HRESULT GetElementClientSize (sysint element, SIZE& size);
+	HRESULT GetClippedClientRects (sysint element, TArray<RECT>& rects);
 	HRESULT GetElementRects (sysint element, bool layout, TArray<RECT>& rects);
 	IFACEMETHOD(elementFromPoint)(LONG x, LONG y, IHTMLElement** element);
 	HRESULT ScrollToRange (UINT offset, bool trailing, bool top, const TritonBoundary* boundary = NULL);

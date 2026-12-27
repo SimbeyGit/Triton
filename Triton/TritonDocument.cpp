@@ -2152,6 +2152,31 @@ Cleanup:
 	return hr;
 }
 
+HRESULT CTritonDocument::GetClippedClientRects (sysint element, TArray<RECT>& rects)
+{
+	HRESULT hr;
+	TStackRef<CTritonControl> control(m_pControl);
+	TStackRef<CTritonTextContent> content(m_srTextContent);
+	RECT client;
+	rects.Clear();
+	CheckIf(!control || !control->PresentationWindow(), OLE_E_NOT_INPLACEACTIVE);
+	CheckIf(!content || element < 0 || element >= content->ElementCount(), OLE_E_NOCONNECTION);
+	CheckIf(!DialogAllowsElement(element), E_ACCESSDENIED);
+	CheckIf(content->DomArena() && !content->DomArena()->Permitted(), E_ABORT);
+	// PrepareContent retains the last layout while the window has no client area.
+	CheckIfGetLastError(!GetClientRect(control->PresentationWindow(), &client));
+	CheckIfIgnore(IsRectEmpty(&client), S_FALSE);
+	const ULONG identity = content->GetElement(element).editId;
+	Check(control->PrepareDocumentLayout(content));
+	CheckIf(m_pControl != control || m_srTextContent != static_cast<CTritonTextContent*>(content) ||
+		!IsNativeDomActive() || element >= content->ElementCount() || content->GetElement(element).editId != identity, E_ABORT);
+	CheckIf(!DialogAllowsElement(element), E_ACCESSDENIED);
+	hr = control->m_renderer.GetClippedClientRects(content, element, rects);
+
+Cleanup:
+	return hr;
+}
+
 HRESULT CTritonDocument::GetElementRects (sysint element, bool layout, TArray<RECT>& rects)
 {
 	HRESULT hr = S_OK;

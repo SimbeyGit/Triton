@@ -70,6 +70,19 @@ interface __declspec(uuid("9DE40C25-09A3-43AE-9CB3-844183ECEEB9")) ITritonElemen
 
 extern __declspec(selectany) const IID IID_ITritonElementView = __uuidof(ITritonElementView);
 
+// Same live element, thread and modal restrictions as ITritonElementView.
+// Intersect each transformed client box with enclosing overflow clips and
+// the viewport. S_OK returns a caller-owned bounding IHTMLRect in CSS pixels
+// rounded outwards. S_FALSE and NULL mean no positive-area intersection.
+// Geometry only: overlapping elements and opacity do not affect the result.
+// Reading the snapshot does not scroll, focus or change the document.
+interface __declspec(uuid("E12864F7-A066-4BB2-9F08-0C384973AAD9")) ITritonElementView2 : ITritonElementView
+{
+	IFACEMETHOD(GetClippedClientRect)(IHTMLRect** result) = 0;
+};
+
+extern __declspec(selectany) const IID IID_ITritonElementView2 = __uuidof(ITritonElementView2);
+
 // Snapshot of stored HTML attribute names in DOM order. Read on the creating
 // STA, even after edits or reload. item returns a caller-owned BSTR, empty
 // for an index outside the zero-based range. Free it with SysFreeString.

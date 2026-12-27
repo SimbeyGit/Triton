@@ -3784,6 +3784,126 @@ Cleanup:
 	return hr;
 }
 
+static DWORD WINAPI WrongThreadClip (void* data)
+{
+	ITritonElementView2* target = static_cast<ITritonElementView2*>(data);
+	IHTMLRect* rect = reinterpret_cast<IHTMLRect*>(1);
+	return RPC_E_WRONG_THREAD == target->GetClippedClientRect(&rect) && !rect;
+}
+
+static HRESULT TestClippedClientRect (IOleObject* control, HWND child)
+{
+	static const WCHAR page[] = L"<!doctype html><style>body{margin:0}"
+		L"#outer{width:130px;height:120px;overflow:hidden}"
+		L"#inner{width:95px;height:60px;margin-left:45px;overflow:hidden}"
+		L"#item{width:80px;height:50px;margin-left:60px}"
+		L"#pin{position:fixed;top:-7px;left:-8px;width:60px;height:18px}</style>"
+		L"<div id='outer'><div style='height:40px'></div><div id='inner'>"
+		L"<div style='height:40px'></div><div id='item'></div></div></div>"
+		L"<div id='pin'></div><div style='height:2000px'></div>"
+		L"<dialog id='modal'><button id='inside'>OK</button></dialog>";
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> dispatch;
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<IHTMLWindow2> window;
+	TStackRef<IHTMLElement> item;
+	TStackRef<IHTMLElement2> root;
+	TStackRef<ITritonElementView> original;
+	TStackRef<ITritonElementView2> target;
+	TStackRef<ITritonElementView2> pin;
+	TStackRef<ITritonElementView2> inside;
+	TStackRef<ITritonHtmlDialogElement> modal;
+	TStackRef<IUnknown> identity;
+	TStackRef<IUnknown> viewIdentity;
+	TStackRef<IHTMLRect> rect;
+	IHTMLRect* failed = reinterpret_cast<IHTMLRect*>(1);
+	HANDLE worker = NULL;
+	DWORD code;
+	LONG edge;
+	LPOLESTR name = L"GetClippedClientRect";
+	DISPID id;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&document));
+	Check(dispatch.QueryInterface(&dom));
+	Check(document->get_parentWindow(&window));
+	Check(WindowScrollRoot(window, &root));
+	Check(FindField(dom, L"item", &item));
+	Check(FindField(dom, L"pin", &pin));
+	Check(FindField(dom, L"modal", &modal));
+	Check(FindField(dom, L"inside", &inside));
+	VerifyShell(E_NOINTERFACE == dom.QueryInterface(&target));
+	Check(item.QueryInterface(&original));
+	Check(original.QueryInterface(&target));
+	Check(item.QueryInterface(&identity));
+	Check(target.QueryInterface(&viewIdentity));
+	VerifyShell(identity == static_cast<IUnknown*>(viewIdentity));
+	VerifyShell(DISP_E_UNKNOWNNAME == item->GetIDsOfNames(IID_NULL, &name, 1, LOCALE_USER_DEFAULT, &id));
+	VerifyShell(E_POINTER == target->GetClippedClientRect(NULL));
+	worker = CreateThread(NULL, 0, WrongThreadClip, static_cast<ITritonElementView2*>(target), 0, NULL);
+	VerifyShell(worker && WAIT_OBJECT_0 == WaitForSingleObject(worker, INFINITE));
+	VerifyShell(GetExitCodeThread(worker, &code) && 1 == code);
+	ShowWindow(child, SW_HIDE);
+	hr = target->GetClippedClientRect(&failed);
+	ShowWindow(child, SW_SHOWNOACTIVATE);
+	VerifyShell(OLE_E_NOT_INPLACEACTIVE == hr && !failed);
+	wprintf(L"PASS clipped rect typed interface identity, null output, owning thread and hidden view\n");
+
+	Check(modal->ShowModal());
+	failed = reinterpret_cast<IHTMLRect*>(1);
+	VerifyShell(E_ACCESSDENIED == target->GetClippedClientRect(&failed) && !failed);
+	VerifyShell(S_OK == inside->GetClippedClientRect(&rect) && rect);
+	rect.Release();
+	Check(modal->Close(NULL));
+	PumpHostEvents();
+	// The outer clip supplies the right edge and the inner clip the bottom.
+	VerifyShell(S_OK == target->GetClippedClientRect(&rect) && rect);
+	VerifyShell(S_OK == rect->get_left(&edge) && 105 == edge);
+	VerifyShell(S_OK == rect->get_right(&edge) && 130 == edge);
+	VerifyShell(S_OK == rect->get_top(&edge) && 80 == edge);
+	VerifyShell(S_OK == rect->get_bottom(&edge) && 100 == edge);
+	rect.Release();
+	Check(window->scrollTo(0, 90));
+	VerifyShell(S_OK == target->GetClippedClientRect(&rect) && rect);
+	VerifyShell(S_OK == rect->get_top(&edge) && 0 == edge);
+	VerifyShell(S_OK == rect->get_bottom(&edge) && 10 == edge);
+	rect.Release();
+	Check(window->scrollTo(0, 100));
+	failed = reinterpret_cast<IHTMLRect*>(1);
+	VerifyShell(S_FALSE == target->GetClippedClientRect(&failed) && !failed);
+	VerifyShell(S_OK == pin->GetClippedClientRect(&rect) && rect);
+	VerifyShell(S_OK == rect->get_left(&edge) && 0 == edge);
+	VerifyShell(S_OK == rect->get_top(&edge) && 0 == edge);
+	VerifyShell(S_OK == rect->get_right(&edge) && 52 == edge);
+	VerifyShell(S_OK == rect->get_bottom(&edge) && 11 == edge);
+	Check(CheckScrollOffset(root, 0, 100));
+	wprintf(L"PASS clipped rect modal scope, nested clips, viewport edge and fixed target\n");
+
+	Check(document->put_designMode(CStackBSTR(L"On")));
+	failed = reinterpret_cast<IHTMLRect*>(1);
+	VerifyShell(FAILED(target->GetClippedClientRect(&failed)) && !failed);
+	Check(document->put_designMode(CStackBSTR(L"Off")));
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	failed = reinterpret_cast<IHTMLRect*>(1);
+	VerifyShell(FAILED(target->GetClippedClientRect(&failed)) && !failed);
+	VerifyShell(S_OK == rect->get_right(&edge) && 52 == edge);
+	wprintf(L"PASS clipped rect Design mode, stale binding and independent snapshot after reload\n");
+
+Cleanup:
+	if(worker)
+	{
+		CloseHandle(worker);
+	}
+	return hr;
+}
+
 static DWORD WINAPI WrongThreadNearest (void* data)
 {
 	ITritonElementView* target = static_cast<ITritonElementView*>(data);
@@ -10316,6 +10436,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	Check(TestScrollEventLifetime(srObject, hwndChild));
 	Check(TestWindowScrolling(srObject, hwndChild));
 	Check(TestNearestScroll(srObject, hwndChild));
+	Check(TestClippedClientRect(srObject, hwndChild));
 	Check(TestElementPress(srObject, hwndChild));
 	Check(TestPointerMotion(srObject, hwndChild, false));
 	Check(TestPointerMotion(srObject, hwndChild, true));

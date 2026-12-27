@@ -2865,15 +2865,31 @@ sysint CTritonDisplayList::AtomicAtPoint (FLOAT x, FLOAT y, FLOAT scrollX, FLOAT
 	return match;
 }
 
-static HRESULT AppendClientRect (TArray<RECT>& rects, const D2D1_RECT_F& box, FLOAT x, FLOAT y)
+static HRESULT AppendClientRect (TArray<RECT>& rects, D2D1_RECT_F box, FLOAT x, FLOAT y, const D2D1_RECT_F* clip)
 {
+	HRESULT hr = S_OK;
 	RECT rect;
-	SetRect(&rect, static_cast<LONG>(floorf(box.left - x)), static_cast<LONG>(floorf(box.top - y)),
-		static_cast<LONG>(ceilf(box.right - x)), static_cast<LONG>(ceilf(box.bottom - y)));
-	return rects.Append(rect);
+	box.left -= x;
+	box.right -= x;
+	box.top -= y;
+	box.bottom -= y;
+	if(clip)
+	{
+		// Reject empty intersections before rounding. Two touching fractional
+		// edges must not produce a one-pixel rectangle.
+		ClipBox(box, *clip);
+		CheckIfIgnore(box.left >= box.right || box.top >= box.bottom, S_OK);
+	}
+	SetRect(&rect, static_cast<LONG>(floorf(box.left)), static_cast<LONG>(floorf(box.top)),
+		static_cast<LONG>(ceilf(box.right)), static_cast<LONG>(ceilf(box.bottom)));
+	hr = rects.Append(rect);
+
+Cleanup:
+	return hr;
 }
 
-HRESULT CTritonDisplayList::GetElementRects (sysint element, FLOAT scrollX, FLOAT scrollY, bool layout, TArray<RECT>& rects) const
+HRESULT CTritonDisplayList::GetElementRects (sysint element, FLOAT scrollX, FLOAT scrollY, bool layout, TArray<RECT>& rects,
+	const D2D1_RECT_F* clip) const
 {
 	HRESULT hr = S_OK;
 	TArray<DWRITE_HIT_TEST_METRICS> positions;
@@ -2893,17 +2909,20 @@ HRESULT CTritonDisplayList::GetElementRects (sysint element, FLOAT scrollX, FLOA
 			}
 		}
 	}
+	bool hasBox = false;
 	// Authored block and replaced boxes have their border rectangle on the first paint item.
 	for(sysint i = 0; i < m_aPaint.Length(); i++)
 	{
 		const PaintItem& item = m_aPaint[i];
 		if(item.hitElement == element + 1 && (PaintItem::Fill == item.kind || PaintItem::Background == item.kind))
 		{
+			hasBox = true;
 			D2D1_RECT_F box = !layout && item.fAffine ? AffineBounds(item.rect, item.affine) : item.rect;
-			Check(AppendClientRect(rects, box, item.fFixed && !layout ? 0.0f : scrollX, item.fFixed && !layout ? 0.0f : scrollY));
+			Check(AppendClientRect(rects, box, item.fFixed && !layout ? 0.0f : scrollX, item.fFixed && !layout ? 0.0f : scrollY, clip));
 		}
 	}
-	CheckIfIgnore(rects.Length(), S_OK);
+	// A fully clipped block still owns its box. Do not fall back to its text.
+	CheckIfIgnore(hasBox, S_OK);
 	UINT first;
 	UINT last;
 	m_srContent->TextBounds(element, first, last);
@@ -2925,7 +2944,7 @@ HRESULT CTritonDisplayList::GetElementRects (sysint element, FLOAT scrollX, FLOA
 				{
 					box = AffineBounds(box, text.affine);
 				}
-				Check(AppendClientRect(rects, box, text.fFixed && !layout ? 0.0f : scrollX, text.fFixed && !layout ? 0.0f : scrollY));
+				Check(AppendClientRect(rects, box, text.fFixed && !layout ? 0.0f : scrollX, text.fFixed && !layout ? 0.0f : scrollY, clip));
 			}
 		}
 	}
@@ -2935,7 +2954,7 @@ HRESULT CTritonDisplayList::GetElementRects (sysint element, FLOAT scrollX, FLOA
 		if(PaintItem::Image == item.kind && item.hitElement > element + 1 && item.hitElement <= node.iAfter)
 		{
 			D2D1_RECT_F box = !layout && item.fAffine ? AffineBounds(item.rect, item.affine) : item.rect;
-			Check(AppendClientRect(rects, box, item.fFixed && !layout ? 0.0f : scrollX, item.fFixed && !layout ? 0.0f : scrollY));
+			Check(AppendClientRect(rects, box, item.fFixed && !layout ? 0.0f : scrollX, item.fFixed && !layout ? 0.0f : scrollY, clip));
 		}
 	}
 
@@ -4934,6 +4953,21 @@ sysint CTritonWindowRenderer::ElementAtCssPoint (CTritonTextContent* content, LO
 		return -1;
 	}
 	return m_display.ElementAtPoint(static_cast<FLOAT>(x), static_cast<FLOAT>(y), m_scrollX, m_rScroll, &text);
+}
+
+HRESULT CTritonWindowRenderer::GetClippedClientRects (CTritonTextContent* content, sysint element, TArray<RECT>& rects) const
+{
+	HRESULT hr;
+	D2D1_RECT_F clip = D2D1::RectF(0.0f, 0.0f, m_rWidth, m_rViewHeight);
+	CheckIf(m_display.Content() != content, E_ABORT);
+	// Combine the viewport and ancestor clips once. Apply the intersection
+	// to each fragment separately so gaps between lines stay empty.
+	m_display.ClipToAncestors(element, clip, m_scrollX, m_rScroll);
+	CheckIfIgnore(clip.left >= clip.right || clip.top >= clip.bottom, S_FALSE);
+	hr = m_display.GetElementRects(element, m_scrollX, m_rScroll, false, rects, &clip);
+
+Cleanup:
+	return hr;
 }
 
 HRESULT CTritonWindowRenderer::GetElementRects (CTritonTextContent* content, sysint element, bool layout, TArray<RECT>& rects) const
