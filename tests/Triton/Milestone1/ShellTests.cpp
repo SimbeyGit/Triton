@@ -3539,6 +3539,145 @@ Cleanup:
 	return hr;
 }
 
+class CResizeSink : public CBaseUnknown, public ITritonElementEventSink
+{
+public:
+	UINT count;
+	LONG width;
+	HWND feedback;
+	UINT responses;
+
+	CResizeSink () : count(0), width(0), feedback(NULL), responses(0)
+	{
+	}
+
+	IMP_BASE_UNKNOWN
+	BEGIN_UNK_MAP
+		UNK_INTERFACE(ITritonElementEventSink)
+	END_UNK_MAP
+
+	IFACEMETHODIMP OnElementEvent (const TritonElementEvent* info, DWORD* actions)
+	{
+		HRESULT hr;
+		TStackRef<IHTMLElement2> box;
+		*actions = 0;
+		CheckIf(TritonEventResize != info->kind || TritonPhaseTarget != info->phase, E_FAIL);
+		Check(info->target->QueryInterface(IID_IHTMLElement2, reinterpret_cast<void**>(&box)));
+		Check(box->get_clientWidth(&width));
+		++count;
+		if(feedback && responses < 10)
+		{
+			RECT rect;
+			CheckIfGetLastError(!GetClientRect(feedback, &rect));
+			int delta = responses % 2 ? -60 : 60;
+			++responses;
+			CheckIfGetLastError(!SetWindowPos(feedback, NULL, 0, 0, rect.right + delta, rect.bottom,
+				SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE));
+		}
+
+	Cleanup:
+		return hr;
+	}
+};
+
+static HRESULT TestResizeLifetime (IOleObject* control, HWND child)
+{
+	static const WCHAR page[] = L"<!doctype html><style>body{margin:0}#panel{width:50%;height:20px}</style>"
+		L"<div id='panel'></div><dialog id='modal'>Modal</dialog>";
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> dispatch;
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<IHTMLElement2> panel;
+	TStackRef<ITritonElementEvents> events;
+	TStackRef<ITritonHtmlDialogElement> modal;
+	TStackRef<CResizeSink> sink;
+	RECT rect = {0};
+	LONG before;
+	LONG after;
+	const UINT flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&document));
+	Check(dispatch.QueryInterface(&dom));
+	Check(FindField(dom, L"panel", &panel));
+	Check(FindField(dom, L"modal", &modal));
+	Check(panel.QueryInterface(&events));
+	sink.Attach(__new CResizeSink);
+	CheckAlloc(sink);
+	VerifyShell(GetClientRect(child, &rect) && rect.right > 80);
+	Check(panel->get_clientWidth(&before));
+	VerifyShell(E_INVALIDARG == events->AddEventListener(34, sink, TritonIncludeSynthetic));
+	Check(events->AddEventListener(TritonEventResize, sink, TritonIncludeSynthetic));
+	VerifyShell(SetWindowPos(child, NULL, 0, 0, rect.right - 60, rect.bottom, flags));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	VerifyShell(!sink->count);
+	PumpHostEvents();
+	Check(panel->get_clientWidth(&after));
+	VerifyShell(after < before && 1 == sink->count && after == sink->width);
+	wprintf(L"PASS resize events percentage width after host resize, deferred outside paint\n");
+
+	Check(modal->ShowModal());
+	VerifyShell(SetWindowPos(child, NULL, 0, 0, rect.right, rect.bottom, flags));
+	Check(panel->get_clientWidth(&after));
+	VerifyShell(after == before);
+	PumpHostEvents();
+	Check(modal->Close(NULL));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	PumpHostEvents();
+	VerifyShell(1 == sink->count);
+	VerifyShell(SetWindowPos(child, NULL, 0, 0, rect.right - 60, rect.bottom, flags));
+	Check(panel->get_clientWidth(&after));
+	ShowWindow(child, SW_HIDE);
+	VerifyShell(E_ACCESSDENIED == events->AddEventListener(TritonEventResize, sink, TritonCapture | TritonIncludeSynthetic));
+	ShowWindow(child, SW_SHOWNOACTIVATE);
+	PumpHostEvents();
+	VerifyShell(1 == sink->count);
+	VerifyShell(SetWindowPos(child, NULL, 0, 0, rect.right, rect.bottom, flags));
+	Check(panel->get_clientWidth(&after));
+	PumpHostEvents();
+	VerifyShell(2 == sink->count && before == sink->width);
+	wprintf(L"PASS resize events modal exclusion, hidden view discards pending work and resumes\n");
+
+	VerifyShell(SetWindowPos(child, NULL, 0, 0, rect.right - 60, rect.bottom, flags));
+	Check(panel->get_clientWidth(&after));
+	sink->feedback = child;
+	PumpHostEvents();
+	sink->feedback = NULL;
+	VerifyShell(8 == sink->responses && 10 == sink->count);
+	VerifyShell(SetWindowPos(child, NULL, 0, 0, rect.right, rect.bottom, flags));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	PumpHostEvents();
+	VerifyShell(11 == sink->count && before == sink->width);
+	wprintf(L"PASS resize events host window feedback limit and recovery after layout\n");
+
+	VerifyShell(SetWindowPos(child, NULL, 0, 0, rect.right - 60, rect.bottom, flags));
+	Check(panel->get_clientWidth(&after));
+	Check(document->put_designMode(CStackBSTR(L"On")));
+	Check(document->put_designMode(CStackBSTR(L"Off")));
+	PumpHostEvents();
+	VerifyShell(11 == sink->count);
+	events.Release();
+	panel.Release();
+	Check(FindField(dom, L"panel", &panel));
+	Check(panel.QueryInterface(&events));
+	Check(events->AddEventListener(TritonEventResize, sink, TritonIncludeSynthetic));
+	VerifyShell(SetWindowPos(child, NULL, 0, 0, rect.right, rect.bottom, flags));
+	Check(panel->get_clientWidth(&after));
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	VerifyShell(11 == sink->count);
+	wprintf(L"PASS resize events discard pending work on Design mode and navigation\n");
+
+Cleanup:
+	return hr;
+}
+
 static HRESULT TestScrollEventLifetime (IOleObject* control, HWND child)
 {
 	// In quirks mode the body aliases the viewport. Only the root is a target.
@@ -9690,6 +9829,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	VerifyShell(srObject->DoVerb(OLEIVERB_INPLACEACTIVATE, NULL, srSite.StaticCast<IOleClientSite>(), 0, NULL, NULL) == S_OK);
 	VerifyShell(srObject->DoVerb(OLEIVERB_UIACTIVATE, NULL, NULL, 0, NULL, NULL) == S_OK);
 	Check(srWindow->GetWindow(&hwndChild));
+	Check(TestResizeLifetime(srObject, hwndChild));
 	Check(TestScrollEventLifetime(srObject, hwndChild));
 	Check(TestWindowScrolling(srObject, hwndChild));
 	Check(TestElementPress(srObject, hwndChild));

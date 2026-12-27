@@ -824,6 +824,7 @@ private:
 		return hr;
 	}
 
+	HRESULT ClientDimension (LONG* value, bool width);
 	HRESULT ElementRects (bool layout, TArray<RECT>& rects);
 	sysint OffsetParent ();
 	HRESULT InvokeGeometry (DISPID id, WORD flags, DISPPARAMS* args, VARIANT* result);
@@ -6617,38 +6618,51 @@ IFACEMETHODIMP CTritonHtmlElement::get_clientTop (LONG* value)
 	return S_OK;
 }
 
-IFACEMETHODIMP CTritonHtmlElement::get_clientWidth (LONG* value)
+HRESULT CTritonDocument::GetElementClientSize (sysint element, SIZE& size)
 {
 	HRESULT hr;
 	TArray<RECT> rects;
 	RECT bounds;
-	CheckIf(!value, E_POINTER);
-	*value = 0;
-	Check(ElementRects(true, rects));
+	size.cx = 0;
+	size.cy = 0;
+	Check(GetElementRects(element, true, rects));
 	CheckIfIgnore(!rects.Length(), S_OK);
 	bounds = UnionGeometry(rects);
-	LONG borders = static_cast<LONG>(CssUsedBorderWidth(Entry().style, CssLeftSide) + CssUsedBorderWidth(Entry().style, CssRightSide));
-	*value = max(0L, bounds.right - bounds.left - borders);
+	const TritonComputedStyle& style = m_srTextContent->GetElement(element).style;
+	const LONG horizontal = static_cast<LONG>(CssUsedBorderWidth(style, CssLeftSide) + CssUsedBorderWidth(style, CssRightSide));
+	const LONG vertical = static_cast<LONG>(CssUsedBorderWidth(style, CssTop) + CssUsedBorderWidth(style, CssBottom));
+	size.cx = max(0L, bounds.right - bounds.left - horizontal);
+	size.cy = max(0L, bounds.bottom - bounds.top - vertical);
 
 Cleanup:
 	return hr;
 }
 
-IFACEMETHODIMP CTritonHtmlElement::get_clientHeight (LONG* value)
+HRESULT CTritonHtmlElement::ClientDimension (LONG* value, bool width)
 {
-	HRESULT hr;
-	TArray<RECT> rects;
-	RECT bounds;
+	HRESULT hr = S_OK;
+	CTritonDocument* document = m_srContent->Document();
+	SIZE size = {0};
 	CheckIf(!value, E_POINTER);
 	*value = 0;
-	Check(ElementRects(true, rects));
-	CheckIfIgnore(!rects.Length(), S_OK);
-	bounds = UnionGeometry(rects);
-	LONG borders = static_cast<LONG>(CssUsedBorderWidth(Entry().style, CssTop) + CssUsedBorderWidth(Entry().style, CssBottom));
-	*value = max(0L, bounds.bottom - bounds.top - borders);
+	if(document)
+	{
+		Check(document->GetElementClientSize(m_iElement, size));
+		*value = width ? size.cx : size.cy;
+	}
 
 Cleanup:
 	return hr;
+}
+
+IFACEMETHODIMP CTritonHtmlElement::get_clientWidth (LONG* value)
+{
+	return ClientDimension(value, true);
+}
+
+IFACEMETHODIMP CTritonHtmlElement::get_clientHeight (LONG* value)
+{
+	return ClientDimension(value, false);
 }
 
 IFACEMETHODIMP CTritonHtmlElement::getClientRects (IHTMLRectCollection** result)

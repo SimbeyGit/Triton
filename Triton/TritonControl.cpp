@@ -38,8 +38,8 @@ CTritonControl::CTritonControl (HINSTANCE hInstance) :
 	m_browserEvents(this, DIID_DWebBrowserEvents2, &m_nDocumentLoad),
 	m_fUpdatingViewport(false),
 	m_pBootstrapDocument(NULL),
-	m_scrollHold(0),
-	m_scrollPosted(false),
+	m_viewEventHold(0),
+	m_viewEventPosted(false),
 	m_picker(),
 	m_pickerLoad(0),
 	m_pickerTypeTick(0),
@@ -126,7 +126,7 @@ CTritonControl::CTritonControl (HINSTANCE hInstance) :
 	m_selectionPoint(0),
 	m_selectionTimer(false)
 {
-	m_renderer.Display().SetScrollObserver(this);
+	m_renderer.Display().SetViewObserver(this);
 	ZeroMemory(&m_frameViewport, sizeof(m_frameViewport));
 	ZeroMemory(&m_viewCapturePoint, sizeof(m_viewCapturePoint));
 	DLLAddRef();
@@ -1670,7 +1670,7 @@ LRESULT CALLBACK CTritonControl::WindowProc (HWND hwnd, UINT uMsg, WPARAM wParam
 			}
 			pControl->ClearFrameWork();
 			pControl->m_hwnd = NULL;
-			pControl->m_scrollPosted = false;
+			pControl->m_viewEventPosted = false;
 			pControl->m_renderer.ResetWindow();
 			pControl->m_fChangingActivation = changing;
 			if(!changing)
@@ -1679,18 +1679,20 @@ LRESULT CALLBACK CTritonControl::WindowProc (HWND hwnd, UINT uMsg, WPARAM wParam
 			}
 		}
 	}
-	else if(WM_TRITON_SCROLL == uMsg)
+	else if(WM_TRITON_VIEW_EVENTS == uMsg)
 	{
 		TStackRef<CTritonControl> control(reinterpret_cast<CTritonControl*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA)));
 		if(control)
 		{
-			control->m_scrollPosted = false;
-			if(!control->m_scrollHold && control->m_srDocument)
+			control->m_viewEventPosted = false;
+			if(!control->m_viewEventHold && control->m_srDocument)
 			{
-				++control->m_scrollHold;
-				control->m_srDocument->DeliverScrollEvents();
-				--control->m_scrollHold;
-				control->PostScrollEvents();
+				++control->m_viewEventHold;
+				TStackRef<CTritonDocument> document(control->m_srDocument);
+				document->DeliverResizeEvents();
+				document->DeliverScrollEvents();
+				--control->m_viewEventHold;
+				control->PostViewEvents();
 			}
 		}
 		return 0;
@@ -1772,7 +1774,7 @@ LRESULT CALLBACK CTritonControl::WindowProc (HWND hwnd, UINT uMsg, WPARAM wParam
 		if(pControl)
 		{
 			TStackRef<CTritonControl> srControl(pControl);
-			++pControl->m_scrollHold;
+			++pControl->m_viewEventHold;
 			pControl->RefreshViewport();
 			if(hwnd == pControl->m_hwnd)
 			{
@@ -1786,8 +1788,8 @@ LRESULT CALLBACK CTritonControl::WindowProc (HWND hwnd, UINT uMsg, WPARAM wParam
 					pControl->m_renderer.UpdateScrollBars(hwnd);
 				}
 			}
-			--pControl->m_scrollHold;
-			pControl->PostScrollEvents();
+			--pControl->m_viewEventHold;
+			pControl->PostViewEvents();
 			return 0;
 		}
 	}
@@ -1911,6 +1913,7 @@ LRESULT CALLBACK CTritonControl::WindowProc (HWND hwnd, UINT uMsg, WPARAM wParam
 		if(control && control->m_srDocument)
 		{
 			control->m_srDocument->m_scrollEvents.Clear();
+			control->m_srDocument->ResetSizeBaselines();
 		}
 	}
 	else if(WM_SIZE == uMsg || WM_MOVE == uMsg || (WM_SHOWWINDOW == uMsg && wParam))
@@ -1922,6 +1925,15 @@ LRESULT CALLBACK CTritonControl::WindowProc (HWND hwnd, UINT uMsg, WPARAM wParam
 		CTritonControl* control = reinterpret_cast<CTritonControl*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 		if(control)
 		{
+			if((WM_SHOWWINDOW == uMsg || (WM_SIZE == uMsg && control->m_viewEventHold)) &&
+				control->m_srDocument && control->m_srDocument->m_resizeWatches.Length())
+			{
+				// Showing restores the baseline after WS_VISIBLE is set.
+				// A listener resizing the host can defer layout until paint.
+				// Include that change in the same feedback limit as DOM edits.
+				control->m_srDocument->m_resizePending = true;
+				control->PostViewEvents();
+			}
 			control->FocusedView()->QueueTextServicesUpdate();
 		}
 	}

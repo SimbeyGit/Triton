@@ -38,7 +38,8 @@ static PCWSTR ElementEventName (DWORD kind)
 		{TritonEventPointerEnter, L"pointerenter"},
 		{TritonEventPointerLeave, L"pointerleave"},
 		{TritonEventDoubleClick, L"dblclick"},
-		{TritonEventScroll, L"scroll"}
+		{TritonEventScroll, L"scroll"},
+		{TritonEventResize, L"resize"}
 	};
 	for(UINT i = 0; i < ARRAYSIZE(names); ++i)
 	{
@@ -190,6 +191,11 @@ public:
 	bool Matches (const TritonNodeIdentity& key) const
 	{
 		return node.generation == key.generation && node.serial == key.serial && node.kind == key.kind;
+	}
+
+	bool WatchesSize () const
+	{
+		return !scope && TritonEventResize == kind && (options & TritonIncludeSynthetic);
 	}
 
 	bool Capture () const
@@ -458,18 +464,35 @@ HRESULT CTritonDocument::ChangeNativeListener (CTritonDomBinding* binding, DWORD
 	listener->extended.Attach(extended.Detach());
 	listener->documentSink.Attach(scoped.Detach());
 	CheckNoTrace(m_domEvents.Add(editId, name, listener, capture, false, (options & TritonPassive) != 0,
-		TritonEventScroll == kind));
+		TritonEventScroll == kind || TritonEventResize == kind));
+	if(listener->WatchesSize())
+	{
+		hr = WatchSize(editId, index);
+		if(FAILED(hr))
+		{
+			m_domEvents.Remove(editId, name, listener, capture);
+			goto Cleanup;
+		}
+	}
 	listener->next = m_elementListeners;
 	m_elementListeners = listener.Detach();
-	ChangeListenerCount(kind, true);
+	ChangeListenerCount(m_elementListeners, true);
 
 Cleanup:
 	return hr;
 }
 
-VOID CTritonDocument::ChangeListenerCount (DWORD kind, bool add)
+VOID CTritonDocument::ChangeListenerCount (const CNativeElementListener* listener, bool add)
 {
-	if(TritonEventScroll == kind)
+	const DWORD kind = listener->kind;
+	if(listener->WatchesSize())
+	{
+		if(!add)
+		{
+			UnwatchSize(listener->editId);
+		}
+	}
+	else if(TritonEventScroll == kind)
 	{
 		if(add)
 		{
@@ -491,11 +514,155 @@ VOID CTritonDocument::ChangeListenerCount (DWORD kind, bool add)
 	}
 }
 
-VOID CTritonControl::PostScrollEvents ()
+VOID CTritonControl::PostViewEvents ()
 {
-	if(!m_scrollHold && !m_scrollPosted && m_hwnd && m_srDocument && m_srDocument->m_scrollEvents.Length())
+	if(!m_viewEventHold && !m_viewEventPosted && m_hwnd && m_srDocument &&
+		(m_srDocument->m_scrollEvents.Length() || m_srDocument->m_resizePending))
 	{
-		m_scrollPosted = 0 != PostMessageW(m_hwnd, WM_TRITON_SCROLL, 0, 0);
+		m_viewEventPosted = 0 != PostMessageW(m_hwnd, WM_TRITON_VIEW_EVENTS, 0, 0);
+	}
+}
+
+HRESULT CTritonDocument::WatchSize (ULONG identity, sysint element)
+{
+	HRESULT hr;
+	ResizeWatch watch = {identity, element, 1};
+	for(sysint i = 0; i < m_resizeWatches.Length(); ++i)
+	{
+		if(m_resizeWatches[i].identity == identity)
+		{
+			++m_resizeWatches[i].listeners;
+			hr = S_OK;
+			goto Cleanup;
+		}
+	}
+	// The first listener establishes a baseline, even before the first paint.
+	Check(GetElementClientSize(element, watch.size));
+	watch.valid = true;
+	hr = m_resizeWatches.Append(watch);
+
+Cleanup:
+	return hr;
+}
+
+VOID CTritonDocument::UnwatchSize (ULONG identity)
+{
+	for(sysint i = 0; i < m_resizeWatches.Length(); ++i)
+	{
+		ResizeWatch& watch = m_resizeWatches[i];
+		if(watch.identity == identity)
+		{
+			if(!--watch.listeners)
+			{
+				// A once listener or callback can remove an earlier entry.
+				if(i < m_resizeCursor)
+				{
+					--m_resizeCursor;
+				}
+				m_resizeWatches.Remove(i, NULL);
+				if(!m_resizeWatches.Length())
+				{
+					m_resizePending = false;
+					m_resizeRounds = 0;
+				}
+			}
+			break;
+		}
+	}
+}
+
+VOID CTritonDocument::ResetSizeBaselines ()
+{
+	m_resizePending = false;
+	m_resizeRounds = 0;
+	for(sysint i = 0; i < m_resizeWatches.Length(); ++i)
+	{
+		m_resizeWatches[i].valid = false;
+	}
+}
+
+VOID CTritonControl::LayoutChanged (CTritonTextContent* content)
+{
+	// Layout can run during painting, a DOM read or a script. Only queue
+	// work here. A page capture listener alone never requests measurements.
+	CTritonDocument* document = m_srDocument;
+	if(document && document->m_resizeWatches.Length() && document->GetTextContent() == content &&
+		document->IsNativeDomActive())
+	{
+		document->m_resizePending = true;
+		PostViewEvents();
+	}
+}
+
+VOID CTritonDocument::DeliverResizeEvents ()
+{
+	if(!m_resizePending)
+	{
+		return;
+	}
+	m_resizePending = false;
+	if(!IsNativeDomActive())
+	{
+		ResetSizeBaselines();
+		return;
+	}
+	// A later edit may have invalidated the layout that posted the message.
+	// Finish that layout before comparing any sizes. The control holds posts
+	// across this whole pass, including nested message pumps in listeners.
+	TStackRef<CTritonControl> control(m_pControl);
+	const ULONG generation = m_domGeneration;
+	if(FAILED(control->PrepareDocumentLayout(m_srTextContent)) ||
+		control->m_renderer.Display().Content() != m_srTextContent)
+	{
+		return;
+	}
+	m_resizePending = false;
+	const UINT round = m_resizeRounds;
+	m_resizeCursor = 0;
+	while(m_resizeCursor < m_resizeWatches.Length())
+	{
+		ResizeWatch& watch = m_resizeWatches[m_resizeCursor++];
+		// A live edit may shift the element. Reuse the last index only
+		// while it still identifies the observed node.
+		if(watch.element < 0 || watch.element >= m_srTextContent->ElementCount() ||
+			m_srTextContent->GetElement(watch.element).editId != watch.identity)
+		{
+			watch.element = FindDomIdentity(watch.identity);
+		}
+		const sysint element = watch.element;
+		SIZE current;
+		if(element < 0 || FAILED(GetElementClientSize(element, current)))
+		{
+			continue;
+		}
+		const bool changed = watch.valid && (current.cx != watch.size.cx || current.cy != watch.size.cy);
+		watch.size = current;
+		watch.valid = true;
+		if(changed && round < 8 && DialogAllowsElement(element))
+		{
+			CTritonDomEvent event(L"resize", TritonEventSynthetic, false, false);
+			event.nativeOnly = true;
+			DispatchDomEvent(element, event);
+			// Do not use watch after host code. Rebuilds remap surviving IDs,
+			// and removal can retire any observation, including this one.
+			if(generation != m_domGeneration || !IsNativeDomActive() || !m_resizeWatches.Length())
+			{
+				break;
+			}
+			if(m_resizePending || control->m_renderer.Display().Content() != m_srTextContent)
+			{
+				// Defer listener-induced layout. After eight consecutive rounds,
+				// accept the resulting sizes silently and resume on the next edit.
+				m_resizePending = true;
+				m_resizeRounds = round + 1;
+				break;
+			}
+		}
+	}
+	m_resizeCursor = 0;
+	if(!m_resizePending)
+	{
+		m_resizeRounds = 0;
 	}
 }
 
@@ -535,14 +702,14 @@ VOID CTritonControl::ScrollChanged (CTritonTextContent* content, sysint element,
 			{
 				pending.origin = origin;
 			}
-			PostScrollEvents();
+			PostViewEvents();
 			return;
 		}
 	}
 	CTritonDocument::PendingScroll entry = {identity, before, origin};
 	if(SUCCEEDED(events.Append(entry)))
 	{
-		PostScrollEvents();
+		PostViewEvents();
 	}
 }
 
@@ -605,7 +772,7 @@ VOID CTritonDocument::RemoveElementListener (CNativeElementListener* listener)
 	if(*link)
 	{
 		*link = listener->next;
-		ChangeListenerCount(listener->kind, false);
+		ChangeListenerCount(listener, false);
 		listener->document = NULL;
 		m_domEvents.Remove(listener->editId, ElementEventName(listener->kind), listener, listener->Capture());
 		listener->Release();
@@ -656,7 +823,7 @@ CNativeElementListener* CTritonDocument::UnlinkElementListeners (const TArray<sy
 		else
 		{
 			*link = entry->next;
-			ChangeListenerCount(entry->kind, false);
+			ChangeListenerCount(entry, false);
 			entry->document = NULL;
 			if(mapping)
 			{

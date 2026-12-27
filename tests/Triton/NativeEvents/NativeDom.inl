@@ -1553,13 +1553,14 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	wprintf(L"PASS DOM foreign owner, projection rollback, stale references, authored restoration and Design Undo\n");
 }
 
-class CScrollCapture : public CBaseUnknown, public ITritonDocumentEventSink
+class CViewCapture : public CBaseUnknown, public ITritonDocumentEventSink
 {
 public:
 	UINT count;
 	DWORD scope;
+	DWORD kind;
 
-	CScrollCapture () : count(0), scope(0)
+	explicit CViewCapture (DWORD eventKind = TritonEventScroll) : count(0), scope(0), kind(eventKind)
 	{
 	}
 
@@ -1570,7 +1571,7 @@ public:
 
 	IFACEMETHODIMP OnDocumentEvent (const TritonDocumentEvent* info, const TritonElementEventDetails* details, DWORD*)
 	{
-		REQUIRE(TritonEventScroll == info->kind && TritonPhaseCapture == info->phase);
+		REQUIRE(kind == info->kind && TritonPhaseCapture == info->phase);
 		REQUIRE(info->target && info->currentTarget && !details->available);
 		REQUIRE(!(info->state & (TritonCancelable | TritonBubbles | TritonDefaultPrevented)));
 		REQUIRE(info->scope == static_cast<DWORD>(count % 2 ? TritonScopeDocument : TritonScopeWindow));
@@ -1629,7 +1630,7 @@ static void VerifyScrollNotifications (View& view, bool mixed)
 	TStackRef<IHTMLElement2> viewport;
 	TStackRef<IHTMLElement2> box;
 	TStackRef<ITritonDocumentEvents> events;
-	TStackRef<CScrollCapture> pageSink;
+	TStackRef<CViewCapture> pageSink;
 	TStackRef<CSink> outer;
 	TStackRef<CSink> inner;
 	TStackRef<CSink> capture;
@@ -1657,7 +1658,7 @@ static void VerifyScrollNotifications (View& view, bool mixed)
 	REQUIRE(S_OK == root.html.QueryInterface(&viewport));
 	REQUIRE(S_OK == pane.html.QueryInterface(&box));
 	REQUIRE(S_OK == view.dom.QueryInterface(&events));
-	pageSink.Attach(__new CScrollCapture);
+	pageSink.Attach(__new CViewCapture);
 	outer.Attach(__new CSink);
 	inner.Attach(__new CSink);
 	capture.Attach(__new CSink(TritonPreventDefault));
@@ -2069,8 +2070,254 @@ static void VerifyDetailsState (View& view, bool mixed)
 	wprintf(L"PASS details state restricted attribute writes, unchanged authored source, clean history and scripting denied\n");
 }
 
+static void ReadPanelSize (CSink* sink, const TritonElementEvent* info)
+{
+	TStackRef<IHTMLElement2> box;
+	SIZE& size = *static_cast<SIZE*>(sink->context);
+	REQUIRE(TritonEventResize == info->kind && TritonPhaseTarget == info->phase);
+	REQUIRE(TritonOriginSynthetic == info->origin && !info->state);
+	REQUIRE(S_OK == info->target->QueryInterface(IID_IHTMLElement2, reinterpret_cast<void**>(&box)));
+	REQUIRE(S_OK == box->get_clientWidth(&size.cx));
+	REQUIRE(S_OK == box->get_clientHeight(&size.cy));
+}
+
+static void ResizeAgain (CSink* sink, const TritonElementEvent* info)
+{
+	UINT count = sink->count;
+	LONG width;
+	TStackRef<IHTMLElement2> box;
+	REQUIRE(S_OK == info->target->QueryInterface(IID_IHTMLElement2, reinterpret_cast<void**>(&box)));
+	REQUIRE(S_OK == box->get_clientWidth(&width));
+	REQUIRE(188 == width || 308 == width);
+	REQUIRE(S_OK == info->target->put_className(CStackBSTR(188 == width ? L"wide" : L"")));
+	REQUIRE(S_OK == box->get_clientWidth(&width));
+	Pump();
+	REQUIRE(count == sink->count);
+}
+
+static void VerifyResizeNotifications (View& view, bool mixed)
+{
+	static const char page[] = "<!doctype html><style>body{margin:0}#wrap{width:410px;height:180px}"
+		"#box{width:180px;padding:4px;border:2px solid teal}#box.wide{width:300px}#box.hidden{display:none}"
+		"#marker{width:60px;height:12px}summary{height:24px}#lines{width:90px;line-height:20px}</style>"
+		"<div id='wrap'><div id='box'><details id='fold'><summary id='title'>More</summary>"
+		"<div style='height:60px'>Options</div></details></div><div id='marker'></div></div>"
+		"<div id='replace'><div id='lines'>Short</div></div><input id='text' value='initial'>"
+		"<div style='height:1800px'></div><script>var box=document.getElementById('box'),n=0;"
+		"box.addEventListener('resize',function(){document.getElementById('text').value=String(++n);});"
+		"function tritonCommand(x){if(x==='dispatch'){box.dispatchEvent(new Event('resize'));}"
+		"else{box.className='wide';}}</script>";
+	view.Load(SLP(page), mixed);
+	Element panel(view.dom, L"box");
+	Element wrap(view.dom, L"wrap");
+	Element fold(view.dom, L"fold");
+	Element title(view.dom, L"title");
+	Element marker(view.dom, L"marker");
+	Element lines(view.dom, L"lines");
+	Element replace(view.dom, L"replace");
+	TStackRef<IHTMLElement2> geometry;
+	TStackRef<ITritonHtmlDetailsElement> details;
+	TStackRef<ITritonDocumentEvents> events;
+	TStackRef<CViewCapture> pageSink;
+	TStackRef<CSink> target;
+	TStackRef<CSink> once;
+	TStackRef<CSink> filtered;
+	TStackRef<CSink> capture;
+	TStackRef<CSink> bubble;
+	TStackRef<CSink> moved;
+	TStackRef<CSink> cancel;
+	const DWORD opt = TritonIncludeSynthetic;
+	const DWORD flags = opt | TritonCapture;
+	HWND hwnd = view.Control();
+	LONG width;
+	SIZE size = {0};
+	REQUIRE(S_OK == view.dom.QueryInterface(&events));
+	REQUIRE(S_OK == panel.html.QueryInterface(&geometry));
+	REQUIRE(S_OK == fold.html.QueryInterface(&details));
+	pageSink.Attach(__new CViewCapture(TritonEventResize));
+	target.Attach(__new CSink);
+	once.Attach(__new CSink);
+	filtered.Attach(__new CSink);
+	capture.Attach(__new CSink(TritonPreventDefault));
+	bubble.Attach(__new CSink);
+	moved.Attach(__new CSink);
+	cancel.Attach(__new CSink(TritonPreventDefault));
+	target->target = panel.html;
+	target->context = &size;
+	target->during = ReadPanelSize;
+	capture->target = panel.html;
+	REQUIRE(S_OK == events->AddEventListener(TritonScopeWindow, TritonEventResize, pageSink, flags));
+	REQUIRE(S_OK == events->AddEventListener(TritonScopeDocument, TritonEventResize, pageSink, flags));
+	panel.Add(TritonEventResize, filtered, TritonOnce);
+	if(!mixed)
+	{
+		REQUIRE(S_OK == panel.html->put_className(CStackBSTR(L"wide")));
+		REQUIRE(S_OK == geometry->get_clientWidth(&width) && 308 == width);
+		Pump();
+		REQUIRE(!filtered->count && !pageSink->count);
+		REQUIRE(S_OK == panel.html->put_className(CStackBSTR(L"")));
+	}
+	panel.Add(TritonEventResize, target, opt);
+	panel.Add(TritonEventResize, once, opt | TritonOnce);
+	REQUIRE(S_FALSE == panel.events->AddEventListener(TritonEventResize, target, opt));
+	wrap.Add(TritonEventResize, capture, flags);
+	wrap.Add(TritonEventResize, bubble, opt);
+	marker.Add(TritonEventResize, moved, opt);
+	title.Add(TritonEventClick, cancel, opt);
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(!target->count && !pageSink->count);
+	if(mixed)
+	{
+		Command(view, L"dispatch");
+		Pump();
+		view.CheckValue(L"1");
+		REQUIRE(!target->count && !once->count && !pageSink->count);
+		Command(view, L"layout");
+		REQUIRE(!target->count);
+		REQUIRE(S_OK == geometry->get_clientWidth(&width) && 308 == width);
+		Pump();
+		REQUIRE(1 == target->count && 1 == once->count && 2 == pageSink->count);
+		REQUIRE(308 == size.cx && !filtered->count && !bubble->count);
+		view.CheckValue(L"1");
+		wprintf(L"PASS resize events isolate script dispatch from opted-in synthetic layout changes\n");
+		return;
+	}
+
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLWindow2> window;
+	TStackRef<ITritonAuthoredMarkup> source;
+	TStackRef<IPersistStreamInit> persist;
+	CStackBSTR before;
+	CStackBSTR original;
+	CStackBSTR after;
+	CStackBSTR saved;
+	VARIANT_BOOL enabled;
+	REQUIRE(S_OK == view.dom.QueryInterface(&document));
+	REQUIRE(S_OK == document->get_parentWindow(&window));
+	REQUIRE(S_OK == view.dom.QueryInterface(&source));
+	REQUIRE(S_OK == view.dom.QueryInterface(&persist));
+	REQUIRE(S_OK == source->CopyAuthoredMarkup(&before, &original));
+	REQUIRE(S_OK == details->put_open(VARIANT_TRUE));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	REQUIRE(!target->count);
+	Pump();
+	REQUIRE(1 == target->count && 188 == size.cx && 92 == size.cy);
+	REQUIRE(1 == once->count && 1 == capture->count && capture->order < target->order);
+	REQUIRE(TritonPhaseCapture == capture->phase && 2 == pageSink->count);
+	REQUIRE(S_FALSE == panel.events->RemoveEventListener(TritonEventResize, once, 0));
+	REQUIRE(S_FALSE == details->put_open(VARIANT_TRUE));
+	Pump();
+	REQUIRE(1 == target->count);
+	REQUIRE(S_OK == panel.html->put_className(CStackBSTR(L"wide")));
+	REQUIRE(S_OK == geometry->get_clientWidth(&width) && 308 == width);
+	Pump();
+	REQUIRE(2 == target->count && 308 == size.cx && 92 == size.cy);
+	REQUIRE(S_OK == details->put_open(VARIANT_FALSE));
+	REQUIRE(S_OK == geometry->get_clientHeight(&width) && 32 == width);
+	REQUIRE(S_OK == details->put_open(VARIANT_TRUE));
+	Pump();
+	REQUIRE(2 == target->count);
+	REQUIRE(S_OK == details->put_open(VARIANT_FALSE));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(3 == target->count && 308 == size.cx && 32 == size.cy);
+	REQUIRE(S_FALSE == title.html->click() && 1 == cancel->count);
+	REQUIRE(S_OK == window->scrollTo(0, 35));
+	Pump();
+	REQUIRE(3 == target->count && 3 == capture->count && 6 == pageSink->count);
+	REQUIRE(!moved->count && !bubble->count && !filtered->count && 1 == once->count);
+	panel.Remove(TritonEventResize, filtered);
+	wprintf(L"PASS resize events panel client dimensions, capture, once, coalescing, position and scroll exclusion\n");
+
+	TStackRef<CSink> wrapped;
+	TStackRef<IHTMLElement2> textBox;
+	SIZE textSize = {0};
+	wrapped.Attach(__new CSink);
+	wrapped->context = &textSize;
+	wrapped->during = ReadPanelSize;
+	REQUIRE(S_OK == lines.html.QueryInterface(&textBox));
+	lines.Add(TritonEventResize, wrapped, opt);
+	REQUIRE(S_OK == lines.html->insertAdjacentHTML(CStackBSTR(L"beforebegin"), CStackBSTR(L"<span></span>")));
+	REQUIRE(S_OK == lines.html->put_innerText(CStackBSTR(L"one two three four five six seven eight nine ten")));
+	REQUIRE(S_OK == panel.html->put_className(CStackBSTR(L"hidden")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(1 == wrapped->count && 90 == textSize.cx && textSize.cy > 20);
+	REQUIRE(4 == target->count && !size.cx && !size.cy && 10 == pageSink->count);
+	REQUIRE(S_OK == panel.html->put_className(CStackBSTR(L"")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(5 == target->count && 188 == size.cx && 32 == size.cy);
+	REQUIRE(S_OK == lines.html->put_innerText(CStackBSTR(L"Short")));
+	REQUIRE(S_OK == textBox->get_clientHeight(&width) && width < textSize.cy);
+	REQUIRE(S_OK == replace.html->put_innerHTML(CStackBSTR(L"<div id='lines'>New</div>")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(1 == wrapped->count && 12 == pageSink->count);
+	wprintf(L"PASS resize events two targets, text wrapping, display none and replacement with the same ID\n");
+
+	panel.Remove(TritonEventResize, target);
+	REQUIRE(S_OK == panel.html->put_className(CStackBSTR(L"wide")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(5 == target->count && 12 == pageSink->count);
+	// Many direct listeners share one size comparison and one event path.
+	TStackRef<CSink> listeners[64];
+	for(UINT i = 0; i < ARRAYSIZE(listeners); ++i)
+	{
+		listeners[i].Attach(__new CSink);
+		panel.Add(TritonEventResize, listeners[i], opt | TritonOnce);
+	}
+	REQUIRE(S_OK == panel.html->put_className(CStackBSTR(L"")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(14 == pageSink->count);
+	for(UINT i = 0; i < ARRAYSIZE(listeners); ++i)
+	{
+		REQUIRE(1 == listeners[i]->count);
+	}
+	REQUIRE(S_OK == panel.html->put_className(CStackBSTR(L"wide")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(14 == pageSink->count);
+	wprintf(L"PASS resize events 64 once listeners share one observation and retire after delivery\n");
+
+	TStackRef<CSink> again;
+	again.Attach(__new CSink);
+	again->during = ResizeAgain;
+	panel.Add(TritonEventResize, again, opt);
+	REQUIRE(S_OK == panel.html->put_className(CStackBSTR(L"")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(8 == again->count);
+	again->during = NULL;
+	REQUIRE(S_OK == panel.html->put_className(CStackBSTR(L"wide")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(9 == again->count);
+	wprintf(L"PASS resize events removal, nested pumping, bounded feedback and independent change recovery\n");
+
+	REQUIRE(S_OK == source->CopyAuthoredMarkup(&after, &saved));
+	REQUIRE(!lstrcmpW(before, after) && !lstrcmpW(original, saved));
+	REQUIRE(S_FALSE == persist->IsDirty());
+	REQUIRE(S_OK == document->queryCommandEnabled(CStackBSTR(L"Undo"), &enabled) && !enabled);
+	REQUIRE(S_OK == document->queryCommandEnabled(CStackBSTR(L"Redo"), &enabled) && !enabled);
+	view.CheckDenied(1);
+	REQUIRE(S_OK == panel.html->put_className(CStackBSTR(L"")));
+	REQUIRE(S_OK == geometry->get_clientWidth(&width) && 188 == width);
+	view.Close();
+	Pump();
+	REQUIRE(9 == again->count);
+	wprintf(L"PASS resize events clean source and history, scripting denied and pending work discarded at teardown\n");
+}
+
 static void NativeDom (IClassFactory* factory, bool mixed)
 {
+	{
+		View resize(factory);
+		VerifyResizeNotifications(resize, mixed);
+	}
 	{
 		View details(factory);
 		VerifyDetailsState(details, mixed);

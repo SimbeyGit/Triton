@@ -221,9 +221,10 @@ struct TritonScrollBox
 
 // Installed only on the control's screen display. Never call out to a
 // host here, as layout and paint may still be in progress.
-class ITritonScrollObserver
+class ITritonViewObserver
 {
 public:
+	virtual VOID LayoutChanged (CTritonTextContent* content) = 0;
 	virtual VOID ScrollChanged (CTritonTextContent* content, sysint element, POINT before, TritonEventOrigin origin) = 0;
 };
 
@@ -286,7 +287,7 @@ private:
 		FLOAT fileButtonWidth;
 	};
 	TArray<TritonScrollBox> m_scrollBoxes;
-	ITritonScrollObserver* m_scrollObserver;
+	ITritonViewObserver* m_viewObserver;
 	VOID CommitScroll (const TritonScrollBox& box, TritonEventOrigin origin);
 	HRESULT ArrangeScrollBox (const CTritonTextContent& content, sysint element, sysint clip, sysint firstText,
 		const D2D1_RECT_F& client, FLOAT bottom);
@@ -531,7 +532,8 @@ public:
 	D2D1_SIZE_F GetScrollExtent () const;
 	HRESULT ReadElementOverflow (sysint index, const RECT& client, LONG& width, LONG& height) const;
 	const TritonScrollBox* ScrollBox (sysint element) const;
-	VOID SetScrollObserver (ITritonScrollObserver* observer);
+	VOID SetViewObserver (ITritonViewObserver* observer);
+	VOID NotifyLayout ();
 	VOID NotifyScroll (sysint element, FLOAT oldX, FLOAT oldY, FLOAT x, FLOAT y, TritonEventOrigin origin);
 	bool ScrollElement (sysint element, FLOAT x, FLOAT y, TritonEventOrigin origin = TritonEventSynthetic);
 	bool RevealAncestors (sysint element, D2D1_RECT_F& target, INT align);

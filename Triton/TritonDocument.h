@@ -188,8 +188,26 @@ private:
 	};
 	TArray<PendingScroll> m_scrollEvents;
 	UINT m_scrollListeners;
-	VOID ChangeListenerCount (DWORD kind, bool add);
+	VOID ChangeListenerCount (const CNativeElementListener* listener, bool add);
 	VOID DeliverScrollEvents ();
+
+	// Shared by all opted-in listeners for the same live element.
+	struct ResizeWatch
+	{
+		ULONG identity;
+		sysint element;
+		UINT listeners;
+		SIZE size;
+		bool valid;
+	};
+	TArray<ResizeWatch> m_resizeWatches;
+	sysint m_resizeCursor;
+	UINT m_resizeRounds;
+	bool m_resizePending;
+	HRESULT WatchSize (ULONG identity, sysint element);
+	VOID UnwatchSize (ULONG identity);
+	VOID ResetSizeBaselines ();
+	VOID DeliverResizeEvents ();
 
 	// The last ordinary hit is independent of CSS hover and button capture.
 	struct PointerListeners
@@ -503,6 +521,7 @@ public:
 	HRESULT ScrollViewport (LONG x, LONG y, bool relative);
 	HRESULT ElementScroll (sysint element, TritonScrollOperation operation, LONG& value, bool write);
 	HRESULT RangeFromPoint (LONG x, LONG y, TritonBoundary& boundary);
+	HRESULT GetElementClientSize (sysint element, SIZE& size);
 	HRESULT GetElementRects (sysint element, bool layout, TArray<RECT>& rects);
 	IFACEMETHOD(elementFromPoint)(LONG x, LONG y, IHTMLElement** element);
 	HRESULT ScrollToRange (UINT offset, bool trailing, bool top, const TritonBoundary* boundary = NULL);

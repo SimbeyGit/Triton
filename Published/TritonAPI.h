@@ -183,8 +183,8 @@ interface __declspec(uuid("AF84D777-459A-46BB-AEC0-92015AE8D30C")) ITritonTextCo
 
 extern __declspec(selectany) const IID IID_ITritonTextControl = __uuidof(ITritonTextControl);
 
-// Element event kinds are extensible DWORD values. Registration does not
-// change which events the element emits or which events bubble to it.
+// Element event kinds are extensible DWORD values. Registration never
+// changes bubbling. Resize requires an explicit observation as described below.
 enum TritonElementEventKind
 {
 	TritonEventClick = 1,
@@ -232,7 +232,15 @@ enum TritonElementEventKind
 	// Use capture on ancestors, document or window. Programmatic movement
 	// (including reveal and layout) requires TritonIncludeSynthetic, even
 	// when coalesced with input. Script dispatch cannot raise this notification.
-	TritonEventScroll = 32
+	TritonEventScroll = 32,
+	// A direct element listener with TritonIncludeSynthetic observes changes
+	// to its IHTMLElement2 clientWidth/clientHeight in the active top-level
+	// view. No initial event. Read both values on the target after layout.
+	// Posted, coalesced, synthetic, non-bubbling and noncancelable. Ancestor,
+	// document and window capture see only explicitly observed elements.
+	// Script dispatch cannot raise this event. Avoid resizing in response:
+	// after eight consecutive rounds the next layout sets a silent baseline.
+	TritonEventResize = 33
 };
 
 enum TritonElementEventOptions

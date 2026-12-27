@@ -84,7 +84,7 @@ IDWriteFontFallback* CTritonGraphics::FontFallback () const
 	return m_srFallback;
 }
 
-CTritonDisplayList::CTritonDisplayList () : m_scrollObserver(NULL), m_rHeight(0.0f), m_background(0), m_pFixed(NULL), m_pFlexMeasurements(NULL)
+CTritonDisplayList::CTritonDisplayList () : m_viewObserver(NULL), m_rHeight(0.0f), m_background(0), m_pFixed(NULL), m_pFlexMeasurements(NULL)
 {
 	m_emptyCaret = D2D1::RectF();
 }
@@ -3442,21 +3442,29 @@ VOID CTritonDisplayList::ClipToAncestors (sysint element, D2D1_RECT_F& target, F
 	}
 }
 
-VOID CTritonDisplayList::SetScrollObserver (ITritonScrollObserver* observer)
+VOID CTritonDisplayList::SetViewObserver (ITritonViewObserver* observer)
 {
-	m_scrollObserver = observer;
+	m_viewObserver = observer;
+}
+
+VOID CTritonDisplayList::NotifyLayout ()
+{
+	if(m_viewObserver && m_srContent)
+	{
+		m_viewObserver->LayoutChanged(m_srContent);
+	}
 }
 
 VOID CTritonDisplayList::NotifyScroll (sysint element, FLOAT oldX, FLOAT oldY, FLOAT x, FLOAT y, TritonEventOrigin origin)
 {
-	if(m_scrollObserver && m_srContent)
+	if(m_viewObserver && m_srContent)
 	{
 		// Match the integer CSS pixels exposed by IHTMLElement2.
 		POINT before = {static_cast<LONG>(oldX), static_cast<LONG>(oldY)};
 		POINT after = {static_cast<LONG>(x), static_cast<LONG>(y)};
 		if(before.x != after.x || before.y != after.y)
 		{
-			m_scrollObserver->ScrollChanged(m_srContent, element, before, origin);
+			m_viewObserver->ScrollChanged(m_srContent, element, before, origin);
 		}
 	}
 }
@@ -5212,6 +5220,7 @@ HRESULT CTritonWindowRenderer::PrepareViewport (CTritonTextContent* content, FLO
 		m_scrollWidth = extent.width;
 		m_scrollHeight = extent.height;
 		SetScrollPosition(m_scrollX, m_rScroll, TritonEventSynthetic);
+		m_display.NotifyLayout();
 	}
 
 Cleanup:
