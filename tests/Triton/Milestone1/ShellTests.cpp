@@ -3784,6 +3784,129 @@ Cleanup:
 	return hr;
 }
 
+static DWORD WINAPI WrongThreadNearest (void* data)
+{
+	ITritonElementView* target = static_cast<ITritonElementView*>(data);
+	return RPC_E_WRONG_THREAD == target->ScrollIntoViewNearest();
+}
+
+static HRESULT TestNearestScroll (IOleObject* control, HWND child)
+{
+	static const WCHAR page[] = L"<!doctype html><style>body{margin:0}"
+		L"#outer{width:240px;height:160px;overflow:scroll}"
+		L"#inner{margin-left:140px;width:200px;height:100px;overflow:scroll}"
+		L"#item{margin-left:230px;width:30px;height:20px}"
+		L".space{width:600px;height:600px}#pin{position:fixed;top:10px;width:40px;height:10px}"
+		L"#start{position:absolute;top:30px;width:20px;height:10px}</style>"
+		L"<div id='outer'><div style='height:120px'></div><div id='inner'>"
+		L"<div style='height:180px'></div><div id='item'></div><div id='large' class='space'></div></div>"
+		L"<div class='space'></div></div><div id='pin'></div><div id='start'></div>"
+		L"<div id='hidden' style='display:none'></div><div style='height:2400px'></div>"
+		L"<dialog id='modal'><button id='inside'>OK</button></dialog>";
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> dispatch;
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<IHTMLWindow2> window;
+	TStackRef<IHTMLElement2> root;
+	TStackRef<IHTMLElement2> outer;
+	TStackRef<IHTMLElement2> inner;
+	TStackRef<IHTMLElement> item;
+	TStackRef<ITritonElementView> target;
+	TStackRef<ITritonElementView> large;
+	TStackRef<ITritonElementView> pin;
+	TStackRef<ITritonElementView> start;
+	TStackRef<ITritonElementView> hidden;
+	TStackRef<ITritonElementView> inside;
+	TStackRef<ITritonHtmlDialogElement> modal;
+	TStackRef<IUnknown> identity;
+	TStackRef<IUnknown> viewIdentity;
+	HANDLE worker = NULL;
+	DWORD code;
+	LPOLESTR name = L"ScrollIntoViewNearest";
+	DISPID id;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&document));
+	Check(dispatch.QueryInterface(&dom));
+	Check(document->get_parentWindow(&window));
+	Check(WindowScrollRoot(window, &root));
+	Check(FindField(dom, L"outer", &outer));
+	Check(FindField(dom, L"inner", &inner));
+	Check(FindField(dom, L"item", &item));
+	Check(FindField(dom, L"large", &large));
+	Check(FindField(dom, L"pin", &pin));
+	Check(FindField(dom, L"start", &start));
+	Check(FindField(dom, L"hidden", &hidden));
+	Check(FindField(dom, L"inside", &inside));
+	Check(FindField(dom, L"modal", &modal));
+	VerifyShell(E_NOINTERFACE == dom.QueryInterface(&target));
+	Check(item.QueryInterface(&target));
+	Check(item.QueryInterface(&identity));
+	Check(target.QueryInterface(&viewIdentity));
+	VerifyShell(identity == static_cast<IUnknown*>(viewIdentity));
+	VerifyShell(DISP_E_UNKNOWNNAME == item->GetIDsOfNames(IID_NULL, &name, 1, LOCALE_USER_DEFAULT, &id));
+	worker = CreateThread(NULL, 0, WrongThreadNearest, static_cast<ITritonElementView*>(target), 0, NULL);
+	VerifyShell(worker && WAIT_OBJECT_0 == WaitForSingleObject(worker, INFINITE));
+	VerifyShell(GetExitCodeThread(worker, &code) && 1 == code);
+	ShowWindow(child, SW_HIDE);
+	hr = target->ScrollIntoViewNearest();
+	ShowWindow(child, SW_SHOWNOACTIVATE);
+	VerifyShell(OLE_E_NOT_INPLACEACTIVE == hr);
+	Check(CheckScrollOffset(inner, 0, 0));
+	Check(CheckScrollOffset(outer, 0, 0));
+	wprintf(L"PASS nearest scroll element identity, typed COM only, owning thread and inactive view\n");
+
+	Check(modal->ShowModal());
+	VerifyShell(E_ACCESSDENIED == target->ScrollIntoViewNearest());
+	VerifyShell(S_OK == inside->ScrollIntoViewNearest());
+	Check(CheckScrollOffset(inner, 0, 0));
+	Check(CheckScrollOffset(outer, 0, 0));
+	Check(modal->Close(NULL));
+	PumpHostEvents();
+	// First expose the item's right and bottom edges in the inner pane.
+	// Its newly visible portion then needs only 100 x 60 in the outer pane.
+	VerifyShell(S_OK == target->ScrollIntoViewNearest());
+	Check(CheckScrollOffset(inner, 60, 100));
+	Check(CheckScrollOffset(outer, 100, 60));
+	VerifyShell(S_OK == target->ScrollIntoViewNearest());
+	Check(CheckScrollOffset(inner, 60, 100));
+	Check(CheckScrollOffset(outer, 100, 60));
+	Check(inner->put_scrollTop(350));
+	VerifyShell(S_OK == large->ScrollIntoViewNearest());
+	Check(CheckScrollOffset(inner, 60, 350));
+	Check(CheckScrollOffset(outer, 100, 60));
+	wprintf(L"PASS nearest scroll modal containment, nested panes on both axes, repeat and oversized target\n");
+
+	Check(window->scrollTo(0, 800));
+	VerifyShell(S_OK == pin->ScrollIntoViewNearest());
+	VerifyShell(S_OK == hidden->ScrollIntoViewNearest());
+	Check(CheckScrollOffset(root, 0, 800));
+	VerifyShell(S_OK == start->ScrollIntoViewNearest());
+	Check(CheckScrollOffset(root, 0, 30));
+	wprintf(L"PASS nearest scroll fixed and unrendered targets leave viewport alone, offscreen target aligns to nearest edge\n");
+
+	Check(document->put_designMode(CStackBSTR(L"On")));
+	VerifyShell(FAILED(target->ScrollIntoViewNearest()));
+	Check(document->put_designMode(CStackBSTR(L"Off")));
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	VerifyShell(FAILED(target->ScrollIntoViewNearest()));
+	wprintf(L"PASS nearest scroll Design mode and stale target after reload\n");
+
+Cleanup:
+	if(worker)
+	{
+		CloseHandle(worker);
+	}
+	return hr;
+}
+
 static HRESULT TestWindowScrolling (IOleObject* control, HWND child)
 {
 	static const WCHAR page[] = L"<!doctype html><style>body{margin:0}.big{width:2400px;height:2500px}"
@@ -10192,6 +10315,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	Check(TestResizeLifetime(srObject, hwndChild));
 	Check(TestScrollEventLifetime(srObject, hwndChild));
 	Check(TestWindowScrolling(srObject, hwndChild));
+	Check(TestNearestScroll(srObject, hwndChild));
 	Check(TestElementPress(srObject, hwndChild));
 	Check(TestPointerMotion(srObject, hwndChild, false));
 	Check(TestPointerMotion(srObject, hwndChild, true));

@@ -57,6 +57,19 @@ interface __declspec(uuid("E35F1745-FA90-4807-9F7B-52731D8379BC")) ITritonElemen
 
 extern __declspec(selectany) const IID IID_ITritonElementMatcher = __uuidof(ITritonElementMatcher);
 
+// Query the connected element on the owning STA in active top-level Normal
+// mode. Reveal its first rendered box with the minimum movement of each
+// enclosing scroll pane and the viewport. Does not focus the element.
+// S_OK includes an already visible target or one with no rendered box.
+// A modal dialog blocking this element gives E_ACCESSDENIED.
+// IHTMLElement::scrollIntoView retains its existing Boolean alignment.
+interface __declspec(uuid("9DE40C25-09A3-43AE-9CB3-844183ECEEB9")) ITritonElementView : IUnknown
+{
+	IFACEMETHOD(ScrollIntoViewNearest)() = 0;
+};
+
+extern __declspec(selectany) const IID IID_ITritonElementView = __uuidof(ITritonElementView);
+
 // Snapshot of stored HTML attribute names in DOM order. Read on the creating
 // STA, even after edits or reload. item returns a caller-owned BSTR, empty
 // for an index outside the zero-based range. Free it with SysFreeString.

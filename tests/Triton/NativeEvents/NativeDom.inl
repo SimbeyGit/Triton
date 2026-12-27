@@ -2791,8 +2791,170 @@ static void VerifyBoundsNotifications (View& view, bool mixed)
 	wprintf(L"PASS bounds change clean authored source, dirty state and history, scripting denied and teardown\n");
 }
 
+static void RevealRow (CSink* sink, const TritonElementEvent*)
+{
+	ITritonElementView* row = static_cast<ITritonElementView*>(sink->context);
+	REQUIRE(S_OK == row->ScrollIntoViewNearest());
+}
+
+static void DenyRevealReentry (CSink* sink, const TritonElementEvent*)
+{
+	ITritonElementView* row = static_cast<ITritonElementView*>(sink->context);
+	REQUIRE(E_ACCESSDENIED == row->ScrollIntoViewNearest());
+}
+
+static void VerifyNearestScroll (View& view, bool mixed)
+{
+	static const char page[] = "<!doctype html><style>body{margin:0}#pane{width:200px;height:120px;overflow:scroll}"
+		"#row{width:60px;height:12px}#row.lower{transform:translateY(54px)}</style>"
+		"<div id='peer' style='width:60px;height:16px;transform:translateX(4px)'></div>"
+		"<div id='pane'><div style='height:60px;opacity:0.8'></div><div id='row'></div><div style='height:500px'></div></div>"
+		"<input id='text'><div id='command'>Reveal</div>"
+		"<script>function tritonCommand(x){var row=document.getElementById('row');"
+		"if(x==='nearest')row.scrollIntoView({block:'nearest'});"
+		"if(x==='click')document.getElementById('command').click();"
+		"if(typeof row.ScrollIntoViewNearest==='undefined')"
+		"document.getElementById('text').value=String(document.getElementById('pane').scrollTop);}</script>";
+	view.Load(SLP(page), mixed);
+	const LONG paneTop = 16;
+	Element peer(view.dom, L"peer");
+	Element pane(view.dom, L"pane");
+	Element row(view.dom, L"row");
+	Element text(view.dom, L"text");
+	Element command(view.dom, L"command");
+	TStackRef<IHTMLElement2> scroller;
+	TStackRef<ITritonElementView> target;
+	TStackRef<CSink> callback;
+	LONG offset;
+	REQUIRE(S_OK == pane.html.QueryInterface(&scroller));
+	REQUIRE(S_OK == row.html.QueryInterface(&target));
+	callback.Attach(__new CSink);
+	callback->context = static_cast<ITritonElementView*>(target);
+	callback->during = mixed ? DenyRevealReentry : RevealRow;
+	command.Add(TritonEventClick, callback, TritonIncludeSynthetic);
+	REQUIRE(S_OK == scroller->put_scrollTop(15));
+	Pump();
+	if(mixed)
+	{
+		Command(view, L"nearest");
+		view.CheckValue(L"15");
+		REQUIRE(S_OK == scroller->put_scrollTop(66));
+		Command(view, L"click");
+		REQUIRE(1 == callback->count);
+		view.CheckValue(L"66");
+		Command(view, L"nearest");
+		view.CheckValue(L"60");
+		REQUIRE(S_OK == scroller->put_scrollTop(66));
+		REQUIRE(S_OK == target->ScrollIntoViewNearest());
+		REQUIRE(S_OK == scroller->get_scrollTop(&offset) && 60 == offset);
+		wprintf(L"PASS nearest scroll authorized JS agreement, typed method private, reentry denied and idle runtime allowed\n");
+		return;
+	}
+
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<ITritonAuthoredMarkup> source;
+	TStackRef<IPersistStreamInit> persist;
+	TStackRef<CSink> scroll;
+	TStackRef<CSink> moved;
+	CStackBSTR before;
+	CStackBSTR original;
+	CStackBSTR after;
+	CStackBSTR saved;
+	VARIANT_BOOL enabled;
+	RECT bounds = {0};
+	REQUIRE(S_OK == view.dom.QueryInterface(&document));
+	REQUIRE(S_OK == view.dom.QueryInterface(&source));
+	REQUIRE(S_OK == view.dom.QueryInterface(&persist));
+	REQUIRE(S_OK == source->CopyAuthoredMarkup(&before, &original));
+	text.Focus();
+	scroll.Attach(__new CSink);
+	moved.Attach(__new CSink);
+	moved->context = &bounds;
+	moved->during = ReadAnchorBounds;
+	pane.Add(TritonEventScroll, scroll, TritonIncludeSynthetic);
+	row.Add(TritonEventBoundsChange, moved, TritonIncludeSynthetic);
+	REQUIRE(S_OK == target->ScrollIntoViewNearest());
+	Pump();
+	REQUIRE(S_OK == scroller->get_scrollTop(&offset) && 15 == offset);
+	REQUIRE(!scroll->count && !moved->count);
+	REQUIRE(S_OK == scroller->put_scrollTop(66));
+	Pump();
+	REQUIRE(1 == scroll->count && 1 == moved->count && paneTop - 6 == bounds.top);
+	REQUIRE(S_OK == target->ScrollIntoViewNearest());
+	REQUIRE(S_OK == scroller->get_scrollTop(&offset) && 60 == offset);
+	REQUIRE(1 == scroll->count && 1 == moved->count);
+	Pump();
+	REQUIRE(2 == scroll->count && 2 == moved->count && paneTop == bounds.top && paneTop + 12 == bounds.bottom);
+	REQUIRE(TritonOriginSynthetic == scroll->origin);
+	CheckFieldFocus(document, text);
+	wprintf(L"PASS nearest scroll visible row stays put, six clipped pixels, deferred scroll and bounds, focus preserved\n");
+
+	// The legacy method converts numeric zero to false. It still requests
+	// bottom alignment, even when no movement would be needed for nearest.
+	VARIANT align;
+	VariantInit(&align);
+	REQUIRE(S_OK == scroller->put_scrollTop(15));
+	align.vt = VT_I4;
+	align.lVal = 0;
+	REQUIRE(S_OK == row.html->scrollIntoView(align));
+	REQUIRE(S_OK == scroller->get_scrollTop(&offset) && !offset);
+	align.vt = VT_BOOL;
+	align.boolVal = VARIANT_TRUE;
+	REQUIRE(S_OK == row.html->scrollIntoView(align));
+	REQUIRE(S_OK == scroller->get_scrollTop(&offset) && 60 == offset);
+	align.boolVal = VARIANT_FALSE;
+	REQUIRE(S_OK == row.html->scrollIntoView(align));
+	REQUIRE(S_OK == scroller->get_scrollTop(&offset) && !offset);
+	align.vt = VT_EMPTY;
+	REQUIRE(S_OK == row.html->scrollIntoView(align));
+	REQUIRE(S_OK == scroller->get_scrollTop(&offset) && 60 == offset);
+	Pump();
+	REQUIRE(2 == scroll->count && 2 == moved->count);
+	wprintf(L"PASS nearest scroll legacy zero, Boolean and omitted argument semantics unchanged\n");
+
+	REQUIRE(S_OK == scroller->put_scrollTop(0));
+	REQUIRE(S_OK == row.html->put_className(CStackBSTR(L"lower")));
+	SendMessageW(view.Control(), WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(3 == moved->count && paneTop + 114 == bounds.top && paneTop + 126 == bounds.bottom);
+	REQUIRE(S_OK == command.html->click());
+	REQUIRE(1 == callback->count);
+	REQUIRE(S_OK == scroller->get_scrollTop(&offset) && 6 == offset);
+	Pump();
+	REQUIRE(4 == moved->count && paneTop + 108 == bounds.top && paneTop + 120 == bounds.bottom);
+	REQUIRE(S_OK == target->ScrollIntoViewNearest());
+	Pump();
+	REQUIRE(4 == moved->count && 4 == scroll->count);
+	// Hoisting the row must not clip an earlier layer in the same scope.
+	TStackRef<IHTMLElement> hit;
+	REQUIRE(S_OK == document->elementFromPoint(24, 6, &hit));
+	REQUIRE(hit == static_cast<IHTMLElement*>(peer.html));
+	wprintf(L"PASS nearest scroll transformed layer follows pane, earlier sibling still hit, repeat stays silent\n");
+	REQUIRE(S_OK == source->CopyAuthoredMarkup(&after, &saved));
+	REQUIRE(!lstrcmpW(before, after) && !lstrcmpW(original, saved));
+	REQUIRE(S_FALSE == persist->IsDirty());
+	REQUIRE(S_OK == document->queryCommandEnabled(CStackBSTR(L"Undo"), &enabled) && !enabled);
+	REQUIRE(S_OK == document->queryCommandEnabled(CStackBSTR(L"Redo"), &enabled) && !enabled);
+	view.CheckDenied(1);
+	wprintf(L"PASS nearest scroll native callback, transformed bottom edge, clean source and history, no script engine\n");
+
+	REQUIRE(S_OK == pane.html->put_innerHTML(CStackBSTR(L"<div id='row'></div>")));
+	REQUIRE(FAILED(target->ScrollIntoViewNearest()));
+	Element replacement(view.dom, L"row");
+	TStackRef<ITritonElementView> fresh;
+	REQUIRE(S_OK == replacement.html.QueryInterface(&fresh));
+	REQUIRE(S_OK == fresh->ScrollIntoViewNearest());
+	view.Close();
+	REQUIRE(FAILED(fresh->ScrollIntoViewNearest()));
+	wprintf(L"PASS nearest scroll replaced element, explicit rebind and teardown\n");
+}
+
 static void NativeDom (IClassFactory* factory, bool mixed)
 {
+	{
+		View nearest(factory);
+		VerifyNearestScroll(nearest, mixed);
+	}
 	if(!mixed)
 	{
 		View edges(factory);

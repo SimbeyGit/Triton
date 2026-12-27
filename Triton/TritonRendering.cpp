@@ -1006,6 +1006,7 @@ HRESULT CTritonDisplayList::ArrangeBox (const CTritonTextContent& content, const
 		positioning.containsFixed = style.affine.active;
 		child.pPositioning = &positioning;
 	}
+	const sysint firstLayer = child.pPositioning ? child.pPositioning->layers.Length() : 0;
 	if(fImage)
 	{
 		sysint image = content.GetElement(box.index).iImage;
@@ -1100,13 +1101,17 @@ HRESULT CTritonDisplayList::ArrangeBox (const CTritonTextContent& content, const
 			rContentY + inset[CssBottom] - border[CssBottom]));
 	}
 	SetBoxPaint(iPaint, iFirstText, m_aText.Length(), D2D1::RectF(x, top, rRight, y), border, fClip, column.width);
+	// A static scroller shares its parent's positioning scope. Keep the
+	// scroll clip on layers hoisted from this box, without capturing earlier
+	// siblings or changing the containing block for absolute descendants.
+	if(((fShareLayers && fClip) || (scrolls && !fPositioned)) && child.pPositioning &&
+		child.pPositioning->layers.Length() > firstLayer)
+	{
+		const PaintItem clip = m_aPaint[iPaint + 5];
+		Check(ClipPositionedLayers(*child.pPositioning, firstLayer, clip));
+	}
 	if(fShareLayers)
 	{
-		if(fClip && positioning.layers.Length())
-		{
-			const PaintItem clip = m_aPaint[iPaint + 5];
-			Check(ClipPositionedLayers(positioning, clip));
-		}
 		for(sysint i = 0; i < positioning.layers.Length(); i++)
 		{
 			Check(column.pPositioning->layers.Append(positioning.layers[i]));

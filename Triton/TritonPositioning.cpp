@@ -177,23 +177,23 @@ Cleanup:
 	return hr;
 }
 
-HRESULT CTritonDisplayList::ClipPositionedLayers (Positioning& scope, const PaintItem& clip)
+HRESULT CTritonDisplayList::ClipPositionedLayers (Positioning& scope, sysint firstLayer, const PaintItem& clip)
 {
 	HRESULT hr;
 	TArray<PositionedLayer> scratch;
-	sysint count = scope.layers.Length();
+	const sysint count = scope.layers.Length() - firstLayer;
 	sysint from = m_aPaint.Length();
 	sysint to = from + 2 * count;
 	bool byPosition = true;
 	PaintItem close = {PaintItem::EndClip, {0}, 0, 0};
 	Check(scratch.Resize(count));
-	TMergeSort(&scope.layers[0], count, &scratch[0], PaintOrder, &byPosition);
+	TMergeSort(&scope.layers[firstLayer], count, &scratch[0], PaintOrder, &byPosition);
 	Check(m_aPaint.Resize(to));
 	// Hoisted layers are replayed outside the box's normal paint sequence.
 	// Give each layer the same overflow clip before sharing the stacking order.
 	for(sysint i = count; i-- > 0;)
 	{
-		PositionedLayer& layer = scope.layers[i];
+		PositionedLayer& layer = scope.layers[firstLayer + i];
 		Assert(layer.end <= from);
 		sysint tail = from - layer.end;
 		sysint length = layer.end - layer.first;

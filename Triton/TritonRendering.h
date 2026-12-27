@@ -462,7 +462,7 @@ private:
 		Positioning& scope, bool fFixed, bool fOrder = true);
 	Positioning* PositioningFor (const Column& column, TritonCssPosition position) const;
 	HRESULT RecordPositionedLayer (Positioning& scope, const PositionedLayer& layer, sysint firstChild);
-	HRESULT ClipPositionedLayers (Positioning& scope, const PaintItem& clip);
+	HRESULT ClipPositionedLayers (Positioning& scope, sysint firstLayer, const PaintItem& clip);
 	HRESULT OrderPositioned (Positioning& scope);
 	static bool PaintOrder (const PositionedLayer& a, const PositionedLayer& b, bool* pPositionOrder);
 	static VOID RelativeOffset (const TritonComputedStyle& style, const Column& column, FLOAT* pX, FLOAT* pY);

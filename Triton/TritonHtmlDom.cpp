@@ -659,7 +659,7 @@ class CTritonHtmlElement : public CBaseUnknown, public CTritonHtmlElementBase, p
 	public CTritonHTMLFormElementBase, public CTritonHTMLInputElementBase, public CTritonHTMLTextAreaElementBase,
 	public CTritonHTMLSelectElementBase, public CTritonHTMLButtonElementBase, public CTritonHTMLOptionElementBase,
 	public IHTMLOptionElement3,
-	public ITritonElementEvents, public ITritonHtmlDialogElement, public ITritonHtmlDetailsElement,
+	public ITritonElementEvents, public ITritonElementView, public ITritonHtmlDialogElement, public ITritonHtmlDetailsElement,
 	public ITritonHtmlFormElement, public ITritonFormDataSource2
 {
 private:
@@ -870,6 +870,7 @@ private:
 public:
 	IFACEMETHOD(get_offsetLeft)(LONG* value);
 	IFACEMETHOD(scrollIntoView)(VARIANT top);
+	IFACEMETHOD(ScrollIntoViewNearest)();
 	IFACEMETHOD(put_scrollLeft)(LONG value);
 	IFACEMETHOD(put_scrollTop)(LONG value);
 	IFACEMETHOD(get_scrollLeft)(LONG* value);
@@ -932,6 +933,7 @@ public:
 		UNK_INTERFACE_PATH(IHTMLElement, CTritonHtmlElementBase)
 		UNK_INTERFACE_PATH(IHTMLElement2, CTritonHtmlElement2Base)
 		UNK_INTERFACE(ITritonElementEvents)
+		UNK_INTERFACE(ITritonElementView)
 		UNK_INTERFACE(IElementSelector)
 		UNK_INTERFACE(ITritonElementMatcher)
 		if(GUMBO_NAMESPACE_HTML == Entry().nameSpace)
@@ -6572,6 +6574,21 @@ IFACEMETHODIMP CTritonHtmlElement::put_scrollTop (LONG value)
 {
 	CTritonDocument* document = m_srContent->Document();
 	return document ? document->ElementScroll(m_iElement, TritonScrollTop, value, true) : S_OK;
+}
+
+IFACEMETHODIMP CTritonHtmlElement::ScrollIntoViewNearest ()
+{
+	HRESULT hr;
+	CTritonDocument* document;
+	// Zero selects nearest in the renderer. The legacy VARIANT path would
+	// coerce it to VARIANT_FALSE and align the bottom edge instead.
+	LONG align = 0;
+	Check(LiveTarget(&document, true));
+	CheckIf(!document->DialogAllowsElement(m_iElement), E_ACCESSDENIED);
+	hr = document->ElementScroll(m_iElement, TritonScrollIntoView, align, true);
+
+Cleanup:
+	return hr;
 }
 
 IFACEMETHODIMP CTritonHtmlElement::scrollIntoView (VARIANT top)
