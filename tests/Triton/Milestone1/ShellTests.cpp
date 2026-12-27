@@ -6438,7 +6438,10 @@ static DWORD WINAPI WrongThreadGroup (void* data)
 	GroupThreadCheck& check = *static_cast<GroupThreadCheck*>(data);
 	IHTMLDOMNode* result = reinterpret_cast<IHTMLDOMNode*>(data);
 	VARIANT empty = {0};
-	return RPC_E_WRONG_THREAD == check.select->add(check.group, empty) &&
+	VARIANT_BOOL removed;
+	return RPC_E_WRONG_THREAD == check.group->setAttribute(CStackBSTR(L"label"), empty, 0) &&
+		RPC_E_WRONG_THREAD == check.group->removeAttribute(CStackBSTR(L"disabled"), 0, &removed) &&
+		RPC_E_WRONG_THREAD == check.select->add(check.group, empty) &&
 		RPC_E_WRONG_THREAD == check.parent->removeChild(check.child, &result) && !result;
 }
 
@@ -6545,10 +6548,139 @@ Cleanup:
 	return hr;
 }
 
+static HRESULT DispatchGroupAttribute (IHTMLElement* group, BSTR name, BSTR value)
+{
+	HRESULT hr;
+	DISPID id;
+	LPOLESTR method = value ? L"setAttribute" : L"removeAttribute";
+	VARIANT args[3] = {0};
+	VARIANT result = {0};
+	const UINT count = value ? 3 : 2;
+	DISPPARAMS params = {args, NULL, count, 0};
+	Check(group->GetIDsOfNames(IID_NULL, &method, 1, LOCALE_USER_DEFAULT, &id));
+	args[0].vt = VT_I4;
+	if(value)
+	{
+		args[1].vt = VT_BSTR;
+		args[1].bstrVal = value;
+	}
+	args[count - 1].vt = VT_BSTR;
+	args[count - 1].bstrVal = name;
+	Check(group->Invoke(id, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_METHOD, &params, &result, NULL, NULL));
+	if(!value)
+	{
+		VerifyShell(VT_BOOL == result.vt && result.boolVal);
+	}
+
+Cleanup:
+	VariantClear(&result);
+	return hr;
+}
+
+static HRESULT CheckGroupAttributes (IHTMLDocument3* dom, IHTMLSelectElement* list, IHTMLElement* group,
+	ITritonFormDataSource* entries)
+{
+	HRESULT hr;
+	TStackRef<IHTMLElement> first;
+	TStackRef<IHTMLElement> retained;
+	TStackRef<IHTMLElement3> flags;
+	TStackRef<IHTMLElement3> second;
+	TStackRef<ITritonElementMatcher> matcher;
+	CStackBSTR label(L"label");
+	CStackBSTR disabled(L"disabled");
+	CStackBSTR caption(L"Bright <&> \x2603");
+	CStackBSTR literal(L"false");
+	CStackBSTR original(L"Same heading");
+	CStackBSTR current;
+	CStackBSTR large;
+	VARIANT value = {VT_BSTR};
+	VARIANT read = {0};
+	VARIANT_BOOL state;
+	LONG index;
+	Check(FindField(dom, L"primary", &first));
+	Check(first.QueryInterface(&flags));
+	Check(first.QueryInterface(&matcher));
+	Check(FindField(dom, L"second", &second));
+	Check(second->put_disabled(VARIANT_TRUE));
+	Check(DispatchGroupAttribute(group, label, caption));
+	Check(group->getAttribute(label, 0, &read));
+	VerifyShell(VT_BSTR == read.vt && !lstrcmpW(read.bstrVal, caption));
+	VariantClear(&read);
+	VerifyShell(S_OK == list->get_selectedIndex(&index) && !index);
+	Check(CheckSelectEntry(entries, L"A"));
+	VerifyShell(S_OK == group->removeAttribute(disabled, 0, &state) && !state);
+	value.bstrVal = literal;
+	Check(group->setAttribute(CStackBSTR(L"DISABLED"), value, 0));
+	Check(group->setAttribute(disabled, value, 0));
+	Check(group->getAttribute(disabled, 0, &read));
+	VerifyShell(VT_BSTR == read.vt && !lstrcmpW(read.bstrVal, literal));
+	VariantClear(&read);
+	VerifyShell(S_OK == flags->get_disabled(&state) && !state);
+	VerifyShell(S_OK == flags->get_isDisabled(&state) && state);
+	VerifyShell(S_OK == matcher->Matches(CStackBSTR(L":disabled"), &state) && state);
+	VerifyShell(S_OK == list->get_selectedIndex(&index) && !index);
+	VerifyShell(S_OK == list->get_value(&current) && !lstrcmpW(current, L"A"));
+	Check(CheckFieldValidity(dom, L"left", true, true, TritonValidityValueMissing));
+	Check(CheckSelectEntry(entries, NULL));
+	Check(DispatchGroupAttribute(group, disabled, NULL));
+	VerifyShell(S_OK == flags->get_isDisabled(&state) && !state);
+	VerifyShell(S_OK == matcher->Matches(CStackBSTR(L":disabled"), &state) && !state);
+	VerifyShell(S_OK == second->get_disabled(&state) && state);
+	VerifyShell(S_OK == second->get_isDisabled(&state) && state);
+	Check(CheckFieldValidity(dom, L"left", true, true, 0));
+	Check(CheckSelectEntry(entries, L"A"));
+	Check(second->put_disabled(VARIANT_FALSE));
+	Check(list->put_disabled(VARIANT_TRUE));
+	Check(DispatchGroupAttribute(group, disabled, literal));
+	VerifyShell(S_OK == group->removeAttribute(disabled, 0, &state) && state);
+	VerifyShell(S_OK == flags->get_isDisabled(&state) && state);
+	Check(list->put_disabled(VARIANT_FALSE));
+	VerifyShell(S_OK == flags->get_isDisabled(&state) && !state);
+	Check(FindField(dom, L"primary", &retained));
+	VerifyShell(retained == static_cast<IHTMLElement*>(first));
+	wprintf(L"PASS group attributes selection, inheritance, CSS, required validity, form entries and Automation\n");
+
+	// The label fits the input limit but its escaped markup exceeds the document limit.
+	const UINT length = 2 * 1024 * 1024;
+	large.Attach(SysAllocStringLen(NULL, length));
+	CheckAlloc(large);
+	for(UINT i = 0; i < length; ++i)
+	{
+		static_cast<BSTR>(large)[i] = L'&';
+	}
+	value.bstrVal = large;
+	VerifyShell(HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE) == group->setAttribute(label, value, 0));
+	Check(group->getAttribute(label, 0, &read));
+	VerifyShell(VT_BSTR == read.vt && !lstrcmpW(read.bstrVal, caption));
+	VariantClear(&read);
+	value.bstrVal = literal;
+	VerifyShell(E_ACCESSDENIED == first->setAttribute(label, value, 0));
+	VerifyShell(E_ACCESSDENIED == first->setAttribute(disabled, value, 0));
+	VerifyShell(E_ACCESSDENIED == group->setAttribute(CStackBSTR(L"onclick"), value, 0));
+	VerifyShell(E_ACCESSDENIED == group->setAttribute(CStackBSTR(L"src"), value, 0));
+	VerifyShell(E_ACCESSDENIED == group->removeAttribute(CStackBSTR(L"selected"), 0, &state) && !state);
+	Check(CheckSelectEntry(entries, L"A"));
+	Check(DispatchGroupAttribute(group, label, NULL));
+	VerifyShell(S_OK == group->getAttribute(label, 0, &read) && VT_NULL == read.vt);
+	VerifyShell(S_OK == group->removeAttribute(label, 0, &state) && !state);
+	value.bstrVal = NULL;
+	Check(group->setAttribute(label, value, 0));
+	Check(group->getAttribute(label, 0, &read));
+	VerifyShell(VT_BSTR == read.vt && !SysStringLen(read.bstrVal));
+	VariantClear(&read);
+	value.bstrVal = original;
+	Check(group->setAttribute(label, value, 0));
+	wprintf(L"PASS group attributes Unicode heading, removal, empty value, policy, rollback and retry\n");
+
+Cleanup:
+	VariantClear(&read);
+	return hr;
+}
+
 static HRESULT TestOptionGroups (IOleObject* control, HWND window)
 {
 	static const WCHAR page[] = L"<!doctype html><form id='form'><select id='left' name='color' required>"
-		L"<optgroup id='alpha' label='Same heading'><option value='A' selected>A</option>"
+		L"<optgroup id='alpha' label='Same heading'><option id='primary' value='A' selected>A</option>"
 		L"<option id='second'>B</option></optgroup><option id='third' value='C'>C</option></select></form>"
 		L"<form id='other'><select id='right' multiple name='color'><option selected>R</option></select></form>"
 		L"<select id='full'></select><select id='source'><optgroup id='pair' label='Two'>"
@@ -6634,9 +6766,14 @@ static HRESULT TestOptionGroups (IOleObject* control, HWND window)
 		Check(listener->AddEventListener(events[i], sink, TritonIncludeSynthetic));
 	}
 	Check(focus->focus());
+	Check(CheckGroupAttributes(dom, left, alpha, entries));
+	VerifyShell(HostFocus(document, L"left"));
 	Check(MakeOptionGroup(document, false, &blank));
 	ref.pdispVal = alpha;
 	Check(DispatchGroup(left, blank, ref, false));
+	Check(DispatchGroupAttribute(blank, CStackBSTR(L"label"), CStackBSTR(L"Empty")));
+	Check(DispatchGroupAttribute(blank, CStackBSTR(L"disabled"), CStackBSTR(L"disabled")));
+	VerifyShell(S_OK == left->get_selectedIndex(&n) && !n);
 	Check(blank.QueryInterface(&node));
 	VerifyShell(S_OK == node->get_nextSibling(&result) && result == static_cast<IHTMLDOMNode*>(anchor));
 	result.Release();
@@ -6695,7 +6832,18 @@ static HRESULT TestOptionGroups (IOleObject* control, HWND window)
 	VerifyShell(S_OK == left->get_selectedIndex(&n) && !n);
 	Check(CheckSelectEntry(entries, L"A"));
 	Check(CheckSelectEntry(otherEntries, L"R"));
+	Check(DispatchGroupAttribute(group, CStackBSTR(L"disabled"), NULL));
+	{
+		TStackRef<ITritonFormDataSnapshot> both;
+		Check(otherEntries->GetFormDataSnapshot(NULL, &both));
+		VerifyShell(S_OK == both->get_length(&n) && 3 == n);
+		Check(CheckFormEntry(both, 1, L"color", L"R"));
+		Check(CheckFormEntry(both, 2, L"color", L"X"));
+	}
 	Check(first->put_selected(VARIANT_FALSE));
+	Check(DispatchGroupAttribute(group, CStackBSTR(L"disabled"), CStackBSTR(L"")));
+	VerifyShell(S_OK == first->get_selected(&state) && !state);
+	VerifyShell(S_OK == first->get_defaultSelected(&state) && state);
 	Check(other->reset());
 	VerifyShell(S_OK == first->get_selected(&state) && state);
 	Check(DispatchGroup(right, group, empty, true));
@@ -6706,6 +6854,10 @@ static HRESULT TestOptionGroups (IOleObject* control, HWND window)
 	Check(left->put_selectedIndex(-1));
 	ref.pdispVal = alpha;
 	Check(left->add(group, ref));
+	Check(DispatchGroupAttribute(group, CStackBSTR(L"label"), CStackBSTR(L"Renamed")));
+	Check(DispatchGroupAttribute(group, CStackBSTR(L"disabled"), NULL));
+	VerifyShell(S_OK == left->get_selectedIndex(&n) && -1 == n);
+	Check(DispatchGroupAttribute(group, CStackBSTR(L"disabled"), CStackBSTR(L"true")));
 	VerifyShell(S_OK == left->get_selectedIndex(&n) && -1 == n);
 	Check(FindField(dom, L"first", &retained));
 	VerifyShell(retained == static_cast<IHTMLOptionElement*>(first));
@@ -6729,6 +6881,15 @@ static HRESULT TestOptionGroups (IOleObject* control, HWND window)
 	NavigationKey(window, VK_DOWN);
 	VerifyShell(S_OK == left->get_selectedIndex(&n) && 3 == n);
 	wprintf(L"PASS option group inherited disabling, keyboard, retained options, events, submission, selection and Reset\n");
+	Check(DispatchGroupAttribute(group, CStackBSTR(L"disabled"), NULL));
+	SendMessageW(window, WM_PAINT, 0, 0);
+	NavigationKey(window, VK_HOME);
+	VerifyShell(S_OK == left->get_selectedIndex(&n) && !n);
+	Check(DispatchGroupAttribute(group, CStackBSTR(L"disabled"), CStackBSTR(L"disabled")));
+	VerifyShell(S_OK == left->get_selectedIndex(&n) && !n);
+	NavigationKey(window, VK_DOWN);
+	VerifyShell(S_OK == left->get_selectedIndex(&n) && 2 == n);
+	wprintf(L"PASS group attributes empty and duplicate groups, focus, events, keyboard, multi-select, Reset and no selection\n");
 
 	Check(CheckGroupBoundaries(document, dom));
 	Check(authored->CopyAuthoredMarkup(&after, &markup));
@@ -6738,6 +6899,8 @@ static HRESULT TestOptionGroups (IOleObject* control, HWND window)
 	VerifyShell(S_OK == document->queryCommandEnabled(CStackBSTR(L"Redo"), &state) && !state);
 	Check(loader->LoadHtml(SLP(page), L"about:blank"));
 	PumpHostEvents();
+	VerifyShell(FAILED(group->setAttribute(CStackBSTR(L"label"), empty, 0)));
+	VerifyShell(FAILED(group->removeAttribute(CStackBSTR(L"disabled"), 0, &state)) && !state);
 	VerifyShell(FAILED(left->add(blank, empty)));
 	VerifyShell(FAILED(parent->removeChild(node, &result)) && !result);
 	wprintf(L"PASS option group source, clean state, history, script denial and retired load\n");

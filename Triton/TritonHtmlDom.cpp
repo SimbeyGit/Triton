@@ -5216,6 +5216,7 @@ static HRESULT WriteDomAttribute (CTritonDomArena* arena, GumboNode* node, BSTR 
 	CTritonDomEditScope storage(arena);
 	CTritonDocument::DomEditSnapshot snapshot;
 	bool native = false;
+	const GumboNode* changedSelect = NULL;
 	CStackBSTR validated;
 	CHAR utf8[4096];
 	CTritonDocument* document;
@@ -5252,6 +5253,12 @@ static HRESULT WriteDomAttribute (CTritonDomArena* arena, GumboNode* node, BSTR 
 					Check(TransformInline(InlineReplace, "", "", value, &validated));
 					value = validated;
 				}
+			}
+			else if(ChoiceTag(node, GUMBO_TAG_OPTGROUP) && (!strcmp(utf8, "label") || !strcmp(utf8, "disabled")))
+			{
+				// Only native edits on direct groups may change the owning select this way.
+				CheckIf(!ChoiceTag(node->parent, GUMBO_TAG_SELECT) || !ChoiceContainer(node->parent), E_ACCESSDENIED);
+				changedSelect = node->parent;
 			}
 			else
 			{
@@ -5363,6 +5370,11 @@ static HRESULT WriteDomAttribute (CTritonDomArena* arena, GumboNode* node, BSTR 
 		if(removed)
 		{
 			*removed = VARIANT_TRUE;
+		}
+		if(changedSelect && arena->owner->document == document)
+		{
+			TStackRef<CTritonTextContent> content(document->GetTextContent());
+			NotifyGroupChange(content, changedSelect);
 		}
 	}
 

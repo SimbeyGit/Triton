@@ -522,6 +522,11 @@ HRESULT CTritonTextContent::CopyLiveControl (CTritonTextContent& next, sysint i,
 		{
 			Check(field.name.CopyOverride(oldField.name));
 			Check(field.defaultValue.CopyOverride(oldField.defaultValue));
+			// A heading or disabled-state edit keeps the list scrolled to the same row.
+			if(field.IsListBox() && oldField.IsListBox() && field.choiceRows.Length() == oldField.choiceRows.Length())
+			{
+				field.choiceFirstRow = oldField.choiceFirstRow;
+			}
 			if(oldField.customError)
 			{
 				BSTR message = SysAllocStringLen(oldField.customError, SysStringLen(oldField.customError));

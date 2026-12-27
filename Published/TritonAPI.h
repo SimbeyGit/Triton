@@ -139,7 +139,10 @@ extern __declspec(selectany) const IID IID_ITritonInlineStyle = __uuidof(ITriton
 // Indices count options. Adding a group before a grouped option places it
 // before the containing group. A direct group can also anchor a group.
 // Use IHTMLDOMNode::removeChild on the select to detach a whole group.
-// Group labels and disabled state can be configured before import.
+// Set or remove label and disabled with IHTMLElement::setAttribute and
+// removeAttribute before import or on a direct group of a live select.
+// The presence of disabled disables the group, even with value "false".
+// Selected options retain selection but disabled choices are not submitted.
 
 // Query a text input or textarea. Offsets are UTF-16 code units. The
 // direction is "forward" or "backward". NULL and "none" use forward.
