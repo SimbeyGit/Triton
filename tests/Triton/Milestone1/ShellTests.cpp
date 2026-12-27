@@ -3564,7 +3564,7 @@ public:
 		TStackRef<IHTMLElement2> box;
 		*actions = 0;
 		CheckIf(TritonPhaseTarget != info->phase, E_FAIL);
-		if(TritonEventClippedBoundsChange == info->kind)
+		if(TritonEventClippedBoundsChange == info->kind || TritonEventClippedFragmentsChange == info->kind)
 		{
 			TStackRef<ITritonElementView2> view;
 			TStackRef<IHTMLRect> rect;
@@ -3636,7 +3636,7 @@ static HRESULT TestResizeLifetime (IOleObject* control, HWND child)
 	CheckAlloc(sink);
 	VerifyShell(GetClientRect(child, &rect) && rect.right > 80);
 	Check(panel->get_clientWidth(&before));
-	VerifyShell(E_INVALIDARG == events->AddEventListener(36, sink, TritonIncludeSynthetic));
+	VerifyShell(E_INVALIDARG == events->AddEventListener(37, sink, TritonIncludeSynthetic));
 	Check(events->AddEventListener(TritonEventBoundsChange, sink, TritonIncludeSynthetic));
 	Check(events->AddEventListener(TritonEventResize, sink, TritonIncludeSynthetic));
 	VerifyShell(SetWindowPos(child, NULL, 0, 0, rect.right - 60, rect.bottom, flags));
@@ -3707,7 +3707,7 @@ Cleanup:
 	return hr;
 }
 
-static HRESULT TestClippedBoundsLifetime (IOleObject* control, HWND child)
+static HRESULT TestClippedEventLifetime (IOleObject* control, HWND child, DWORD kind)
 {
 	static const WCHAR page[] = L"<!doctype html><style>body{margin:0}#wide{width:2000px;height:20px}</style>"
 		L"<div id='wide'></div><dialog id='modal'>Modal</dialog>";
@@ -3722,7 +3722,7 @@ static HRESULT TestClippedBoundsLifetime (IOleObject* control, HWND child)
 	TStackRef<CResizeSink> sink;
 	RECT client;
 	LONG narrow;
-	const DWORD kind = TritonEventClippedBoundsChange;
+	PCWSTR label = TritonEventClippedFragmentsChange == kind ? L"fragment event" : L"clip event";
 	const DWORD opt = TritonIncludeSynthetic;
 	const UINT flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
 	Check(control->QueryInterface(&loader));
@@ -3752,7 +3752,7 @@ static HRESULT TestClippedBoundsLifetime (IOleObject* control, HWND child)
 	VerifyShell(SetWindowPos(child, NULL, 0, 0, client.right - 60, client.bottom, flags));
 	PumpHostEvents();
 	VerifyShell(3 == sink->clips && narrow == sink->width && !sink->bounds);
-	wprintf(L"PASS clip event viewport resize, zero area and restore without moving the target\n");
+	wprintf(L"PASS %s viewport resize, zero area and restore without moving the target\n", label);
 
 	Check(modal->ShowModal());
 	VerifyShell(SetWindowPos(child, NULL, 0, 0, client.right, client.bottom, flags));
@@ -3770,7 +3770,7 @@ static HRESULT TestClippedBoundsLifetime (IOleObject* control, HWND child)
 	VerifyShell(SetWindowPos(child, NULL, 0, 0, client.right, client.bottom, flags));
 	PumpHostEvents();
 	VerifyShell(4 == sink->clips && sink->width > narrow && !sink->bounds);
-	wprintf(L"PASS clip event modal exclusion, hidden view drops pending work and observation resumes\n");
+	wprintf(L"PASS %s modal exclusion, hidden view drops pending work and observation resumes\n", label);
 
 	VerifyShell(SetWindowPos(child, NULL, 0, 0, client.right - 60, client.bottom, flags));
 	Check(document->put_designMode(CStackBSTR(L"On")));
@@ -3784,7 +3784,7 @@ static HRESULT TestClippedBoundsLifetime (IOleObject* control, HWND child)
 	Check(loader->LoadHtml(SLP(page), L"about:blank"));
 	PumpHostEvents();
 	VerifyShell(4 == sink->clips);
-	wprintf(L"PASS clip event pending work retired on Design mode and reload\n");
+	wprintf(L"PASS %s pending work retired on Design mode and reload\n", label);
 
 Cleanup:
 	return hr;
@@ -10594,7 +10594,8 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	VerifyShell(srObject->DoVerb(OLEIVERB_UIACTIVATE, NULL, NULL, 0, NULL, NULL) == S_OK);
 	Check(srWindow->GetWindow(&hwndChild));
 	Check(TestResizeLifetime(srObject, hwndChild));
-	Check(TestClippedBoundsLifetime(srObject, hwndChild));
+	Check(TestClippedEventLifetime(srObject, hwndChild, TritonEventClippedBoundsChange));
+	Check(TestClippedEventLifetime(srObject, hwndChild, TritonEventClippedFragmentsChange));
 	Check(TestScrollEventLifetime(srObject, hwndChild));
 	Check(TestWindowScrolling(srObject, hwndChild));
 	Check(TestNearestScroll(srObject, hwndChild));

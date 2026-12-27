@@ -1,7 +1,12 @@
 // Included by TritonInteraction.cpp. Only this adapter translates the host ABI.
+static bool IsClippedEvent (DWORD kind)
+{
+	return TritonEventClippedBoundsChange == kind || TritonEventClippedFragmentsChange == kind;
+}
+
 static bool IsBoundsEvent (DWORD kind)
 {
-	return TritonEventBoundsChange == kind || TritonEventClippedBoundsChange == kind;
+	return TritonEventBoundsChange == kind || IsClippedEvent(kind);
 }
 
 static PCWSTR ElementEventName (DWORD kind)
@@ -46,7 +51,8 @@ static PCWSTR ElementEventName (DWORD kind)
 		{TritonEventScroll, L"scroll"},
 		{TritonEventResize, L"resize"},
 		{TritonEventBoundsChange, L"boundschange"},
-		{TritonEventClippedBoundsChange, L"clippedboundschange"}
+		{TritonEventClippedBoundsChange, L"clippedboundschange"},
+		{TritonEventClippedFragmentsChange, L"clippedfragmentschange"}
 	};
 	for(UINT i = 0; i < ARRAYSIZE(names); ++i)
 	{
@@ -544,24 +550,45 @@ HRESULT CTritonDocument::WatchGeometry (ULONG identity, sysint element, DWORD ki
 	HRESULT hr;
 	bool changed;
 	GeometryWatch watch = {identity, element, kind, 1};
+	GeometrySample sample;
+	sysint insert = m_geometryWatches.Length();
 	for(sysint i = 0; i < m_geometryWatches.Length(); ++i)
 	{
-		if(m_geometryWatches[i].identity == identity && m_geometryWatches[i].kind == kind)
+		GeometryWatch& entry = m_geometryWatches[i];
+		if(entry.identity != identity)
 		{
-			++m_geometryWatches[i].listeners;
+			continue;
+		}
+		if(entry.kind == kind)
+		{
+			++entry.listeners;
 			hr = S_OK;
 			goto Cleanup;
 		}
+		// Keep both clipped reads together so a delivery pass can reuse
+		// one renderer result without retaining lists for bounds alone.
+		if(IsClippedEvent(kind) && IsClippedEvent(entry.kind))
+		{
+			insert = i + 1;
+		}
 	}
 	// The first listener establishes a baseline, even before the first paint.
-	Check(MeasureGeometry(watch, changed));
-	Check(m_geometryWatches.Append(watch));
+	CheckNoTrace(MeasureGeometry(watch, sample, changed));
+	Check(m_geometryWatches.InsertAt(watch, insert));
+	if(insert < m_geometryCursor)
+	{
+		++m_geometryCursor;
+	}
 	if(IsBoundsEvent(kind))
 	{
 		++m_boundsWatches;
 	}
 
 Cleanup:
+	if(FAILED(hr))
+	{
+		ReleaseFragments(watch);
+	}
 	return hr;
 }
 
@@ -583,6 +610,7 @@ VOID CTritonDocument::UnwatchGeometry (ULONG identity, DWORD kind)
 				{
 					m_boundsPending = false;
 				}
+				ReleaseFragments(watch);
 				m_geometryWatches.Remove(i, NULL);
 				if(!m_geometryWatches.Length())
 				{
@@ -602,6 +630,7 @@ VOID CTritonDocument::ResetGeometryBaselines ()
 	m_geometryRounds = 0;
 	for(sysint i = 0; i < m_geometryWatches.Length(); ++i)
 	{
+		ReleaseFragments(m_geometryWatches[i]);
 		m_geometryWatches[i].valid = false;
 	}
 }
@@ -643,10 +672,11 @@ VOID CTritonDocument::DeliverGeometryEvents ()
 	{
 		return;
 	}
-	// Scroll affects both bounds queries. Only layout can change client size.
+	// Scroll affects all bounds and fragment queries. Only layout can change client size.
 	const bool layout = layoutRequested || m_layoutPending;
 	m_layoutPending = false;
 	m_boundsPending = false;
+	GeometrySample sample;
 	const UINT round = m_geometryRounds;
 	m_geometryCursor = 0;
 	while(m_geometryCursor < m_geometryWatches.Length())
@@ -665,7 +695,7 @@ VOID CTritonDocument::DeliverGeometryEvents ()
 		}
 		const sysint element = watch.element;
 		bool changed;
-		if(element < 0 || FAILED(MeasureGeometry(watch, changed)))
+		if(element < 0 || FAILED(MeasureGeometry(watch, sample, changed)))
 		{
 			continue;
 		}

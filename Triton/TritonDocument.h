@@ -192,7 +192,9 @@ private:
 	VOID DeliverScrollEvents ();
 
 	// One baseline per live element and kind, shared by all opted-in sinks.
-	// Layout size and viewport bounds can change independently.
+	// Only fragment listeners retain an ordered list. Bound the combined
+	// storage even if many nested elements cover the same wrapped text.
+	enum { MaxWatchedFragments = 65536 };
 	struct GeometryWatch
 	{
 		ULONG identity;
@@ -203,15 +205,29 @@ private:
 		RECT bounds;
 		bool hasBox;
 		bool valid;
+		RECT* fragments;
+		sysint fragmentCount;
+	};
+	struct GeometrySample
+	{
+		ULONG clippedIdentity;
+		TArray<RECT> rects;
+
+		GeometrySample () : clippedIdentity(0)
+		{
+		}
 	};
 	TArray<GeometryWatch> m_geometryWatches;
+	sysint m_watchedFragments;
 	sysint m_geometryCursor;
 	UINT m_geometryRounds;
 	UINT m_boundsWatches;
 	bool m_layoutPending;
 	bool m_boundsPending;
 	bool GeometryPending () const;
-	HRESULT MeasureGeometry (GeometryWatch& watch, bool& changed);
+	VOID ReleaseFragments (GeometryWatch& watch);
+	HRESULT UpdateFragments (GeometryWatch& watch, const TArray<RECT>& rects, bool& changed);
+	HRESULT MeasureGeometry (GeometryWatch& watch, GeometrySample& sample, bool& changed);
 	HRESULT WatchGeometry (ULONG identity, sysint element, DWORD kind);
 	VOID UnwatchGeometry (ULONG identity, DWORD kind);
 	VOID ResetGeometryBaselines ();

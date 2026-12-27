@@ -6741,9 +6741,59 @@ Cleanup:
 	return hr;
 }
 
-HRESULT CTritonDocument::MeasureGeometry (GeometryWatch& watch, bool& changed)
+VOID CTritonDocument::ReleaseFragments (GeometryWatch& watch)
 {
-	HRESULT hr;
+	Assert(m_watchedFragments >= watch.fragmentCount);
+	m_watchedFragments -= watch.fragmentCount;
+	SafeDeleteArray(watch.fragments);
+	watch.fragmentCount = 0;
+}
+
+HRESULT CTritonDocument::UpdateFragments (GeometryWatch& watch, const TArray<RECT>& rects, bool& changed)
+{
+	HRESULT hr = S_OK;
+	const sysint count = rects.Length();
+	const sysint remaining = MaxWatchedFragments - (m_watchedFragments - watch.fragmentCount);
+	// A failed measurement leaves the last successful baseline intact.
+	CheckIfIgnore(count > remaining, HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA));
+	if(count != watch.fragmentCount)
+	{
+		RECT* replacement = NULL;
+		if(count)
+		{
+			replacement = __new RECT[count];
+			CheckAlloc(replacement);
+		}
+		ReleaseFragments(watch);
+		watch.fragments = replacement;
+		watch.fragmentCount = count;
+		m_watchedFragments += count;
+		changed = watch.valid;
+	}
+	else if(watch.valid)
+	{
+		for(sysint i = 0; i < count; ++i)
+		{
+			if(!EqualRect(&watch.fragments[i], &rects[i]))
+			{
+				changed = true;
+				break;
+			}
+		}
+	}
+	if(count && (!watch.valid || changed))
+	{
+		CopyMemory(watch.fragments, rects.GetItemPtr(0), count * sizeof(RECT));
+	}
+	watch.valid = true;
+
+Cleanup:
+	return hr;
+}
+
+HRESULT CTritonDocument::MeasureGeometry (GeometryWatch& watch, GeometrySample& sample, bool& changed)
+{
+	HRESULT hr = S_OK;
 	changed = false;
 	if(TritonEventResize == watch.kind)
 	{
@@ -6754,21 +6804,33 @@ HRESULT CTritonDocument::MeasureGeometry (GeometryWatch& watch, bool& changed)
 	}
 	else
 	{
-		TArray<RECT> rects;
-		if(TritonEventClippedBoundsChange == watch.kind)
+		TArray<RECT>& rects = sample.rects;
+		if(TritonEventClippedBoundsChange == watch.kind || TritonEventClippedFragmentsChange == watch.kind)
 		{
 			if(!DialogAllowsElement(watch.element))
 			{
 				// The clipped read is unavailable behind a modal. Resume with
 				// a silent baseline instead of reporting the blocked changes.
+				ReleaseFragments(watch);
 				watch.valid = false;
-				hr = S_OK;
+				sample.clippedIdentity = 0;
 				goto Cleanup;
 			}
-			Check(GetClippedClientRects(watch.element, rects));
+			if(sample.clippedIdentity != watch.identity)
+			{
+				sample.clippedIdentity = 0;
+				Check(GetClippedClientRects(watch.element, rects));
+				sample.clippedIdentity = watch.identity;
+			}
+			if(TritonEventClippedFragmentsChange == watch.kind)
+			{
+				hr = UpdateFragments(watch, rects, changed);
+				goto Cleanup;
+			}
 		}
 		else
 		{
+			sample.clippedIdentity = 0;
 			Check(GetElementRects(watch.element, false, rects));
 		}
 		// Clipping discards zero-area fragments. Ordinary bounds retain

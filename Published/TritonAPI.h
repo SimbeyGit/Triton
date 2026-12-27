@@ -293,7 +293,14 @@ enum TritonElementEventKind
 	// empty or nonempty. Movement entirely outside the clip stays silent.
 	// Read once after registration and again in the callback. S_FALSE means
 	// empty. Same direct opt-in, capture and delivery rules as bounds change.
-	TritonEventClippedBoundsChange = 35
+	TritonEventClippedBoundsChange = 35,
+	// Observe ITritonElementView3::GetClippedClientRects. Fires when the
+	// ordered list of integer rectangles changes, even inside an unchanged
+	// union. Read the list after registration and again on delivery.
+	// Same direct TritonIncludeSynthetic opt-in, silent baseline, capture,
+	// coalescing and feedback limit as clipped bounds. Native only.
+	// A document retains at most 65,536 rectangles across observed lists.
+	TritonEventClippedFragmentsChange = 36
 };
 
 enum TritonElementEventOptions

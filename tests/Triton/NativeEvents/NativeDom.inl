@@ -3132,7 +3132,8 @@ static void ReadClippedBounds (CSink* sink, const TritonElementEvent* info)
 	RECT& bounds = *static_cast<RECT*>(sink->context);
 	TStackRef<ITritonElementView2> view;
 	TStackRef<IHTMLRect> rect;
-	REQUIRE(TritonEventClippedBoundsChange == info->kind && TritonPhaseTarget == info->phase);
+	REQUIRE(TritonEventClippedBoundsChange == info->kind || TritonEventClippedFragmentsChange == info->kind);
+	REQUIRE(TritonPhaseTarget == info->phase);
 	REQUIRE(TritonOriginSynthetic == info->origin && !info->state);
 	REQUIRE(S_OK == info->target->QueryInterface(IID_ITritonElementView2, reinterpret_cast<void**>(&view)));
 	HRESULT hr = view->GetClippedClientRect(&rect);
@@ -3314,7 +3315,7 @@ static void VerifyClipEvents (View& view, bool mixed)
 	wprintf(L"PASS clip event pending removal, silent rebind, clean source and history, denied script and teardown\n");
 }
 
-static void VerifyClipScrolling (View& view)
+static void VerifyClipScrolling (View& view, DWORD kind)
 {
 	static const char page[] = "<!doctype html><style>body{margin:0}"
 		"#outer{width:80px;height:70px;overflow:scroll}#pane{width:200px;height:120px;overflow:scroll}"
@@ -3332,7 +3333,7 @@ static void VerifyClipScrolling (View& view)
 	TStackRef<CSink> target;
 	RECT bounds = {0};
 	LONG offset;
-	const DWORD kind = TritonEventClippedBoundsChange;
+	PCWSTR label = TritonEventClippedFragmentsChange == kind ? L"fragment event" : L"clip event";
 	const DWORD opt = TritonIncludeSynthetic;
 	REQUIRE(S_OK == pane.html.QueryInterface(&inner));
 	REQUIRE(S_OK == outer.html.QueryInterface(&scroller));
@@ -3363,7 +3364,7 @@ static void VerifyClipScrolling (View& view)
 	REQUIRE(S_OK == window->scrollTo(0, 0));
 	Pump();
 	REQUIRE(4 == target->count && 20 == bounds.top);
-	wprintf(L"PASS clip event alone tracks fractional, nested and viewport scroll and suppresses opposing offsets\n");
+	wprintf(L"PASS %s alone tracks fractional, nested and viewport scroll and suppresses opposing offsets\n", label);
 
 	row.Remove(kind, target);
 	TStackRef<CSink> again;
@@ -3378,7 +3379,7 @@ static void VerifyClipScrolling (View& view)
 	REQUIRE(S_OK == scroller->put_scrollTop(0));
 	Pump();
 	REQUIRE(9 == again->count && 4 == target->count);
-	wprintf(L"PASS clip event nested pumping, eight feedback rounds and recovery\n");
+	wprintf(L"PASS %s nested pumping, eight feedback rounds and recovery\n", label);
 
 	REQUIRE(S_OK == row.html->insertAdjacentHTML(CStackBSTR(L"beforebegin"), CStackBSTR(L"<div style='height:5px'></div>")));
 	SendMessageW(view.Control(), WM_PAINT, 0, 0);
@@ -3395,7 +3396,7 @@ static void VerifyClipScrolling (View& view)
 	Pump();
 	REQUIRE(5 == target->count && 10 == again->count);
 	view.CheckDenied(0);
-	wprintf(L"PASS clip event follows surviving identity, retires a replaced target and requires explicit registration\n");
+	wprintf(L"PASS %s follows surviving identity, retires a replaced target and requires explicit registration\n", label);
 }
 
 static void CheckFragmentRect (VARIANT& item, LONG left, LONG top, LONG right, LONG bottom)
@@ -3566,8 +3567,259 @@ static void VerifyClipFragmentList (View& view, bool mixed)
 	wprintf(L"PASS clip fragments stale target, replacement and retained snapshots after teardown\n");
 }
 
+static void VerifyFragmentQuota (View& view)
+{
+	// Each of 64 nested spans covers the same 1,024 short lines.
+	// Scale the text into the viewport so no line is clipped away.
+#define TRITON_REPEAT8(x) x x x x x x x x
+	static const char page[] = "<!doctype html><style>body{margin:0}"
+		"#block{font:16px/16px Arial;transform-origin:0 0;transform:scaleY(0.01)}"
+		"#extra,#grow{width:10px;height:10px}#grow{position:fixed;top:0;left:0}#grow.off{display:none}#grow.again{background:green}</style>"
+		"<input id='text'><div id='extra'></div><div id='grow' class='off'></div>"
+		"<div id='block'>" TRITON_REPEAT8(TRITON_REPEAT8("<span>"))
+		"<span id='leaf'>" TRITON_REPEAT8(TRITON_REPEAT8(TRITON_REPEAT8("i<br>i<br>")))
+		"</span>" TRITON_REPEAT8(TRITON_REPEAT8("</span>")) "</div>";
+#undef TRITON_REPEAT8
+	view.Load(SLP(page));
+	Element leaf(view.dom, L"leaf");
+	Element grow(view.dom, L"grow");
+	Element extra(view.dom, L"extra");
+	const DWORD kind = TritonEventClippedFragmentsChange;
+	const DWORD opt = TritonIncludeSynthetic;
+	TStackRef<CSink> sink;
+	TStackRef<CSink> other;
+	TStackRef<CSink> pending;
+	TStackRef<ITritonElementView3> target;
+	TStackRef<IHTMLRectCollection> boxes;
+	TStackRef<IHTMLElement> current(leaf.html);
+	LONG count;
+	sink.Attach(__new CSink);
+	other.Attach(__new CSink);
+	pending.Attach(__new CSink);
+	REQUIRE(S_OK == current.QueryInterface(&target));
+	REQUIRE(S_OK == target->GetClippedClientRects(&boxes));
+	REQUIRE(S_OK == boxes->get_length(&count) && 1024 == count);
+	for(UINT i = 0; i < 64; ++i)
+	{
+		TStackRef<ITritonElementEvents> events;
+		TStackRef<IHTMLElement> parent;
+		REQUIRE(S_OK == current.QueryInterface(&events));
+		REQUIRE(S_OK == events->AddEventListener(kind, sink, opt));
+		REQUIRE(S_OK == current->get_parentElement(&parent) && parent);
+		current.Set(parent);
+	}
+	leaf.Add(kind, other, opt);
+	grow.Add(kind, pending, opt);
+	const HRESULT quota = HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA);
+	REQUIRE(quota == extra.events->AddEventListener(kind, sink, opt));
+	REQUIRE(S_FALSE == extra.events->RemoveEventListener(kind, sink, 0));
+	REQUIRE(S_OK == grow.html->put_className(CStackBSTR(L"on")));
+	SendMessageW(view.Control(), WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(!pending->count);
+	leaf.Remove(kind, sink);
+	REQUIRE(quota == extra.events->AddEventListener(kind, sink, opt));
+	leaf.Remove(kind, other);
+	extra.Add(kind, sink, opt);
+	// Remeasure identical geometry after freeing space. The last valid list was empty.
+	REQUIRE(S_OK == grow.html->put_className(CStackBSTR(L"again")));
+	SendMessageW(view.Control(), WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(1 == pending->count);
+	REQUIRE(!sink->count);
+	view.CheckDenied(0);
+	wprintf(L"PASS fragment event shared baseline quota, failed registration rollback, last removal and measurement recovery\n");
+}
+
+static void ReadObservedFragments (CSink* sink, const TritonElementEvent* info)
+{
+	TStackRef<ITritonElementView3> view;
+	TStackRef<IHTMLRectCollection> boxes;
+	LONG count;
+	REQUIRE(TritonEventClippedFragmentsChange == info->kind && TritonPhaseTarget == info->phase);
+	REQUIRE(TritonOriginSynthetic == info->origin && !info->state);
+	REQUIRE(S_OK == info->target->QueryInterface(IID_ITritonElementView3, reinterpret_cast<void**>(&view)));
+	REQUIRE(S_OK == view->GetClippedClientRects(&boxes) && boxes);
+	REQUIRE(S_OK == boxes->get_length(&count));
+	if(4 == sink->count)
+	{
+		REQUIRE(!count);
+	}
+	else
+	{
+		const bool sliver = 1 == sink->count;
+		REQUIRE(2 == count);
+		ExpectFragment(boxes, 0, 0, 0, 90, sliver ? 33 : 32);
+		ExpectFragment(boxes, 1, 0, 32, sink->count <= 2 ? 4 : 54, sliver ? 33 : 55);
+	}
+	if(5 == sink->count)
+	{
+		// Retire the current watch while the bounds event is still due.
+		static_cast<Element*>(sink->context)->Remove(info->kind, sink);
+	}
+}
+
+static void RestoreFragmentPane (CSink* sink, const TritonElementEvent*)
+{
+	if(1 == sink->count)
+	{
+		Element* pane = static_cast<Element*>(sink->context);
+		REQUIRE(S_OK == pane->html->put_className(CStackBSTR(L"tall")));
+		Pump();
+		REQUIRE(1 == sink->count);
+	}
+}
+
+static void VerifyFragmentEvents (View& view, bool mixed)
+{
+	static const char page[] = "<!doctype html><style>body{margin:0}#outer{height:100px}"
+		"#pane{width:90px;height:32.5px;overflow:hidden}#pane.tall{height:55px}#pane.shut{height:0}"
+		"#lines{width:166px;font:16px/32px Arial;transform:translateY(0.5px)}"
+		"#lines.shift{transform:translateY(0.25px)}#lines.near{transform:translateY(0.375px)}"
+		"#lines.plain{transform:none}</style>"
+		"<div id='outer'><div id='pane'><div id='lines'><span id='words'>MMMMMMMMMMMM i</span></div></div></div>"
+		"<input id='text'><script>var w=document.getElementById('words'),n=0;"
+		"w.addEventListener('clippedfragmentschange',function(){document.getElementById('text').value=String(++n);});"
+		"function tritonCommand(x){if(x==='dispatch'){w.dispatchEvent(new Event('clippedfragmentschange'));}"
+		"else{document.getElementById('lines').className='shift';}}</script>";
+	view.Load(SLP(page), mixed);
+	Element outer(view.dom, L"outer");
+	Element pane(view.dom, L"pane");
+	Element lines(view.dom, L"lines");
+	Element words(view.dom, L"words");
+	HWND child = view.Control();
+	const DWORD kind = TritonEventClippedFragmentsChange;
+	const DWORD opt = TritonIncludeSynthetic;
+	const DWORD capture = opt | TritonCapture;
+	TStackRef<ITritonDocumentEvents> events;
+	TStackRef<CViewCapture> pageSink;
+	TStackRef<CSink> target;
+	TStackRef<CSink> once;
+	TStackRef<CSink> filtered;
+	TStackRef<CSink> parent;
+	TStackRef<CSink> bubble;
+	TStackRef<CSink> bounds;
+	REQUIRE(36 == kind);
+	REQUIRE(S_OK == view.dom.QueryInterface(&events));
+	pageSink.Attach(__new CViewCapture(kind));
+	target.Attach(__new CSink);
+	once.Attach(__new CSink);
+	filtered.Attach(__new CSink);
+	parent.Attach(__new CSink(TritonPreventDefault));
+	bubble.Attach(__new CSink);
+	bounds.Attach(__new CSink);
+	target->during = ReadObservedFragments;
+	target->context = &words;
+	target->target = words.html;
+	REQUIRE(S_OK == events->AddEventListener(TritonScopeWindow, kind, pageSink, capture));
+	REQUIRE(S_OK == events->AddEventListener(TritonScopeDocument, kind, pageSink, capture));
+	words.Add(kind, filtered, TritonOnce);
+	if(!mixed)
+	{
+		REQUIRE(S_OK == lines.html->put_className(CStackBSTR(L"shift")));
+		SendMessageW(child, WM_PAINT, 0, 0);
+		Pump();
+		REQUIRE(!pageSink->count && !filtered->count);
+		REQUIRE(S_OK == lines.html->put_className(CStackBSTR(L"")));
+	}
+
+	words.Add(kind, target, opt);
+	words.Add(kind, once, opt | TritonOnce);
+	REQUIRE(S_FALSE == words.events->AddEventListener(kind, target, opt));
+	outer.Add(kind, parent, capture);
+	outer.Add(kind, bubble, opt);
+	words.Add(TritonEventClippedBoundsChange, bounds, opt);
+	SendMessageW(child, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(!target->count && !bounds->count && !pageSink->count);
+	if(mixed)
+	{
+		Command(view, L"dispatch");
+		Pump();
+		view.CheckValue(L"1");
+		REQUIRE(!once->count && !target->count && !pageSink->count);
+		Command(view, L"shift");
+		SendMessageW(child, WM_PAINT, 0, 0);
+		Pump();
+		REQUIRE(1 == target->count && 1 == once->count && 2 == pageSink->count && !bounds->count);
+		view.CheckValue(L"1");
+		wprintf(L"PASS fragment event native and script dispatch isolated, real script layout change observed\n");
+		return;
+	}
+
+	// One naturally wrapped text run, with no child element to observe.
+	REQUIRE(S_OK == lines.html->put_className(CStackBSTR(L"shift")));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	REQUIRE(!target->count);
+	Pump();
+	REQUIRE(1 == target->count && !bounds->count && 1 == once->count);
+	REQUIRE(1 == parent->count && TritonPhaseCapture == parent->phase && parent->order < target->order);
+	REQUIRE(2 == pageSink->count && !filtered->count && !bubble->count);
+	wprintf(L"PASS fragment event opt-in, duplicate, capture, once, edge contact to positive sliver with fixed union\n");
+
+	// A different positive overlap rounds to exactly the same two rectangles.
+	REQUIRE(S_OK == lines.html->put_className(CStackBSTR(L"near")));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(1 == target->count && !bounds->count);
+	REQUIRE(S_OK == lines.html->put_className(CStackBSTR(L"plain")));
+	REQUIRE(S_OK == pane.html->put_className(CStackBSTR(L"tall")));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(2 == target->count && 1 == bounds->count);
+	REQUIRE(S_OK == words.html->put_innerText(CStackBSTR(L"MMMMMMMMMMMM MMMM")));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(3 == target->count && 1 == bounds->count);
+	REQUIRE(S_OK == words.html->put_innerText(CStackBSTR(L"MMMMMMMMMMMM i")));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	REQUIRE(S_OK == words.html->put_innerText(CStackBSTR(L"MMMMMMMMMMMM MMMM")));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(3 == target->count && 1 == bounds->count);
+	wprintf(L"PASS fragment event interior width change, ordered reads, equal rounded lists and net-zero suppression\n");
+
+	REQUIRE(S_OK == pane.html->put_className(CStackBSTR(L"shut")));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(4 == target->count && 2 == bounds->count);
+	REQUIRE(S_OK == pane.html->put_className(CStackBSTR(L"tall")));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(5 == target->count && 3 == bounds->count);
+	REQUIRE(5 == parent->count && 10 == pageSink->count && 1 == once->count);
+	REQUIRE(!bubble->count && !filtered->count);
+	REQUIRE(S_FALSE == words.events->RemoveEventListener(kind, target, 0));
+	wprintf(L"PASS fragment event empty and restore, self-removal leaves the pending union callback intact\n");
+
+	// Bounds now runs first. Its callback restores the pane before a
+	// fragment event can run. The old empty measurement must be discarded.
+	TStackRef<CSink> restore;
+	restore.Attach(__new CSink);
+	restore->context = &pane;
+	restore->during = RestoreFragmentPane;
+	words.Add(TritonEventClippedBoundsChange, restore, opt);
+	words.Add(kind, target, opt);
+	REQUIRE(S_OK == pane.html->put_className(CStackBSTR(L"shut")));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(2 == restore->count && 5 == bounds->count);
+	REQUIRE(5 == target->count && 10 == pageSink->count);
+	view.CheckDenied(1);
+	wprintf(L"PASS fragment event rechecks layout after a bounds callback, no stale delivery or script engine\n");
+}
+
 static void NativeDom (IClassFactory* factory, bool mixed)
 {
+	if(!mixed)
+	{
+		View quota(factory);
+		VerifyFragmentQuota(quota);
+	}
+	{
+		View watched(factory);
+		VerifyFragmentEvents(watched, mixed);
+	}
 	{
 		View list(factory);
 		VerifyClipFragmentList(list, mixed);
@@ -3579,7 +3831,12 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 	if(!mixed)
 	{
 		View clipScroll(factory);
-		VerifyClipScrolling(clipScroll);
+		VerifyClipScrolling(clipScroll, TritonEventClippedBoundsChange);
+	}
+	if(!mixed)
+	{
+		View fragmentScroll(factory);
+		VerifyClipScrolling(fragmentScroll, TritonEventClippedFragmentsChange);
 	}
 	{
 		View clipped(factory);

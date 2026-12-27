@@ -160,6 +160,7 @@ CTritonDocument::CTritonDocument () :
 	m_elementListeners(NULL),
 	m_retiringListeners(false),
 	m_scrollListeners(0),
+	m_watchedFragments(0),
 	m_geometryCursor(0),
 	m_geometryRounds(0),
 	m_boundsWatches(0),
@@ -183,6 +184,7 @@ CTritonDocument::~CTritonDocument ()
 {
 	Assert(!m_script);
 	Assert(!m_elementListeners);
+	Assert(!m_geometryWatches.Length() && !m_watchedFragments);
 	SafeDelete(m_fragment);
 	ClearDialogs();
 	CancelSpellingAddition();
