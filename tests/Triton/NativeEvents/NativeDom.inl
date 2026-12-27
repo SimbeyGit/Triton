@@ -1822,8 +1822,259 @@ static void VerifyScrollNotifications (View& view, bool mixed)
 	wprintf(L"PASS scroll events discard pending notifications on control teardown\n");
 }
 
+class CDetailsSink : public CBaseUnknown, public ITritonElementEventSink2
+{
+public:
+	UINT count;
+	BOOL before;
+	BOOL after;
+
+	CDetailsSink () : count(0), before(FALSE), after(FALSE)
+	{
+	}
+
+	IMP_BASE_UNKNOWN
+	BEGIN_UNK_MAP
+		UNK_INTERFACE(ITritonElementEventSink)
+		UNK_INTERFACE(ITritonElementEventSink2)
+	END_UNK_MAP
+
+	IFACEMETHODIMP OnElementEvent (const TritonElementEvent*, DWORD*)
+	{
+		return E_UNEXPECTED;
+	}
+
+	IFACEMETHODIMP OnElementEvent2 (const TritonElementEvent* info, const TritonElementEventDetails* details, DWORD*)
+	{
+		REQUIRE(TritonEventToggle == info->kind && TritonPhaseTarget == info->phase);
+		REQUIRE(TritonOriginNative == info->origin && !(info->state & (TritonCancelable | TritonBubbles)));
+		REQUIRE(info->target == info->currentTarget && (details->available & TritonHasToggle));
+		before = details->oldOpen;
+		after = details->newOpen;
+		++count;
+		return S_OK;
+	}
+};
+
+static void CheckDetailsOpen (ITritonHtmlDetailsElement* details, bool expected)
+{
+	TStackRef<IHTMLElement> element;
+	VARIANT_BOOL open;
+	VARIANT attribute = {0};
+	REQUIRE(S_OK == details->get_open(&open) && open == (expected ? VARIANT_TRUE : VARIANT_FALSE));
+	REQUIRE(S_OK == details->QueryInterface(&element));
+	REQUIRE(S_OK == element->getAttribute(CStackBSTR(L"open"), 0, &attribute));
+	REQUIRE(attribute.vt == (expected ? VT_BSTR : VT_NULL));
+	VariantClear(&attribute);
+}
+
+static void CheckDetailsAccessibility (HWND window, bool expanded)
+{
+	TStackRef<IAccessible> root;
+	TStackRef<IDispatch> child;
+	TStackRef<IAccessible> group;
+	VARIANT first = {VT_I4};
+	VARIANT state = {0};
+	first.lVal = 1;
+	SendMessageW(window, WM_PAINT, 0, 0);
+	REQUIRE(S_OK == AccessibleObjectFromWindow(window, static_cast<DWORD>(OBJID_CLIENT), IID_IAccessible,
+		reinterpret_cast<void**>(&root)));
+	// The first details group exposes the summary as its first child.
+	REQUIRE(S_OK == root->get_accChild(first, &child) && child);
+	REQUIRE(S_OK == child.QueryInterface(&group));
+	REQUIRE(S_OK == group->get_accState(first, &state) && VT_I4 == state.vt);
+	REQUIRE((state.lVal & (STATE_SYSTEM_EXPANDED | STATE_SYSTEM_COLLAPSED)) ==
+		(expanded ? STATE_SYSTEM_EXPANDED : STATE_SYSTEM_COLLAPSED));
+	VariantClear(&state);
+}
+
+static void OpenDetails (CSink* sink, const TritonElementEvent*)
+{
+	ITritonHtmlDetailsElement* item = static_cast<ITritonHtmlDetailsElement*>(sink->context);
+	REQUIRE(S_OK == item->put_open(VARIANT_TRUE));
+}
+
+static void DenyDetailsReentry (CSink* sink, const TritonElementEvent*)
+{
+	ITritonHtmlDetailsElement* item = static_cast<ITritonHtmlDetailsElement*>(sink->context);
+	REQUIRE(E_ACCESSDENIED == item->put_open(VARIANT_FALSE));
+}
+
+static void VerifyDetailsState (View& view, bool mixed)
+{
+	static const char page[] = "<!doctype html><details id='a' name='pair' open><summary id='heading'>First</summary>"
+		"<button id='inside' type='button'>Focus</button><div style='height:60px'>A</div></details>"
+		"<details id='b' name='pair' open><summary id='label'>Second</summary>B</details>"
+		"<details id='plain'>No summary</details><div id='command'>Restore</div><input id='text'>"
+		"<dialog id='modal'><details id='peer' name='pair'>Blocked</details>"
+		"<details id='local'>Local</details></dialog>"
+		"<script>function tritonCommand(x){var b=document.getElementById('b');"
+		"if(x==='open')b.open=true;if(x==='close')b.open=false;"
+		"if(x==='click')document.getElementById('command').click();"
+		"document.getElementById('text').value=b.open?'open':'closed';}</script>";
+	view.Load(SLP(page), mixed);
+	Element a(view.dom, L"a");
+	Element b(view.dom, L"b");
+	Element heading(view.dom, L"heading");
+	Element label(view.dom, L"label");
+	Element command(view.dom, L"command");
+	TStackRef<ITritonHtmlDetailsElement> first;
+	TStackRef<ITritonHtmlDetailsElement> second;
+	TStackRef<CDetailsSink> left;
+	TStackRef<CDetailsSink> right;
+	TStackRef<CSink> cancel;
+	TStackRef<CSink> callback;
+	REQUIRE(S_OK == a.html.QueryInterface(&first));
+	REQUIRE(S_OK == b.html.QueryInterface(&second));
+	left.Attach(__new CDetailsSink);
+	right.Attach(__new CDetailsSink);
+	cancel.Attach(__new CSink(TritonPreventDefault));
+	callback.Attach(__new CSink);
+	callback->context = static_cast<ITritonHtmlDetailsElement*>(second);
+	callback->during = mixed ? DenyDetailsReentry : OpenDetails;
+	command.Add(TritonEventClick, callback, TritonIncludeSynthetic);
+	label.Add(TritonEventClick, cancel, TritonIncludeSynthetic);
+	a.Add(TritonEventToggle, left);
+	b.Add(TritonEventToggle, right);
+	// Both have authored open attributes. Only the first is effectively open.
+	CheckDetailsOpen(first, true);
+	CheckDetailsOpen(second, false);
+	if(mixed)
+	{
+		REQUIRE(S_OK == second->put_open(VARIANT_TRUE));
+		Pump();
+		Command(view, L"click");
+		view.CheckValue(L"open");
+		REQUIRE(1 == callback->count && 1 == left->count && 1 == right->count);
+		Command(view, L"close");
+		Pump();
+		CheckDetailsOpen(second, false);
+		Command(view, L"open");
+		Command(view, L"open");
+		Pump();
+		CheckDetailsOpen(second, true);
+		REQUIRE(3 == right->count && !cancel->count);
+		TritonScriptStatus status;
+		REQUIRE(S_OK == view.session->ReadScriptStatus(&status) && 1 == status.scripts && !status.exceptions);
+		wprintf(L"PASS details state shared with authorized JS, repeated setters and denied native reentry\n");
+		return;
+	}
+
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<ITritonAuthoredMarkup> source;
+	TStackRef<IPersistStreamInit> persist;
+	CStackBSTR before;
+	CStackBSTR original;
+	CStackBSTR after;
+	CStackBSTR saved;
+	VARIANT_BOOL enabled;
+	LONG expanded;
+	LONG collapsed;
+	REQUIRE(S_OK == view.dom.QueryInterface(&document));
+	REQUIRE(S_OK == view.dom.QueryInterface(&source));
+	REQUIRE(S_OK == view.dom.QueryInterface(&persist));
+	REQUIRE(S_OK == source->CopyAuthoredMarkup(&before, &original));
+	view.CheckDenied(1);
+	CheckDetailsAccessibility(view.Control(), true);
+	REQUIRE(S_OK == a.html->get_offsetHeight(&expanded));
+	Element inside(view.dom, L"inside");
+	inside.Focus();
+	CheckFieldFocus(document, inside);
+	REQUIRE(S_OK == second->put_open(VARIANT_TRUE));
+	REQUIRE(S_FALSE == second->put_open(VARIANT_TRUE));
+	REQUIRE(S_FALSE == first->put_open(VARIANT_FALSE));
+	CheckDetailsOpen(first, false);
+	CheckDetailsOpen(second, true);
+	CheckFieldFocus(document, heading);
+	REQUIRE(!left->count && !right->count && !cancel->count);
+	REQUIRE(S_OK == a.html->get_offsetHeight(&collapsed) && expanded > collapsed);
+	CheckDetailsAccessibility(view.Control(), false);
+	Pump();
+	REQUIRE(1 == left->count && left->before && !left->after);
+	REQUIRE(1 == right->count && !right->before && right->after);
+	wprintf(L"PASS details state effective group exclusion, layout, summary focus, accessibility and queued toggles\n");
+
+	REQUIRE(S_OK == second->put_open(VARIANT_FALSE));
+	Pump();
+	REQUIRE(S_FALSE == label.html->click() && 1 == cancel->count);
+	CheckDetailsOpen(second, false);
+	REQUIRE(S_OK == command.html->click() && 1 == callback->count);
+	CheckDetailsOpen(second, true);
+	REQUIRE(1 == cancel->count && 2 == right->count);
+	REQUIRE(S_OK == second->put_open(VARIANT_FALSE));
+	REQUIRE(S_OK == second->put_open(VARIANT_TRUE));
+	Pump();
+	REQUIRE(3 == right->count && !right->before && right->after);
+	REQUIRE(S_FALSE == second->put_open(VARIANT_TRUE));
+	Pump();
+	REQUIRE(3 == right->count && 1 == left->count);
+	label.Remove(TritonEventClick, cancel);
+	REQUIRE(S_OK == label.html->click());
+	Pump();
+	CheckDetailsOpen(second, false);
+	REQUIRE(4 == right->count && right->before && !right->after);
+	wprintf(L"PASS details state native callback bypasses summary click, coalescing, no-op and ordinary activation\n");
+
+	Element plain(view.dom, L"plain");
+	Element modal(view.dom, L"modal");
+	Element peer(view.dom, L"peer");
+	Element local(view.dom, L"local");
+	TStackRef<ITritonHtmlDetailsElement> simple;
+	TStackRef<ITritonHtmlDetailsElement> blocked;
+	TStackRef<ITritonHtmlDetailsElement> allowed;
+	TStackRef<ITritonHtmlDialogElement> dialog;
+	TStackRef<CDetailsSink> behind;
+	REQUIRE(S_OK == plain.html.QueryInterface(&simple));
+	REQUIRE(S_OK == modal.html.QueryInterface(&dialog));
+	REQUIRE(S_OK == peer.html.QueryInterface(&blocked));
+	REQUIRE(S_OK == local.html.QueryInterface(&allowed));
+	behind.Attach(__new CDetailsSink);
+	peer.Add(TritonEventToggle, behind);
+	REQUIRE(S_OK == simple->put_open(VARIANT_TRUE));
+	CheckDetailsOpen(simple, true);
+	REQUIRE(S_OK == simple->put_open(VARIANT_FALSE));
+	CheckDetailsOpen(simple, false);
+	REQUIRE(S_OK == second->put_open(VARIANT_TRUE));
+	Pump();
+	REQUIRE(S_OK == dialog->ShowModal());
+	REQUIRE(E_ACCESSDENIED == second->put_open(VARIANT_FALSE));
+	REQUIRE(E_ACCESSDENIED == blocked->put_open(VARIANT_TRUE));
+	CheckDetailsOpen(second, true);
+	CheckDetailsOpen(blocked, false);
+	REQUIRE(S_OK == allowed->put_open(VARIANT_TRUE));
+	CheckDetailsOpen(allowed, true);
+	Pump();
+	REQUIRE(!behind->count && 5 == right->count);
+	REQUIRE(S_OK == dialog->Close(NULL));
+	REQUIRE(S_OK == second->put_open(VARIANT_FALSE));
+	REQUIRE(S_OK == dialog->ShowModal());
+	REQUIRE(S_OK == blocked->put_open(VARIANT_TRUE));
+	Pump();
+	CheckDetailsOpen(blocked, true);
+	REQUIRE(1 == behind->count && 6 == right->count);
+	REQUIRE(S_OK == dialog->Close(NULL));
+	wprintf(L"PASS details state generated label, modal target and atomic rejection of an out-of-scope group change\n");
+
+	VARIANT value = {VT_BSTR};
+	VARIANT_BOOL removed;
+	CStackBSTR name(L"open");
+	REQUIRE(E_ACCESSDENIED == b.html->setAttribute(name, value, 0));
+	REQUIRE(E_ACCESSDENIED == a.html->removeAttribute(name, 0, &removed));
+	REQUIRE(S_OK == source->CopyAuthoredMarkup(&after, &saved));
+	REQUIRE(!lstrcmpW(before, after) && !lstrcmpW(original, saved));
+	REQUIRE(S_FALSE == persist->IsDirty());
+	REQUIRE(S_OK == document->queryCommandEnabled(CStackBSTR(L"Undo"), &enabled) && !enabled);
+	REQUIRE(S_OK == document->queryCommandEnabled(CStackBSTR(L"Redo"), &enabled) && !enabled);
+	view.CheckDenied(1);
+	wprintf(L"PASS details state restricted attribute writes, unchanged authored source, clean history and scripting denied\n");
+}
+
 static void NativeDom (IClassFactory* factory, bool mixed)
 {
+	{
+		View details(factory);
+		VerifyDetailsState(details, mixed);
+	}
 	{
 		View scroll(factory);
 		VerifyScrollNotifications(scroll, mixed);

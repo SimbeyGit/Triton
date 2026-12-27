@@ -279,7 +279,6 @@ private:
 		ITritonProjectionStage* projection = NULL);
 	VOID QueueDisclosureToggle (ULONG identity, bool oldOpen, bool newOpen);
 	VOID ResetDomInteraction ();
-	HRESULT SetDisclosureView (sysint details, bool open);
 	HRESULT PrepareBoundaries (CTritonDocument& next, const TArray<sysint>& mapping, const TritonBoundaryChange* changes,
 		sysint count, sysint moved = -1);
 	HRESULT PrepareFragmentImages (CTritonDomArena* arena, const TArray<GumboInternalNode*>& nodes);
@@ -468,6 +467,7 @@ public:
 	VOID ValidateDomFocus (sysint fallback);
 	sysint DisclosureAt (sysint element, bool text) const;
 	bool IsDisclosureLabel (sysint element) const;
+	HRESULT SetDisclosureView (sysint details, bool open, bool enforceModal = false);
 	HRESULT ActivateDisclosure (sysint label, TritonEventOrigin origin, const TritonMouseInput* mouse = NULL);
 	HRESULT ActivateWindowlessForm (sysint element, TritonEventOrigin origin, const TritonMouseInput* mouse = NULL);
 	VOID DeliverDisclosureToggles ();

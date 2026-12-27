@@ -8567,6 +8567,119 @@ Cleanup:
 	return hr;
 }
 
+static DWORD WINAPI WrongThreadDetails (void* data)
+{
+	ITritonHtmlDetailsElement* details = static_cast<ITritonHtmlDetailsElement*>(data);
+	VARIANT_BOOL open = VARIANT_TRUE;
+	return RPC_E_WRONG_THREAD == details->get_open(&open) && !open &&
+		RPC_E_WRONG_THREAD == details->put_open(VARIANT_TRUE);
+}
+
+static HRESULT TestDetailsState (IOleObject* control, HWND child)
+{
+	static const WCHAR page[] = L"<!doctype html><div id='host'><details id='item'><summary id='label'>Title</summary>"
+		L"Body</details></div><dialog id='prompt'>Prompt</dialog>";
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> dispatch;
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<IHTMLElement> item;
+	TStackRef<IHTMLElement> host;
+	TStackRef<ITritonHtmlDetailsElement> details;
+	TStackRef<ITritonHtmlDialogElement> dialog;
+	TStackRef<IUnknown> elementIdentity;
+	TStackRef<IUnknown> detailsIdentity;
+	VARIANT_BOOL open;
+	HANDLE worker = NULL;
+	DWORD code;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&dom));
+	Check(dispatch.QueryInterface(&document));
+	Check(FindField(dom, L"item", &item));
+	Check(FindField(dom, L"host", &host));
+	VerifyShell(E_NOINTERFACE == item.QueryInterface(&dialog));
+	Check(FindField(dom, L"prompt", &dialog));
+	VerifyShell(E_NOINTERFACE == dialog.QueryInterface(&details));
+	VerifyShell(E_NOINTERFACE == host.QueryInterface(&details));
+	VerifyShell(E_NOINTERFACE == FindField(dom, L"label", &details));
+	Check(item.QueryInterface(&details));
+	Check(item.QueryInterface(&elementIdentity));
+	Check(details.QueryInterface(&detailsIdentity));
+	VerifyShell(elementIdentity == static_cast<IUnknown*>(detailsIdentity));
+	VerifyShell(E_POINTER == details->get_open(NULL));
+	worker = CreateThread(NULL, 0, WrongThreadDetails, static_cast<ITritonHtmlDetailsElement*>(details), 0, NULL);
+	VerifyShell(worker && WAIT_OBJECT_0 == WaitForSingleObject(worker, INFINITE));
+	VerifyShell(GetExitCodeThread(worker, &code) && 1 == code);
+	ShowWindow(child, SW_HIDE);
+	hr = details->put_open(VARIANT_TRUE);
+	ShowWindow(child, SW_SHOWNOACTIVATE);
+	VerifyShell(OLE_E_NOT_INPLACEACTIVE == hr);
+	VerifyShell(S_OK == details->get_open(&open) && !open);
+	Check(dialog->put_open(VARIANT_TRUE));
+	VerifyShell(S_OK == dialog->get_open(&open) && open);
+	VerifyShell(S_OK == dialog->get_modal(&open) && !open);
+	Check(dialog->put_open(VARIANT_FALSE));
+	VerifyShell(S_OK == dialog->get_open(&open) && !open);
+	PumpHostEvents();
+	wprintf(L"PASS details state COM identity, target eligibility, null output, thread, hidden view and dialog isolation\n");
+
+	VerifyShell(S_OK == details->put_open(VARIANT_TRUE));
+	Check(document->put_designMode(CStackBSTR(L"On")));
+	open = VARIANT_TRUE;
+	VerifyShell(FAILED(details->get_open(&open)) && !open);
+	VerifyShell(FAILED(details->put_open(VARIANT_FALSE)));
+	Check(document->put_designMode(CStackBSTR(L"Off")));
+	PumpHostEvents();
+	// A mode switch alone retains disclosure view state, as for a summary
+	// click. Entering Design after a live DOM edit restores authored markup.
+	VerifyShell(S_OK == details->get_open(&open) && open);
+	Check(host->put_className(CStackBSTR(L"live")));
+	Check(document->put_designMode(CStackBSTR(L"On")));
+	Check(document->put_designMode(CStackBSTR(L"Off")));
+	PumpHostEvents();
+	details.Release();
+	Check(FindField(dom, L"item", &details));
+	VerifyShell(S_OK == details->get_open(&open) && !open);
+
+	// The live structural policy excludes details. Use the editor to
+	// remove the node and replace it with a different one of the same ID.
+	host.Release();
+	Check(FindField(dom, L"host", &host));
+	VerifyShell(E_ACCESSDENIED == host->put_innerHTML(NULL));
+	Check(document->put_designMode(CStackBSTR(L"On")));
+	Check(host->put_innerHTML(NULL));
+	Check(host->put_innerHTML(CStackBSTR(L"<details id='item'>Replacement</details>")));
+	Check(document->put_designMode(CStackBSTR(L"Off")));
+	PumpHostEvents();
+	open = VARIANT_TRUE;
+	VerifyShell(FAILED(details->get_open(&open)) && !open);
+	VerifyShell(FAILED(details->put_open(VARIANT_TRUE)));
+	details.Release();
+	Check(FindField(dom, L"item", &details));
+	VerifyShell(S_OK == details->get_open(&open) && !open);
+	wprintf(L"PASS details state removal policy and same-ID replacement disconnect the old interface\n");
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	open = VARIANT_TRUE;
+	VerifyShell(FAILED(details->get_open(&open)) && !open);
+	VerifyShell(FAILED(details->put_open(VARIANT_TRUE)));
+	VerifyShell(!GetModuleHandleW(L"chakra.dll"));
+	wprintf(L"PASS details state Design mode, restored authored state and stale access after navigation\n");
+
+Cleanup:
+	if(worker)
+	{
+		CloseHandle(worker);
+	}
+	return hr;
+}
+
 static DWORD WINAPI WrongThreadValidity (void* data)
 {
 	VARIANT_BOOL eligible = VARIANT_TRUE;
@@ -9597,6 +9710,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	Check(TestOptionLabels(srObject));
 	Check(TestNativeSnapshots(srObject));
 	Check(TestNativeConstraints(srObject, hwndChild));
+	Check(TestDetailsState(srObject, hwndChild));
 	Check(TestNativeValidity(srObject, hwndChild));
 	Check(TestNativeDiscovery(srObject, hwndChild));
 	Check(TestNativeUI(srObject, hwndChild));

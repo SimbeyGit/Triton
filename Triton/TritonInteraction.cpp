@@ -712,9 +712,10 @@ PCSTR CTritonDocument::EffectiveDisclosureOpen (const GumboNode* node) const
 	return attribute ? attribute->value : NULL;
 }
 
-HRESULT CTritonDocument::SetDisclosureView (sysint index, bool open)
+HRESULT CTritonDocument::SetDisclosureView (sysint index, bool open, bool enforceModal)
 {
 	HRESULT hr;
+	TStackRef<CTritonDocument> self(this);
 	TStackRef<CTritonControl> control(m_pControl);
 	TritonDisclosureStates staged;
 	TArray<DisclosureToggle> changes;
@@ -724,6 +725,7 @@ HRESULT CTritonDocument::SetDisclosureView (sysint index, bool open)
 	const ULONG focus = m_pointerState.focused;
 	ULONG focusFallback = disclosure.editId;
 	CheckIf(!control || !control->PresentationWindow(), OLE_E_NOCONNECTION);
+	CheckIf(enforceModal && !DialogAllowsElement(index), E_ACCESSDENIED);
 	CheckIfIgnore(disclosure.disclosureOpen == open, S_FALSE);
 	for(sysint i = 0; i < m_disclosureView.Length(); ++i)
 	{
@@ -742,6 +744,9 @@ HRESULT CTritonDocument::SetDisclosureView (sysint index, bool open)
 			Check(staged.UpdateOrAdd(reinterpret_cast<ULONG_PTR>(entry.node), next, NULL));
 			if(entry.disclosureOpen != next)
 			{
+				// A native write cannot close an open peer behind a modal.
+				// No state has been published and no toggles have been queued.
+				CheckIf(enforceModal && i != index && !DialogAllowsElement(i), E_ACCESSDENIED);
 				DisclosureToggle change = {entry.editId, entry.disclosureOpen, next};
 				Check(changes.Append(change));
 				sysint focused = FindDomIdentity(focus);

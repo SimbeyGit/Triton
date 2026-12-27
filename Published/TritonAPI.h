@@ -540,6 +540,20 @@ interface __declspec(uuid("328B311F-AEB2-4F04-B778-5E378A70030B")) ITritonFormDa
 
 extern __declspec(selectany) const IID IID_ITritonFormDataSource = __uuidof(ITritonFormDataSource);
 
+// Query an HTML <details> element. Calls require a connected element on
+// the owning STA in the active top-level Normal-mode document. Read the
+// effective state, including same-name group exclusion. Setting the current
+// state returns S_FALSE. A change returns S_OK and queues native toggle
+// events without clicking the summary. If a modal blocks the target or
+// an open peer that would close, the entire write returns E_ACCESSDENIED.
+interface __declspec(uuid("CD8FF9E4-1277-4CA5-9749-4AF762FD9AE0")) ITritonHtmlDetailsElement : IUnknown
+{
+	IFACEMETHOD(get_open)(VARIANT_BOOL* value) = 0;
+	IFACEMETHOD(put_open)(VARIANT_BOOL value) = 0;
+};
+
+extern __declspec(selectany) const IID IID_ITritonHtmlDetailsElement = __uuidof(ITritonHtmlDetailsElement);
+
 // Query an HTML dialog element. ShowModal uses the document's top layer and
 // returns immediately. Synchronous beforetoggle and cancel are synthetic and
 // require TritonIncludeSynthetic. Queued toggle and close have native origin.

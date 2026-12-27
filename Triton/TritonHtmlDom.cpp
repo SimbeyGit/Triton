@@ -658,7 +658,8 @@ class CTritonHtmlElement : public CBaseUnknown, public CTritonHtmlElementBase, p
 	public CTritonHTMLFormElementBase, public CTritonHTMLInputElementBase, public CTritonHTMLTextAreaElementBase,
 	public CTritonHTMLSelectElementBase, public CTritonHTMLButtonElementBase, public CTritonHTMLOptionElementBase,
 	public IHTMLOptionElement3,
-	public ITritonElementEvents, public ITritonHtmlDialogElement, public ITritonHtmlFormElement, public ITritonFormDataSource
+	public ITritonElementEvents, public ITritonHtmlDialogElement, public ITritonHtmlDetailsElement,
+	public ITritonHtmlFormElement, public ITritonFormDataSource
 {
 private:
 	friend class CTritonFormCollection;
@@ -791,14 +792,15 @@ private:
 		return hr;
 	}
 
-	HRESULT DialogMode (VARIANT_BOOL* value, UINT minimum)
+	HRESULT ReadOpenState (VARIANT_BOOL* value, UINT minimum)
 	{
 		HRESULT hr;
 		CTritonDocument* document;
 		CheckIf(!value, E_POINTER);
 		*value = VARIANT_FALSE;
 		Check(LiveTarget(&document, false));
-		*value = Entry().dialogMode >= minimum ? VARIANT_TRUE : VARIANT_FALSE;
+		const bool open = IsTritonDetails(m_node) ? Entry().disclosureOpen : Entry().dialogMode >= minimum;
+		*value = open ? VARIANT_TRUE : VARIANT_FALSE;
 
 	Cleanup:
 		return hr;
@@ -955,6 +957,10 @@ public:
 		{
 			UNK_INTERFACE(ITritonHtmlDialogElement)
 		}
+		else if(IsTritonDetails(m_node))
+		{
+			UNK_INTERFACE(ITritonHtmlDetailsElement)
+		}
 		UNK_INTERFACE(IHTMLDOMNode)
 		UNK_INTERFACE(IHTMLDOMNode2)
 		UNK_INTERFACE(ITritonDomBinding)
@@ -1005,17 +1011,32 @@ public:
 
 	IFACEMETHODIMP get_open (VARIANT_BOOL* value)
 	{
-		return DialogMode(value, TritonDialogNonmodal);
+		return ReadOpenState(value, TritonDialogNonmodal);
 	}
 
 	IFACEMETHODIMP put_open (VARIANT_BOOL value)
 	{
-		return DialogCommand(value ? CTritonDocument::ReflectDialogOpen : CTritonDocument::ReflectDialogClosed);
+		HRESULT hr;
+		TStackRef<CTritonHtmlElement> self(this);
+		CTritonDocument* document;
+		Check(LiveTarget(&document, true));
+		if(IsTritonDetails(m_node))
+		{
+			hr = document->SetDisclosureView(m_iElement, value != VARIANT_FALSE, true);
+		}
+		else
+		{
+			hr = document->OperateDialog(Entry().editId, value ? CTritonDocument::ReflectDialogOpen :
+				CTritonDocument::ReflectDialogClosed, NULL, 0, TritonEventSynthetic);
+		}
+
+	Cleanup:
+		return hr;
 	}
 
 	IFACEMETHODIMP get_modal (VARIANT_BOOL* value)
 	{
-		return DialogMode(value, TritonDialogFirstModal);
+		return ReadOpenState(value, TritonDialogFirstModal);
 	}
 
 	IFACEMETHODIMP get_returnValue (BSTR* value)
