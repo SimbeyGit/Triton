@@ -4975,6 +4975,143 @@ static bool ClassItem (ITritonClassList2* list, LONG index, PCWSTR expected)
 	return S_OK == list->item(index, &token) && token && !lstrcmpW(token, expected);
 }
 
+static bool ClassStringIs (IHTMLElement* element, PCWSTR expected)
+{
+	CStackBSTR actual;
+	return S_OK == element->get_className(&actual) && actual && !lstrcmpW(actual, expected);
+}
+
+static HRESULT TestClassBatches (IHTMLDocument3* dom, IHTMLElement* tile, ITritonClassList3* list)
+{
+	HRESULT hr;
+	TStackRef<IUnknown> elementId;
+	TStackRef<IUnknown> listId;
+	TStackRef<ITritonClassList> legacy;
+	CStackBSTR original;
+	CStackBSTR raw(L"row  compact compact");
+	CStackBSTR row(L"row");
+	CStackBSTR compact(L"compact");
+	CStackBSTR ready(L"ready");
+	CStackBSTR confirmed(L"confirmed");
+	CStackBSTR upper(L"Ready");
+	CStackBSTR literal(L"item.a:[b]");
+	CStackBSTR unicode(L"x\x00a0\x2603");
+	CStackBSTR blank(L"");
+	CStackBSTR spaced(L"two words");
+	CStackBSTR embedded(SLP(L"bad\0token"));
+	CStackBSTR surrogate(SLP(L"\xd800"));
+	BSTR existing[] = {compact, row, compact};
+	BSTR additions[] = {ready, confirmed, ready, compact};
+	BSTR others[] = {upper, literal, unicode, upper};
+	BSTR removals[] = {confirmed, literal, ready, ready, compact};
+	BSTR invalid[] = {NULL, blank, spaced, embedded, surrogate};
+	LONG count;
+	Check(tile->QueryInterface(&elementId));
+	Check(list->QueryInterface(&listId));
+	VerifyShell(static_cast<IUnknown*>(elementId) == static_cast<IUnknown*>(listId));
+	Check(list->QueryInterface(&legacy));
+	Check(tile->get_className(&original));
+	Check(tile->put_className(raw));
+	Check(list->AddMany(0, NULL));
+	Check(list->RemoveMany(0, NULL));
+	VerifyShell(E_POINTER == list->AddMany(1, NULL));
+	VerifyShell(E_POINTER == list->RemoveMany(1, NULL));
+	Check(list->AddMany(ARRAYSIZE(existing), existing));
+	Check(list->RemoveMany(ARRAYSIZE(others), others));
+	VerifyShell(ClassStringIs(tile, raw));
+	for(UINT i = 0; i < ARRAYSIZE(invalid); ++i)
+	{
+		BSTR badAdd[] = {ready, ready, invalid[i]};
+		BSTR badRemove[] = {compact, row, invalid[i]};
+		VerifyShell(E_INVALIDARG == list->AddMany(ARRAYSIZE(badAdd), badAdd));
+		VerifyShell(E_INVALIDARG == list->RemoveMany(ARRAYSIZE(badRemove), badRemove));
+		VerifyShell(ClassStringIs(tile, raw));
+	}
+	Check(CheckBoxBounds(dom, L"tile", 0, 40));
+	Check(list->AddMany(ARRAYSIZE(additions), additions));
+	VerifyShell(ClassStringIs(tile, L"row compact ready confirmed"));
+	Check(CheckBoxBounds(dom, L"tile", 0, 120));
+	Check(list->AddMany(ARRAYSIZE(others), others));
+	VerifyShell(S_OK == list->get_length(&count) && 7 == count);
+	VerifyShell(ClassItem(list, 4, upper) && ClassItem(list, 5, literal) && ClassItem(list, 6, unicode));
+	Check(list->RemoveMany(ARRAYSIZE(removals), removals));
+	VerifyShell(ClassStringIs(tile, L"row Ready x\x00a0\x2603"));
+	Check(CheckBoxBounds(dom, L"tile", 0, 40));
+	Check(legacy->Add(ready));
+	VerifyShell(ClassItem(list, 3, ready));
+	Check(tile->put_className(raw));
+	Check(list->RemoveMany(ARRAYSIZE(existing), existing));
+	VerifyShell(ClassStringIs(tile, L""));
+	Check(tile->put_className(original));
+	wprintf(L"PASS class batch identity, validation, no-ops, ordered additions, removals and live layout\n");
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT TestClassBatchLimits (IHTMLElement* tile, ITritonClassList2* live, BSTR first, BSTR full)
+{
+	HRESULT hr;
+	const HRESULT quota = HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA);
+	const HRESULT tooLarge = HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
+	TStackRef<ITritonClassList3> list;
+	CStackBSTR extra(L"extra");
+	CStackBSTR pending(L"pending");
+	CStackBSTR larger(full);
+	CStackBSTR large;
+	BSTR pair[] = {first, extra};
+	BSTR last[] = {pending, extra};
+	BSTR repeated[4097];
+	LONG count;
+	Check(live->QueryInterface(&list));
+	// full holds 4096 distinct names followed by pending. The live
+	// Replace just reduced it to 4096 by merging pending with first.
+	Check(list->RemoveMany(1, pair));
+	VerifyShell(S_OK == live->get_length(&count) && 4095 == count);
+	VerifyShell(quota == list->AddMany(ARRAYSIZE(pair), pair));
+	VerifyShell(S_OK == live->get_length(&count) && 4095 == count);
+	VerifyShell(ClassItem(live, 0, L"\x4e01") && ClassItem(live, 4094, L"\x5dff"));
+	Check(list->AddMany(1, pair));
+	VerifyShell(ClassItem(live, 4095, first));
+	Check(larger.Append(SLP(L" extra")));
+	Check(tile->put_className(larger));
+	Check(list->AddMany(ARRAYSIZE(last), last));
+	VerifyShell(quota == list->RemoveMany(1, last));
+	VerifyShell(ClassStringIs(tile, larger));
+	Check(list->RemoveMany(ARRAYSIZE(last), last));
+	VerifyShell(S_OK == live->get_length(&count) && 4096 == count);
+	VerifyShell(ClassItem(live, 0, first) && ClassItem(live, 4095, L"\x5dff"));
+	for(UINT i = 0; i < ARRAYSIZE(repeated); ++i)
+	{
+		repeated[i] = first;
+	}
+	Check(list->AddMany(4096, repeated));
+	VerifyShell(quota == list->RemoveMany(ARRAYSIZE(repeated), repeated));
+	VerifyShell(ClassItem(live, 0, first));
+	wprintf(L"PASS class batch argument limit, atomic 4095 overflow and 4098 to 4096 recovery\n");
+
+	// Repeated input counts against the request budget. One such token
+	// fits the request but is too large when escaped into live markup.
+	Check(tile->put_className(first));
+	large.Attach(SysAllocStringLen(NULL, 2 * 1024 * 1024));
+	CheckAlloc(large);
+	for(UINT i = 0; i < large.Length(); ++i)
+	{
+		large[i] = L'&';
+	}
+	BSTR oversized[] = {large, large, large, large, extra};
+	BSTR escaped[] = {extra, large};
+	VerifyShell(tooLarge == list->RemoveMany(ARRAYSIZE(oversized), oversized));
+	VerifyShell(tooLarge == list->AddMany(ARRAYSIZE(escaped), escaped));
+	VerifyShell(ClassStringIs(tile, first));
+	Check(list->AddMany(ARRAYSIZE(last), last));
+	VerifyShell(ClassItem(live, 1, pending) && ClassItem(live, 2, extra));
+	wprintf(L"PASS class batch aggregate input, escaped output rollback and retry\n");
+
+Cleanup:
+	return hr;
+}
+
 static HRESULT TestClassList2 (IHTMLDocument3* dom, IHTMLElement* tile, ITritonClassList2* list)
 {
 	HRESULT hr;
@@ -5281,6 +5418,7 @@ static HRESULT TestStyleLimits (IHTMLDocument2* document, IHTMLDocument3* dom, I
 	VerifyShell(S_OK == live->Replace(pending, first, &present) && present);
 	VerifyShell(S_OK == live->get_length(&count) && 4096 == count);
 	Check(CheckBoxBounds(dom, L"tile", 0, 40));
+	Check(TestClassBatchLimits(tile, live, first, tokens));
 	Check(tile->put_className(original));
 	wprintf(L"PASS class list detached replacement at capacity, quota rejection and live recovery\n");
 	Check(classes->Remove(first));
@@ -5318,6 +5456,7 @@ struct StyleThreadCheck
 {
 	ITritonClassList* classes;
 	ITritonClassList2* list;
+	ITritonClassList3* batch;
 	ITritonInlineStyle* declarations;
 };
 
@@ -5331,7 +5470,10 @@ static DWORD WINAPI WrongThreadStyle (void* data)
 	VARIANT_BOOL replaced = VARIANT_TRUE;
 	LONG length = 1;
 	LONG count = 1;
-	return RPC_E_WRONG_THREAD == test.classes->Contains(token, &present) && !present &&
+	BSTR tokens[] = {token, name};
+	return RPC_E_WRONG_THREAD == test.batch->AddMany(ARRAYSIZE(tokens), tokens) &&
+		RPC_E_WRONG_THREAD == test.batch->RemoveMany(0, NULL) &&
+		RPC_E_WRONG_THREAD == test.classes->Contains(token, &present) && !present &&
 		RPC_E_WRONG_THREAD == test.classes->Add(token) &&
 		RPC_E_WRONG_THREAD == test.list->get_length(&length) && !length &&
 		RPC_E_WRONG_THREAD == test.list->item(0, &result) && !result &&
@@ -5373,6 +5515,8 @@ static HRESULT TestNativeStyle (IOleObject* control)
 	LONG count;
 	VARIANT_BOOL state;
 	TStackRef<ITritonClassList2> list;
+	TStackRef<ITritonClassList3> batch;
+	BSTR tokens[] = {active, width};
 	StyleThreadCheck test;
 	HANDLE worker = NULL;
 	DWORD code;
@@ -5395,6 +5539,9 @@ static HRESULT TestNativeStyle (IOleObject* control)
 	Check(style.QueryInterface(&declarations));
 	VerifyShell(E_NOINTERFACE == style.QueryInterface(&list));
 	Check(classes.QueryInterface(&list));
+	VerifyShell(E_NOINTERFACE == style.QueryInterface(&batch));
+	Check(list.QueryInterface(&batch));
+	test.batch = batch;
 	test.classes = classes;
 	test.list = list;
 	test.declarations = declarations;
@@ -5402,6 +5549,7 @@ static HRESULT TestNativeStyle (IOleObject* control)
 	VerifyShell(worker && WAIT_OBJECT_0 == WaitForSingleObject(worker, INFINITE));
 	VerifyShell(GetExitCodeThread(worker, &code) && 1 == code);
 	Check(TestStyleLimits(mode, dom, tile, list));
+	Check(TestClassBatches(dom, tile, batch));
 	Check(TestClassList2(dom, tile, list));
 	Check(TestClassList(dom, tile, classes));
 	Check(TestInlineDeclarations(dom, style, declarations));
@@ -5430,6 +5578,8 @@ static HRESULT TestNativeStyle (IOleObject* control)
 	PumpHostEvents();
 	state = VARIANT_TRUE;
 	count = 1;
+	VerifyShell(FAILED(batch->AddMany(0, NULL)));
+	VerifyShell(FAILED(batch->RemoveMany(ARRAYSIZE(tokens), tokens)));
 	VerifyShell(FAILED(classes->Toggle(active, NULL, &state)) && !state);
 	VerifyShell(FAILED(classes->Contains(active, &state)) && !state);
 	state = VARIANT_TRUE;

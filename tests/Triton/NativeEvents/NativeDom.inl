@@ -160,6 +160,93 @@ static void VerifyClassList (View& view, bool mixed)
 	wprintf(L"PASS class list native capture, token order and script authorization\n");
 }
 
+static void ChangeClassesDuringClick (CSink* sink, const TritonElementEvent*)
+{
+	ITritonClassList3* list = static_cast<ITritonClassList3*>(sink->context);
+	CStackBSTR ready(L"ready");
+	CStackBSTR confirmed(L"confirmed");
+	CStackBSTR draft(L"draft");
+	CStackBSTR row(L"row");
+	BSTR add[] = {ready, confirmed};
+	BSTR remove[] = {draft, confirmed};
+	if(1 == sink->count)
+	{
+		REQUIRE(S_OK == list->RemoveMany(ARRAYSIZE(remove), remove));
+		REQUIRE(S_OK == list->AddMany(ARRAYSIZE(add), add));
+	}
+	else
+	{
+		BSTR blocked[] = {draft, row};
+		REQUIRE(E_ACCESSDENIED == list->AddMany(ARRAYSIZE(blocked), blocked));
+		REQUIRE(E_ACCESSDENIED == list->RemoveMany(ARRAYSIZE(add), add));
+	}
+}
+
+static void VerifyClassBatches (View& view, bool mixed)
+{
+	Element line(view.dom, L"line");
+	Element host(view.dom, L"markup");
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLDocument2> fragment;
+	TStackRef<IHTMLDOMNode> root;
+	TStackRef<IHTMLDOMNode> parent;
+	TStackRef<IHTMLDOMNode> node;
+	TStackRef<IHTMLDOMNode> result;
+	TStackRef<IHTMLElement> item;
+	TStackRef<ITritonClassList3> list;
+	TStackRef<CSink> sink;
+	CStackBSTR row(L"row");
+	CStackBSTR pending(L"pending");
+	CStackBSTR draft(L"draft");
+	CStackBSTR flag(L"flag");
+	CStackBSTR name;
+	BSTR initial[] = {row, pending};
+	BSTR staged[] = {draft, flag};
+	BSTR remove[] = {pending, flag};
+	VARIANT missing = {0};
+	REQUIRE(S_OK == view.dom.QueryInterface(&document));
+	REQUIRE(S_OK == document->createElement(CStackBSTR(L"div"), &item));
+	REQUIRE(S_OK == item.QueryInterface(&list));
+	REQUIRE(S_OK == list->RemoveMany(ARRAYSIZE(initial), initial));
+	REQUIRE(S_OK == item->getAttribute(CStackBSTR(L"class"), 0, &missing) && VT_NULL == missing.vt);
+	REQUIRE(S_OK == item->put_id(CStackBSTR(L"batchRow")));
+	REQUIRE(S_OK == list->AddMany(ARRAYSIZE(initial), initial));
+	REQUIRE(S_OK == item.QueryInterface(&node));
+	REQUIRE(S_OK == view.dom->createDocumentFragment(&fragment));
+	REQUIRE(S_OK == fragment.QueryInterface(&root));
+	REQUIRE(S_OK == root->appendChild(node, &result));
+	result.Release();
+	REQUIRE(S_OK == list->AddMany(ARRAYSIZE(staged), staged));
+	REQUIRE(S_OK == list->RemoveMany(ARRAYSIZE(remove), remove));
+	REQUIRE(S_OK == host.html.QueryInterface(&parent));
+	REQUIRE(S_OK == parent->appendChild(root, &result));
+	result.Release();
+	REQUIRE(S_OK == item->get_className(&name) && !lstrcmpW(name, L"row draft"));
+	name.Clear();
+	sink.Attach(__new CSink);
+	sink->during = ChangeClassesDuringClick;
+	sink->context = static_cast<ITritonClassList3*>(list);
+	line.Add(TritonEventClick, sink, TritonIncludeSynthetic);
+	REQUIRE(S_OK == line.html->click() && 1 == sink->count);
+	REQUIRE(S_OK == item->get_className(&name) && !lstrcmpW(name, L"row ready confirmed"));
+	if(mixed)
+	{
+		Command(view, L"batch");
+		REQUIRE(2 == sink->count);
+		view.CheckValue(L"batched");
+		REQUIRE(S_OK == view.text->put_value(CStackBSTR(L"initial")));
+		name.Clear();
+		REQUIRE(S_OK == list->item(2, &name) && !lstrcmpW(name, L"seen"));
+	}
+	else
+	{
+		view.CheckDenied(1);
+	}
+	line.Remove(TritonEventClick, sink);
+	REQUIRE(S_OK == parent->removeChild(node, &result));
+	wprintf(L"PASS class batch detached and staged edits, retained list, native callback and script boundaries\n");
+}
+
 static void VerifyStyle (View& view)
 {
 	Element line(view.dom, L"line");
@@ -1076,6 +1163,9 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	TStackRef<ITritonClassList2> list;
 	REQUIRE(S_OK == output.html.QueryInterface(&classes));
 	REQUIRE(S_OK == classes.QueryInterface(&list));
+	TStackRef<ITritonClassList3> batch;
+	BSTR tokens[] = {value};
+	REQUIRE(S_OK == list.QueryInterface(&batch));
 	TStackRef<ITritonAttributeSource> attributes;
 	TStackRef<ITritonAttributeNameSnapshot> savedNames;
 	TStackRef<ITritonAttributeNameSnapshot> blockedNames;
@@ -1214,6 +1304,8 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	REQUIRE(FAILED(rules->put_minLength(2)));
 	REQUIRE(FAILED(style->put_display(CStackBSTR(L"none"))));
 	REQUIRE(FAILED(classes->Add(value)));
+	REQUIRE(FAILED(batch->AddMany(ARRAYSIZE(tokens), tokens)));
+	REQUIRE(FAILED(batch->RemoveMany(0, NULL)));
 	VARIANT_BOOL replaced = VARIANT_TRUE;
 	REQUIRE(FAILED(list->get_length(&entries)) && !entries);
 	REQUIRE(FAILED(list->item(0, &message)) && !message);
@@ -1238,6 +1330,10 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	VariantClear(&tab);
 	after.Clear();
 	REQUIRE(S_OK == restored.html->get_innerText(&after) && !lstrcmpW(after, L"authored"));
+	batch.Release();
+	REQUIRE(S_OK == restored.html.QueryInterface(&batch));
+	REQUIRE(FAILED(batch->AddMany(ARRAYSIZE(tokens), tokens)));
+	REQUIRE(FAILED(batch->RemoveMany(ARRAYSIZE(tokens), tokens)));
 	REQUIRE(S_OK == restored.html->put_className(value));
 	REQUIRE(S_OK == persist->IsDirty());
 	VARIANT_BOOL done;
@@ -1280,6 +1376,9 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 		"tokens.className===peer.className&&peer.className==='a next b c'?'ordered':'wrong';"
 		"c.replace('next','done');});"
 		"function tritonCommand(x){"
+		"if(x==='batch'){var item=document.getElementById('batchRow');line.click();"
+		"document.getElementById('text').value=item.className==='row ready confirmed'?'batched':'wrong';"
+		"item.classList.remove('ready','confirmed');item.classList.add('done','seen');return;}"
 		"if(x==='groups'){var group=document.querySelector('#sizes > optgroup');"
 		"var member=document.querySelector('#sizes > optgroup > option');"
 		"try{member.setAttribute('label','Script');}catch(err){}"
@@ -1346,6 +1445,7 @@ static void NativeDom (IClassFactory* factory, bool mixed)
 	VerifyOptionGroups(view, mixed);
 	VerifyAttributeNames(view, mixed);
 	VerifyClassList(view, mixed);
+	VerifyClassBatches(view, mixed);
 	VerifyPageKeys(view, mixed);
 	VerifyNativeMotion(view, mixed);
 	VerifyPageInterop(view, mixed);

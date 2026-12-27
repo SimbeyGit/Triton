@@ -702,8 +702,10 @@ private:
 	// The element's own get_length serves IHTMLFormElement and
 	// IHTMLSelectElement. Give the tokens a separate vtable while
 	// keeping the element's controlling IUnknown and lifetime.
-	class CClassList : public ITritonClassList2
+	class CClassList : public ITritonClassList3
 	{
+		HRESULT CheckWriteAccess ();
+		HRESULT ChangeMany (ULONG count, BSTR const* tokens, bool add);
 		HRESULT ReadToken (BSTR token, CStackBSTR& classes, bool& found, bool write);
 		HRESULT Enumerate (LONG* count, LONG index, BSTR* token);
 		HRESULT Commit (BSTR classes, BSTR oldToken, BSTR newToken);
@@ -733,6 +735,8 @@ private:
 		IFACEMETHOD(get_length)(LONG* count);
 		IFACEMETHOD(item)(LONG index, BSTR* token);
 		IFACEMETHOD(Replace)(BSTR oldToken, BSTR newToken, VARIANT_BOOL* replaced);
+		IFACEMETHOD(AddMany)(ULONG count, BSTR const* tokens);
+		IFACEMETHOD(RemoveMany)(ULONG count, BSTR const* tokens);
 	} m_classes;
 
 	HRESULT FindBySelector (BSTR selector, IHTMLElement** result, CTritonDocument::ElementQuery mode);
@@ -931,6 +935,7 @@ public:
 			UNK_INTERFACE(ITritonAttributeSource)
 			UNK_EXPOSE_OBJECT(IID_ITritonClassList, static_cast<ITritonClassList*>(&m_classes))
 			UNK_EXPOSE_OBJECT(IID_ITritonClassList2, static_cast<ITritonClassList2*>(&m_classes))
+			UNK_EXPOSE_OBJECT(IID_ITritonClassList3, static_cast<ITritonClassList3*>(&m_classes))
 		}
 		if(Entry().iField >= 0 && Entry().iOption < 0)
 		{
@@ -3856,6 +3861,8 @@ Cleanup:
 	return hr;
 }
 
+enum { MaxClassTokens = 4096 };
+
 static bool ClassTokenSpace (WCHAR ch)
 {
 	return L' ' == ch || L'\t' == ch || L'\n' == ch || L'\r' == ch || L'\f' == ch;
@@ -3890,6 +3897,16 @@ Cleanup:
 	return hr;
 }
 
+HRESULT CTritonHtmlElement::CClassList::CheckWriteAccess ()
+{
+	HRESULT hr = S_OK;
+	CheckIf(!element->m_arena->owner->document->CanWriteNativeDom() || element->m_arena->Basic() ||
+		GUMBO_NAMESPACE_HTML != element->m_node->v.element.tag_namespace, E_ACCESSDENIED);
+
+Cleanup:
+	return hr;
+}
+
 HRESULT CTritonHtmlElement::CClassList::ReadToken (BSTR token, CStackBSTR& classes, bool& found, bool write)
 {
 	HRESULT hr;
@@ -3901,8 +3918,7 @@ HRESULT CTritonHtmlElement::CClassList::ReadToken (BSTR token, CStackBSTR& class
 	length = SysStringLen(token);
 	if(write)
 	{
-		CheckIf(!element->m_arena->owner->document->CanWriteNativeDom() || element->m_arena->Basic() ||
-			GUMBO_NAMESPACE_HTML != element->m_node->v.element.tag_namespace, E_ACCESSDENIED);
+		Check(CheckWriteAccess());
 	}
 	Check(element->get_className(&classes));
 	cursor = classes;
@@ -3920,7 +3936,7 @@ Cleanup:
 	return hr;
 }
 
-// Spans borrow the private className copy and the optional replacement
+// Spans borrow the private className copy and the input BSTRs
 // until this call finishes. No token list survives a change to the DOM.
 struct TritonClassToken
 {
@@ -3928,7 +3944,8 @@ struct TritonClassToken
 	UINT length;
 };
 
-static HRESULT CollectClassTokens (BSTR classes, BSTR oldToken, BSTR newToken, TArray<TritonClassToken>& ordered)
+static HRESULT CollectClassTokens (BSTR classes, BSTR oldToken, BSTR newToken,
+	TArray<TritonClassToken>& ordered, const TNamedMapW<bool>* removed = NULL)
 {
 	HRESULT hr = S_OK;
 	TNamedMapW<bool> seen;
@@ -3941,6 +3958,10 @@ static HRESULT CollectClassTokens (BSTR classes, BSTR oldToken, BSTR newToken, T
 		if(*cursor)
 		{
 			*cursor++ = 0;
+		}
+		if(removed && removed->HasItem(start))
+		{
+			continue;
 		}
 		// Substitution before deduplication keeps whichever position
 		// appeared first, even when the new token is already present.
@@ -3956,7 +3977,7 @@ static HRESULT CollectClassTokens (BSTR classes, BSTR oldToken, BSTR newToken, T
 		}
 		if(!seen.HasItem(token.text))
 		{
-			CheckIf(ordered.Length() >= 4096, HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA));
+			CheckIf(ordered.Length() >= MaxClassTokens, HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA));
 			Check(seen.Add(token.text, true));
 			Check(ordered.Append(token));
 		}
@@ -3965,7 +3986,7 @@ static HRESULT CollectClassTokens (BSTR classes, BSTR oldToken, BSTR newToken, T
 	{
 		// Toggle already checked that the appended token was absent.
 		TritonClassToken token = {newToken, SysStringLen(newToken)};
-		CheckIf(ordered.Length() >= 4096, HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA));
+		CheckIf(ordered.Length() >= MaxClassTokens, HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA));
 		Check(ordered.Append(token));
 	}
 
@@ -4017,14 +4038,12 @@ IFACEMETHODIMP CTritonHtmlElement::CClassList::item (LONG index, BSTR* token)
 	return Enumerate(NULL, index, token);
 }
 
-HRESULT CTritonHtmlElement::CClassList::Commit (BSTR classes, BSTR oldToken, BSTR newToken)
+static HRESULT WriteClassTokens (IHTMLElement* element, const TArray<TritonClassToken>& ordered)
 {
 	HRESULT hr;
-	TArray<TritonClassToken> ordered;
 	CStackBSTR changed;
 	UINT length = 0;
 	UINT used = 0;
-	Check(CollectClassTokens(classes, oldToken, newToken, ordered));
 	for(sysint i = 0; i < ordered.Length(); ++i)
 	{
 		length += ordered[i].length + (i ? 1 : 0);
@@ -4045,6 +4064,98 @@ HRESULT CTritonHtmlElement::CClassList::Commit (BSTR classes, BSTR oldToken, BST
 
 Cleanup:
 	return hr;
+}
+
+HRESULT CTritonHtmlElement::CClassList::Commit (BSTR classes, BSTR oldToken, BSTR newToken)
+{
+	HRESULT hr;
+	TArray<TritonClassToken> ordered;
+	Check(CollectClassTokens(classes, oldToken, newToken, ordered));
+	hr = WriteClassTokens(element, ordered);
+
+Cleanup:
+	return hr;
+}
+
+// Decide membership before normalizing or enforcing the result quota.
+// Even an over-limit raw className can have a no-op or a valid reduction.
+static bool ClassBatchChanges (BSTR classes, TNamedMapW<bool>& requested, bool add)
+{
+	PWSTR cursor = classes;
+	PWSTR start;
+	while(NextClassToken(cursor, start))
+	{
+		WCHAR separator = *cursor;
+		*cursor = 0;
+		if(add)
+		{
+			// Leave only the missing names for the ordered append below.
+			requested.Remove(start, NULL);
+		}
+		else if(requested.HasItem(start))
+		{
+			*cursor = separator;
+			return true;
+		}
+		*cursor = separator;
+	}
+	return add && requested.Length() > 0;
+}
+
+HRESULT CTritonHtmlElement::CClassList::ChangeMany (ULONG count, BSTR const* tokens, bool add)
+{
+	HRESULT hr;
+	TStackRef<CTritonHtmlElement> self(element);
+	TNamedMapW<bool> requested;
+	TArray<TritonClassToken> ordered;
+	CStackBSTR classes;
+	UINT remaining = TRITON_MAX_INPUT_BYTES;
+	Check(element->CheckQueryAccess());
+	Check(CheckWriteAccess());
+	CheckIfIgnore(!count, S_OK);
+	CheckIf(!tokens, E_POINTER);
+	CheckIf(count > MaxClassTokens, HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA));
+	for(ULONG i = 0; i < count; ++i)
+	{
+		CheckIf(SysStringByteLen(tokens[i]) % sizeof(WCHAR), E_INVALIDARG);
+		UINT length = SysStringLen(tokens[i]);
+		CheckIf(length > remaining, HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
+		remaining -= length;
+		Check(ValidateClassToken(tokens[i]));
+		if(!requested.HasItem(tokens[i]))
+		{
+			Check(requested.Add(tokens[i], true));
+		}
+	}
+	Check(element->get_className(&classes));
+	CheckIfIgnore(!ClassBatchChanges(classes, requested, add), S_OK);
+	Check(CollectClassTokens(classes, NULL, NULL, ordered, add ? NULL : &requested));
+	if(add)
+	{
+		for(ULONG i = 0; i < count; ++i)
+		{
+			if(S_OK == requested.Remove(tokens[i], NULL))
+			{
+				TritonClassToken token = {tokens[i], SysStringLen(tokens[i])};
+				CheckIf(ordered.Length() >= MaxClassTokens, HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA));
+				Check(ordered.Append(token));
+			}
+		}
+	}
+	hr = WriteClassTokens(element, ordered);
+
+Cleanup:
+	return hr;
+}
+
+IFACEMETHODIMP CTritonHtmlElement::CClassList::AddMany (ULONG count, BSTR const* tokens)
+{
+	return ChangeMany(count, tokens, true);
+}
+
+IFACEMETHODIMP CTritonHtmlElement::CClassList::RemoveMany (ULONG count, BSTR const* tokens)
+{
+	return ChangeMany(count, tokens, false);
 }
 
 IFACEMETHODIMP CTritonHtmlElement::CClassList::Contains (BSTR token, VARIANT_BOOL* present)

@@ -112,6 +112,22 @@ interface __declspec(uuid("E7EE7099-63E4-45C8-9B23-D31967A2EDC6")) ITritonClassL
 
 extern __declspec(selectany) const IID IID_ITritonClassList2 = __uuidof(ITritonClassList2);
 
+// Query an HTML element for this optional extension. Each call validates
+// all tokens before one live edit. Additions append in argument order and
+// removals exclude all matches before the 4096 distinct-token limit applies.
+// No membership change preserves the original attribute exactly.
+// The caller owns the array and BSTRs. Zero count accepts NULL. Otherwise
+// a NULL array returns E_POINTER and an invalid token returns E_INVALIDARG.
+// Limit each call to 4096 arguments (ERROR_NOT_ENOUGH_QUOTA) and 8 Mi
+// UTF-16 code units in total (ERROR_FILE_TOO_LARGE), including duplicates.
+interface __declspec(uuid("32D2F49C-1E0E-4509-9525-7457E583FD57")) ITritonClassList3 : ITritonClassList2
+{
+	IFACEMETHOD(AddMany)(ULONG count, BSTR const* tokens) = 0;
+	IFACEMETHOD(RemoveMany)(ULONG count, BSTR const* tokens) = 0;
+};
+
+extern __declspec(selectany) const IID IID_ITritonClassList3 = __uuidof(ITritonClassList3);
+
 // Ordinary elements in a Normal mode fragment accept validated inline edits
 // through IHTMLStyle and ITritonInlineStyle. Raw style attribute writes remain
 // restricted there. A retained style object follows its element on insertion.
