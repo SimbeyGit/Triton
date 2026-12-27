@@ -659,7 +659,7 @@ class CTritonHtmlElement : public CBaseUnknown, public CTritonHtmlElementBase, p
 	public CTritonHTMLFormElementBase, public CTritonHTMLInputElementBase, public CTritonHTMLTextAreaElementBase,
 	public CTritonHTMLSelectElementBase, public CTritonHTMLButtonElementBase, public CTritonHTMLOptionElementBase,
 	public IHTMLOptionElement3,
-	public ITritonElementEvents, public ITritonElementView2, public ITritonHtmlDialogElement, public ITritonHtmlDetailsElement,
+	public ITritonElementEvents, public ITritonElementView3, public ITritonHtmlDialogElement, public ITritonHtmlDetailsElement,
 	public ITritonHtmlFormElement, public ITritonFormDataSource2
 {
 private:
@@ -872,6 +872,7 @@ public:
 	IFACEMETHOD(scrollIntoView)(VARIANT top);
 	IFACEMETHOD(ScrollIntoViewNearest)();
 	IFACEMETHOD(GetClippedClientRect)(IHTMLRect** result);
+	IFACEMETHOD(GetClippedClientRects)(IHTMLRectCollection** result);
 	IFACEMETHOD(put_scrollLeft)(LONG value);
 	IFACEMETHOD(put_scrollTop)(LONG value);
 	IFACEMETHOD(get_scrollLeft)(LONG* value);
@@ -936,6 +937,7 @@ public:
 		UNK_INTERFACE(ITritonElementEvents)
 		UNK_INTERFACE(ITritonElementView)
 		UNK_INTERFACE(ITritonElementView2)
+		UNK_INTERFACE(ITritonElementView3)
 		UNK_INTERFACE(IElementSelector)
 		UNK_INTERFACE(ITritonElementMatcher)
 		if(GUMBO_NAMESPACE_HTML == Entry().nameSpace)
@@ -6837,6 +6839,26 @@ IFACEMETHODIMP CTritonHtmlElement::GetClippedClientRect (IHTMLRect** result)
 	CheckIfIgnore(!rects.Length(), S_FALSE);
 	*result = __new CTritonHtmlRect(UnionGeometry(rects));
 	CheckAlloc(*result);
+
+Cleanup:
+	return hr;
+}
+
+IFACEMETHODIMP CTritonHtmlElement::GetClippedClientRects (IHTMLRectCollection** result)
+{
+	HRESULT hr;
+	CTritonDocument* document;
+	TStackRef<CTritonRectCollection> collection;
+	CheckIf(!result, E_POINTER);
+	*result = NULL;
+	Check(LiveTarget(&document, false));
+	collection.Attach(__new CTritonRectCollection);
+	CheckAlloc(collection);
+	Check(document->GetClippedClientRects(m_iElement, collection->rects));
+	// The renderer can return S_FALSE for an empty clip. A valid collection
+	// read still succeeds and returns a snapshot with zero entries.
+	*result = collection.Detach();
+	hr = S_OK;
 
 Cleanup:
 	return hr;

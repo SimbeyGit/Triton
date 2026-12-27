@@ -2964,6 +2964,12 @@ static void ExpectEmptyClip (ITritonElementView2* target)
 {
 	IHTMLRect* rect = reinterpret_cast<IHTMLRect*>(1);
 	REQUIRE(S_FALSE == target->GetClippedClientRect(&rect) && !rect);
+	TStackRef<ITritonElementView3> view;
+	TStackRef<IHTMLRectCollection> boxes;
+	LONG count;
+	REQUIRE(S_OK == target->QueryInterface(IID_ITritonElementView3, reinterpret_cast<void**>(&view)));
+	REQUIRE(S_OK == view->GetClippedClientRects(&boxes) && boxes);
+	REQUIRE(S_OK == boxes->get_length(&count) && !count);
 }
 
 static void VerifyClippedFragments (View& view)
@@ -3017,6 +3023,7 @@ static void VerifyClippedFragments (View& view)
 	REQUIRE(S_OK == bounds->get_left(&value) && value < 0);
 	REQUIRE(S_OK == bounds->get_right(&value) && value > 20);
 	ExpectEmptyClip(lines);
+	wprintf(L"PASS clip fragments empty collection for zero area, absent boxes and gap-only intersection\n");
 	REQUIRE(S_OK == scroller->get_scrollLeft(&value) && 80 == value);
 	REQUIRE(S_OK == scroller->get_scrollTop(&value) && 40 == value);
 	view.CheckDenied(0);
@@ -3391,8 +3398,180 @@ static void VerifyClipScrolling (View& view)
 	wprintf(L"PASS clip event follows surviving identity, retires a replaced target and requires explicit registration\n");
 }
 
+static void CheckFragmentRect (VARIANT& item, LONG left, LONG top, LONG right, LONG bottom)
+{
+	TStackRef<IHTMLRect> rect;
+	LONG value;
+	REQUIRE(VT_DISPATCH == item.vt && item.pdispVal);
+	REQUIRE(S_OK == item.pdispVal->QueryInterface(IID_IHTMLRect, reinterpret_cast<void**>(&rect)));
+	VariantClear(&item);
+	REQUIRE(S_OK == rect->get_left(&value) && left == value);
+	REQUIRE(S_OK == rect->get_top(&value) && top == value);
+	REQUIRE(S_OK == rect->get_right(&value) && right == value);
+	REQUIRE(S_OK == rect->get_bottom(&value) && bottom == value);
+	// Mutating a returned rectangle must leave subsequent reads intact.
+	REQUIRE(S_OK == rect->put_right(999));
+}
+
+static void ExpectFragment (IHTMLRectCollection* collection, LONG at, LONG left, LONG top, LONG right, LONG bottom)
+{
+	VARIANT index = {0};
+	VARIANT item = {0};
+	index.vt = VT_I4;
+	index.lVal = at;
+	REQUIRE(S_OK == collection->item(&index, &item));
+	CheckFragmentRect(item, left, top, right, bottom);
+}
+
+static void ReadClipFragments (CSink*, const TritonElementEvent* info)
+{
+	TStackRef<ITritonElementView3> target;
+	TStackRef<IHTMLRectCollection> boxes;
+	LONG count;
+	REQUIRE(TritonEventClippedBoundsChange == info->kind && TritonPhaseTarget == info->phase);
+	REQUIRE(S_OK == info->target->QueryInterface(IID_ITritonElementView3, reinterpret_cast<void**>(&target)));
+	REQUIRE(S_OK == target->GetClippedClientRects(&boxes) && boxes);
+	REQUIRE(S_OK == boxes->get_length(&count) && 2 == count);
+	ExpectFragment(boxes, 0, 0, 0, 90, 32);
+	ExpectFragment(boxes, 1, 0, 32, 4, 55);
+	ExpectClip(target, 0, 0, 90, 55);
+}
+
+static void CheckFragmentEnumeration (IHTMLRectCollection* boxes)
+{
+	TStackRef<IUnknown> unknown;
+	TStackRef<IEnumVARIANT> enumerator;
+	VARIANT index = {0};
+	VARIANT item = {0};
+	ULONG fetched;
+	index.vt = VT_I4;
+	index.lVal = -1;
+	REQUIRE(DISP_E_BADINDEX == boxes->item(&index, &item) && VT_EMPTY == item.vt);
+	index.lVal = 2;
+	REQUIRE(DISP_E_BADINDEX == boxes->item(&index, &item) && VT_EMPTY == item.vt);
+	REQUIRE(S_OK == boxes->get__newEnum(&unknown));
+	REQUIRE(S_OK == unknown.QueryInterface(&enumerator));
+	REQUIRE(S_OK == enumerator->Next(1, &item, &fetched) && 1 == fetched);
+	CheckFragmentRect(item, 0, 0, 90, 32);
+	REQUIRE(S_OK == enumerator->Next(1, &item, &fetched) && 1 == fetched);
+	CheckFragmentRect(item, 0, 32, 4, 55);
+	REQUIRE(S_FALSE == enumerator->Next(1, &item, &fetched) && !fetched);
+	REQUIRE(S_OK == enumerator->Reset());
+	REQUIRE(S_OK == enumerator->Skip(1));
+	REQUIRE(S_OK == enumerator->Next(1, &item, NULL));
+	CheckFragmentRect(item, 0, 32, 4, 55);
+}
+
+static void VerifyClipFragmentList (View& view, bool mixed)
+{
+	static const char page[] = "<!doctype html><style>body{margin:0}"
+		"#pane{width:90px;height:32.5px;overflow:hidden}#pane.tall{height:55px}"
+		"#lines{width:230px;font:16px/32px Arial;transform:translateY(0.5px)}"
+		"#lines.shift{transform:translateY(0.25px)}#lines.plain{transform:none}</style>"
+		"<div id='pane'><div id='lines'><span id='words'>MMMMMMMMMMMM<br><span id='second'>i</span></span></div></div>"
+		"<input id='text'><script>function tritonCommand(x){var w=document.getElementById('words');"
+		"if(typeof w.GetClippedClientRects==='undefined')"
+		"document.getElementById('text').value=String(w.getClientRects().length);}</script>";
+	view.Load(SLP(page), mixed);
+	Element pane(view.dom, L"pane");
+	Element lines(view.dom, L"lines");
+	Element words(view.dom, L"words");
+	Element second(view.dom, L"second");
+	TStackRef<ITritonElementView3> target;
+	TStackRef<IHTMLElement2> element;
+	TStackRef<IHTMLRectCollection> first;
+	LONG count;
+	REQUIRE(S_OK == words.html.QueryInterface(&target));
+	REQUIRE(S_OK == words.html.QueryInterface(&element));
+	REQUIRE(S_OK == target->GetClippedClientRects(&first) && first);
+	REQUIRE(S_OK == first->get_length(&count) && 1 == count);
+	ExpectFragment(first, 0, 0, 0, 90, 33);
+	if(mixed)
+	{
+		Command(view, L"read");
+		view.CheckValue(L"2");
+		wprintf(L"PASS clip fragments typed COM only, authorized script still reads two unclipped lines\n");
+		return;
+	}
+
+	TStackRef<CSink> sink;
+	sink.Attach(__new CSink);
+	sink->during = ReadClipFragments;
+	words.Add(TritonEventClippedBoundsChange, sink, TritonIncludeSynthetic);
+	// Public rounded fragments and clipped union agree in both states.
+	// The second line first touches the edge, then enters by 0.25 px.
+	for(UINT step = 0; step < 2; ++step)
+	{
+		TStackRef<IHTMLRectCollection> raw;
+		TStackRef<IHTMLRectCollection> clipped;
+		if(step)
+		{
+			REQUIRE(S_OK == lines.html->put_className(CStackBSTR(L"shift")));
+		}
+		REQUIRE(S_OK == element->getClientRects(&raw) && raw);
+		REQUIRE(S_OK == raw->get_length(&count) && 2 == count);
+		ExpectFragment(raw, 0, 0, 0, 160, 33);
+		ExpectFragment(raw, 1, 0, 32, 4, 65);
+		ExpectClip(target, 0, 0, 90, 33);
+		REQUIRE(S_OK == target->GetClippedClientRects(&clipped) && clipped);
+		REQUIRE(S_OK == clipped->get_length(&count) && count == (step ? 2 : 1));
+		ExpectFragment(clipped, 0, 0, 0, 90, 33);
+		if(step)
+		{
+			ExpectFragment(clipped, 1, 0, 32, 4, 33);
+		}
+		Pump();
+		REQUIRE(!sink->count);
+	}
+	wprintf(L"PASS clip fragments fractional edge excludes touching line and retains positive sliver with identical union\n");
+
+	REQUIRE(S_OK == lines.html->put_className(CStackBSTR(L"plain")));
+	REQUIRE(S_OK == pane.html->put_className(CStackBSTR(L"tall")));
+	SendMessageW(view.Control(), WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(1 == sink->count);
+	TStackRef<IHTMLRectCollection> saved;
+	REQUIRE(S_OK == target->GetClippedClientRects(&saved) && saved);
+	REQUIRE(S_OK == saved->get_length(&count) && 2 == count);
+	CheckFragmentEnumeration(saved);
+	wprintf(L"PASS clip fragments callback read, union, ordered indexing, bad indices, enumeration and independent rectangles\n");
+
+	REQUIRE(S_OK == second.html->put_innerText(CStackBSTR(L"MMMM")));
+	TStackRef<IHTMLRectCollection> edited;
+	REQUIRE(S_OK == target->GetClippedClientRects(&edited) && edited);
+	REQUIRE(S_OK == edited->get_length(&count) && 2 == count);
+	ExpectFragment(edited, 1, 0, 32, 54, 55);
+	ExpectFragment(saved, 1, 0, 32, 4, 55);
+	ExpectClip(target, 0, 0, 90, 55);
+	Pump();
+	REQUIRE(1 == sink->count);
+	view.CheckDenied(1);
+	wprintf(L"PASS clip fragments live text edit with stable clipped bounds, silent reads and no script engine\n");
+
+	REQUIRE(S_OK == pane.html->put_innerHTML(CStackBSTR(L"<div id='words' style='height:8px'></div>")));
+	IHTMLRectCollection* failed = reinterpret_cast<IHTMLRectCollection*>(1);
+	REQUIRE(FAILED(target->GetClippedClientRects(&failed)) && !failed);
+	Element replacement(view.dom, L"words");
+	TStackRef<ITritonElementView3> fresh;
+	REQUIRE(S_OK == replacement.html.QueryInterface(&fresh));
+	edited.Release();
+	REQUIRE(S_OK == fresh->GetClippedClientRects(&edited) && edited);
+	ExpectFragment(edited, 0, 0, 0, 90, 8);
+	view.Close();
+	failed = reinterpret_cast<IHTMLRectCollection*>(1);
+	REQUIRE(FAILED(fresh->GetClippedClientRects(&failed)) && !failed);
+	REQUIRE(S_OK == first->get_length(&count) && 1 == count);
+	ExpectFragment(first, 0, 0, 0, 90, 33);
+	CheckFragmentEnumeration(saved);
+	wprintf(L"PASS clip fragments stale target, replacement and retained snapshots after teardown\n");
+}
+
 static void NativeDom (IClassFactory* factory, bool mixed)
 {
+	{
+		View list(factory);
+		VerifyClipFragmentList(list, mixed);
+	}
 	{
 		View clipEvents(factory);
 		VerifyClipEvents(clipEvents, mixed);

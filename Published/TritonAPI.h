@@ -83,6 +83,19 @@ interface __declspec(uuid("E12864F7-A066-4BB2-9F08-0C384973AAD9")) ITritonElemen
 
 extern __declspec(selectany) const IID IID_ITritonElementView2 = __uuidof(ITritonElementView2);
 
+// Same live element, thread and modal restrictions as ITritonElementView2.
+// Return the individual boxes used by GetClippedClientRect in client rect
+// order. Each fragment is clipped before rounding outwards to CSS pixels.
+// S_OK returns a caller-owned snapshot, empty if no positive area remains.
+// Fragment changes inside an unchanged union do not trigger a clipped
+// bounds notification.
+interface __declspec(uuid("46170DFF-3DE4-4DD3-8210-BAB751A4555F")) ITritonElementView3 : ITritonElementView2
+{
+	IFACEMETHOD(GetClippedClientRects)(IHTMLRectCollection** result) = 0;
+};
+
+extern __declspec(selectany) const IID IID_ITritonElementView3 = __uuidof(ITritonElementView3);
+
 // Snapshot of stored HTML attribute names in DOM order. Read on the creating
 // STA, even after edits or reload. item returns a caller-owned BSTR, empty
 // for an index outside the zero-based range. Free it with SysFreeString.

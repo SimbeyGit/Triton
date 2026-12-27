@@ -3883,11 +3883,35 @@ Cleanup:
 	return hr;
 }
 
+static HRESULT CheckSingleClip (IHTMLRectCollection* fragments, LONG left, LONG top, LONG right, LONG bottom)
+{
+	HRESULT hr;
+	LONG value;
+	VARIANT index = {0};
+	VARIANT item = {0};
+	TStackRef<IHTMLRect> rect;
+	VerifyShell(fragments && S_OK == fragments->get_length(&value) && 1 == value);
+	index.vt = VT_I4;
+	Check(fragments->item(&index, &item));
+	VerifyShell(VT_DISPATCH == item.vt && item.pdispVal);
+	Check(item.pdispVal->QueryInterface(IID_IHTMLRect, reinterpret_cast<void**>(&rect)));
+	VerifyShell(S_OK == rect->get_left(&value) && left == value);
+	VerifyShell(S_OK == rect->get_top(&value) && top == value);
+	VerifyShell(S_OK == rect->get_right(&value) && right == value);
+	VerifyShell(S_OK == rect->get_bottom(&value) && bottom == value);
+
+Cleanup:
+	VariantClear(&item);
+	return hr;
+}
+
 static DWORD WINAPI WrongThreadClip (void* data)
 {
-	ITritonElementView2* target = static_cast<ITritonElementView2*>(data);
+	ITritonElementView3* target = static_cast<ITritonElementView3*>(data);
 	IHTMLRect* rect = reinterpret_cast<IHTMLRect*>(1);
-	return RPC_E_WRONG_THREAD == target->GetClippedClientRect(&rect) && !rect;
+	IHTMLRectCollection* fragments = reinterpret_cast<IHTMLRectCollection*>(1);
+	return RPC_E_WRONG_THREAD == target->GetClippedClientRect(&rect) && !rect &&
+		RPC_E_WRONG_THREAD == target->GetClippedClientRects(&fragments) && !fragments;
 }
 
 static HRESULT TestClippedClientRect (IOleObject* control, HWND child)
@@ -3912,8 +3936,13 @@ static HRESULT TestClippedClientRect (IOleObject* control, HWND child)
 	TStackRef<IHTMLElement2> root;
 	TStackRef<ITritonElementView> original;
 	TStackRef<ITritonElementView2> target;
-	TStackRef<ITritonElementView2> pin;
-	TStackRef<ITritonElementView2> inside;
+	TStackRef<ITritonElementView3> fragments;
+	TStackRef<ITritonElementView3> pin;
+	TStackRef<ITritonElementView3> inside;
+	TStackRef<IHTMLRectCollection> snapshot;
+	TStackRef<IHTMLRectCollection> current;
+	IHTMLRectCollection* rejected = reinterpret_cast<IHTMLRectCollection*>(1);
+	HRESULT clipHr;
 	TStackRef<ITritonHtmlDialogElement> modal;
 	TStackRef<IUnknown> identity;
 	TStackRef<IUnknown> viewIdentity;
@@ -3945,20 +3974,36 @@ static HRESULT TestClippedClientRect (IOleObject* control, HWND child)
 	VerifyShell(identity == static_cast<IUnknown*>(viewIdentity));
 	VerifyShell(DISP_E_UNKNOWNNAME == item->GetIDsOfNames(IID_NULL, &name, 1, LOCALE_USER_DEFAULT, &id));
 	VerifyShell(E_POINTER == target->GetClippedClientRect(NULL));
-	worker = CreateThread(NULL, 0, WrongThreadClip, static_cast<ITritonElementView2*>(target), 0, NULL);
+	VerifyShell(E_NOINTERFACE == dom.QueryInterface(&fragments));
+	Check(target.QueryInterface(&fragments));
+	viewIdentity.Release();
+	Check(fragments.QueryInterface(&viewIdentity));
+	VerifyShell(identity == static_cast<IUnknown*>(viewIdentity));
+	name = L"GetClippedClientRects";
+	VerifyShell(DISP_E_UNKNOWNNAME == item->GetIDsOfNames(IID_NULL, &name, 1, LOCALE_USER_DEFAULT, &id));
+	VerifyShell(E_POINTER == fragments->GetClippedClientRects(NULL));
+	worker = CreateThread(NULL, 0, WrongThreadClip, static_cast<ITritonElementView3*>(fragments), 0, NULL);
 	VerifyShell(worker && WAIT_OBJECT_0 == WaitForSingleObject(worker, INFINITE));
 	VerifyShell(GetExitCodeThread(worker, &code) && 1 == code);
 	ShowWindow(child, SW_HIDE);
 	hr = target->GetClippedClientRect(&failed);
+	clipHr = fragments->GetClippedClientRects(&rejected);
 	ShowWindow(child, SW_SHOWNOACTIVATE);
 	VerifyShell(OLE_E_NOT_INPLACEACTIVE == hr && !failed);
 	wprintf(L"PASS clipped rect typed interface identity, null output, owning thread and hidden view\n");
 
+	VerifyShell(OLE_E_NOT_INPLACEACTIVE == clipHr && !rejected);
+	wprintf(L"PASS clip fragments typed COM identity, null output, wrong thread and hidden view\n");
 	Check(modal->ShowModal());
 	failed = reinterpret_cast<IHTMLRect*>(1);
 	VerifyShell(E_ACCESSDENIED == target->GetClippedClientRect(&failed) && !failed);
 	VerifyShell(S_OK == inside->GetClippedClientRect(&rect) && rect);
 	rect.Release();
+	rejected = reinterpret_cast<IHTMLRectCollection*>(1);
+	VerifyShell(E_ACCESSDENIED == fragments->GetClippedClientRects(&rejected) && !rejected);
+	VerifyShell(S_OK == inside->GetClippedClientRects(&current) && current);
+	VerifyShell(S_OK == current->get_length(&edge) && edge > 0);
+	current.Release();
 	Check(modal->Close(NULL));
 	PumpHostEvents();
 	// The outer clip supplies the right edge and the inner clip the bottom.
@@ -3968,11 +4013,16 @@ static HRESULT TestClippedClientRect (IOleObject* control, HWND child)
 	VerifyShell(S_OK == rect->get_top(&edge) && 80 == edge);
 	VerifyShell(S_OK == rect->get_bottom(&edge) && 100 == edge);
 	rect.Release();
+	VerifyShell(S_OK == fragments->GetClippedClientRects(&snapshot));
+	Check(CheckSingleClip(snapshot, 105, 80, 130, 100));
 	Check(window->scrollTo(0, 90));
 	VerifyShell(S_OK == target->GetClippedClientRect(&rect) && rect);
 	VerifyShell(S_OK == rect->get_top(&edge) && 0 == edge);
 	VerifyShell(S_OK == rect->get_bottom(&edge) && 10 == edge);
 	rect.Release();
+	VerifyShell(S_OK == fragments->GetClippedClientRects(&current));
+	Check(CheckSingleClip(current, 105, 0, 130, 10));
+	current.Release();
 	Check(window->scrollTo(0, 100));
 	failed = reinterpret_cast<IHTMLRect*>(1);
 	VerifyShell(S_FALSE == target->GetClippedClientRect(&failed) && !failed);
@@ -3981,18 +4031,30 @@ static HRESULT TestClippedClientRect (IOleObject* control, HWND child)
 	VerifyShell(S_OK == rect->get_top(&edge) && 0 == edge);
 	VerifyShell(S_OK == rect->get_right(&edge) && 52 == edge);
 	VerifyShell(S_OK == rect->get_bottom(&edge) && 11 == edge);
+	VerifyShell(S_OK == fragments->GetClippedClientRects(&current) && current);
+	VerifyShell(S_OK == current->get_length(&edge) && !edge);
+	current.Release();
+	VerifyShell(S_OK == pin->GetClippedClientRects(&current));
+	Check(CheckSingleClip(current, 0, 0, 52, 11));
+	wprintf(L"PASS clip fragments modal scope, nested panes, viewport clipping and fixed target\n");
 	Check(CheckScrollOffset(root, 0, 100));
 	wprintf(L"PASS clipped rect modal scope, nested clips, viewport edge and fixed target\n");
 
 	Check(document->put_designMode(CStackBSTR(L"On")));
 	failed = reinterpret_cast<IHTMLRect*>(1);
 	VerifyShell(FAILED(target->GetClippedClientRect(&failed)) && !failed);
+	rejected = reinterpret_cast<IHTMLRectCollection*>(1);
+	VerifyShell(FAILED(fragments->GetClippedClientRects(&rejected)) && !rejected);
 	Check(document->put_designMode(CStackBSTR(L"Off")));
 	Check(loader->LoadHtml(SLP(page), L"about:blank"));
 	PumpHostEvents();
 	failed = reinterpret_cast<IHTMLRect*>(1);
 	VerifyShell(FAILED(target->GetClippedClientRect(&failed)) && !failed);
+	rejected = reinterpret_cast<IHTMLRectCollection*>(1);
+	VerifyShell(FAILED(fragments->GetClippedClientRects(&rejected)) && !rejected);
 	VerifyShell(S_OK == rect->get_right(&edge) && 52 == edge);
+	Check(CheckSingleClip(snapshot, 105, 80, 130, 100));
+	wprintf(L"PASS clip fragments Design mode, stale target and retained snapshot after scrolling and reload\n");
 	wprintf(L"PASS clipped rect Design mode, stale binding and independent snapshot after reload\n");
 
 Cleanup:
