@@ -3120,8 +3120,288 @@ static void VerifyClippedAnchor (View& view, bool mixed)
 	wprintf(L"PASS clipped rect replacement, explicit rebinding and teardown\n");
 }
 
+static void ReadClippedBounds (CSink* sink, const TritonElementEvent* info)
+{
+	RECT& bounds = *static_cast<RECT*>(sink->context);
+	TStackRef<ITritonElementView2> view;
+	TStackRef<IHTMLRect> rect;
+	REQUIRE(TritonEventClippedBoundsChange == info->kind && TritonPhaseTarget == info->phase);
+	REQUIRE(TritonOriginSynthetic == info->origin && !info->state);
+	REQUIRE(S_OK == info->target->QueryInterface(IID_ITritonElementView2, reinterpret_cast<void**>(&view)));
+	HRESULT hr = view->GetClippedClientRect(&rect);
+	if(S_FALSE == hr)
+	{
+		REQUIRE(!rect);
+		SetRectEmpty(&bounds);
+	}
+	else
+	{
+		REQUIRE(S_OK == hr && rect);
+		REQUIRE(S_OK == rect->get_left(&bounds.left));
+		REQUIRE(S_OK == rect->get_top(&bounds.top));
+		REQUIRE(S_OK == rect->get_right(&bounds.right));
+		REQUIRE(S_OK == rect->get_bottom(&bounds.bottom));
+		REQUIRE(!IsRectEmpty(&bounds));
+	}
+}
+
+static void VerifyClipEvents (View& view, bool mixed)
+{
+	static const char page[] = "<!doctype html><style>body{margin:0}#outer{height:140px}"
+		"#pane{width:200px;height:120px;overflow:scroll}"
+		"#pane.part{height:66px;overflow:hidden}#pane.cut{height:55px;overflow:hidden}"
+		"#pane.open{height:55px;overflow:visible}#row{width:80px;height:12px}"
+		"#row.shift{transform:translateY(4px)}#row.wide{width:90px}</style>"
+		"<div id='outer'><div id='pane'><div style='height:60px'></div><div id='row'></div></div></div>"
+		"<input id='text'><script>var row=document.getElementById('row'),n=0;"
+		"row.addEventListener('clippedboundschange',function(){document.getElementById('text').value=String(++n);});"
+		"function tritonCommand(x){if(x==='dispatch'){row.dispatchEvent(new Event('clippedboundschange'));}"
+		"else{document.getElementById('pane').className='part';}}</script>";
+	view.Load(SLP(page), mixed);
+	Element outer(view.dom, L"outer");
+	Element pane(view.dom, L"pane");
+	Element row(view.dom, L"row");
+	Element text(view.dom, L"text");
+	HWND hwnd = view.Control();
+	const DWORD kind = TritonEventClippedBoundsChange;
+	const DWORD opt = TritonIncludeSynthetic;
+	const DWORD capture = opt | TritonCapture;
+	RECT bounds = {0};
+	TStackRef<ITritonDocumentEvents> events;
+	TStackRef<CViewCapture> pageSink;
+	TStackRef<CSink> target;
+	TStackRef<CSink> once;
+	TStackRef<CSink> filtered;
+	TStackRef<CSink> parent;
+	TStackRef<CSink> bubble;
+	TStackRef<CSink> raw;
+	TStackRef<CSink> resize;
+	REQUIRE(35 == kind);
+	REQUIRE(S_OK == view.dom.QueryInterface(&events));
+	pageSink.Attach(__new CViewCapture(kind));
+	target.Attach(__new CSink);
+	once.Attach(__new CSink);
+	filtered.Attach(__new CSink);
+	parent.Attach(__new CSink(TritonPreventDefault));
+	bubble.Attach(__new CSink);
+	raw.Attach(__new CSink);
+	resize.Attach(__new CSink);
+	target->target = row.html;
+	target->context = &bounds;
+	target->during = ReadClippedBounds;
+	REQUIRE(S_OK == events->AddEventListener(TritonScopeWindow, kind, pageSink, capture));
+	REQUIRE(S_OK == events->AddEventListener(TritonScopeDocument, kind, pageSink, capture));
+	row.Add(kind, filtered, TritonOnce);
+	if(!mixed)
+	{
+		REQUIRE(S_OK == pane.html->put_className(CStackBSTR(L"part")));
+		SendMessageW(hwnd, WM_PAINT, 0, 0);
+		Pump();
+		REQUIRE(!filtered->count && !pageSink->count);
+		REQUIRE(S_OK == pane.html->put_className(CStackBSTR(L"")));
+	}
+	row.Add(kind, target, opt);
+	row.Add(kind, once, opt | TritonOnce);
+	REQUIRE(S_FALSE == row.events->AddEventListener(kind, target, opt));
+	outer.Add(kind, parent, capture);
+	outer.Add(kind, bubble, opt);
+	row.Add(TritonEventBoundsChange, raw, opt);
+	row.Add(TritonEventResize, resize, opt);
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(!target->count && !pageSink->count && !once->count);
+	if(mixed)
+	{
+		Command(view, L"dispatch");
+		Pump();
+		view.CheckValue(L"1");
+		REQUIRE(!once->count && !target->count && !pageSink->count);
+		Command(view, L"clip");
+		SendMessageW(hwnd, WM_PAINT, 0, 0);
+		Pump();
+		REQUIRE(1 == target->count && 1 == once->count && 2 == pageSink->count);
+		REQUIRE(66 == bounds.bottom && !raw->count && !resize->count);
+		view.CheckValue(L"1");
+		wprintf(L"PASS clip event script dispatch isolated both ways, real script clipping triggers native observation\n");
+		return;
+	}
+
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<ITritonAuthoredMarkup> source;
+	TStackRef<IPersistStreamInit> persist;
+	CStackBSTR root;
+	CStackBSTR original;
+	CStackBSTR after;
+	CStackBSTR markup;
+	VARIANT_BOOL enabled;
+	REQUIRE(S_OK == view.dom.QueryInterface(&document));
+	REQUIRE(S_OK == view.dom.QueryInterface(&source));
+	REQUIRE(S_OK == view.dom.QueryInterface(&persist));
+	REQUIRE(S_OK == source->CopyAuthoredMarkup(&root, &original));
+	text.Focus();
+	REQUIRE(S_OK == pane.html->put_className(CStackBSTR(L"part")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	REQUIRE(!target->count && !pageSink->count);
+	Pump();
+	REQUIRE(1 == target->count && 1 == once->count && 1 == parent->count && 2 == pageSink->count);
+	REQUIRE(parent->order < target->order && TritonPhaseCapture == parent->phase);
+	REQUIRE(!bubble->count && !filtered->count);
+	REQUIRE(!bounds.left && 60 == bounds.top && 80 == bounds.right && 66 == bounds.bottom);
+	REQUIRE(S_FALSE == row.events->RemoveEventListener(kind, once, 0));
+	wprintf(L"PASS clip event silent baseline, direct opt-in, deferred delivery, capture, duplicate and once\n");
+
+	REQUIRE(S_OK == pane.html->put_className(CStackBSTR(L"cut")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(2 == target->count && IsRectEmpty(&bounds));
+	REQUIRE(S_OK == pane.html->put_className(CStackBSTR(L"open")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(3 == target->count && 60 == bounds.top && 72 == bounds.bottom);
+	REQUIRE(S_OK == pane.html->put_className(CStackBSTR(L"cut")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(4 == target->count && IsRectEmpty(&bounds) && !raw->count && !resize->count);
+	REQUIRE(S_OK == row.html->put_className(CStackBSTR(L"shift")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(4 == target->count && 1 == raw->count && !resize->count);
+	REQUIRE(4 == parent->count && 8 == pageSink->count && !bubble->count && 1 == once->count);
+	wprintf(L"PASS clip event full to partial to empty, overflow toggles, hidden movement affects only ordinary bounds\n");
+
+	REQUIRE(S_OK == pane.html->put_className(CStackBSTR(L"open")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	REQUIRE(S_OK == pane.html->put_className(CStackBSTR(L"cut")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(4 == target->count && 8 == pageSink->count);
+	REQUIRE(S_OK == pane.html->put_className(CStackBSTR(L"part")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	REQUIRE(S_OK == row.html->put_className(CStackBSTR(L"wide")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(5 == target->count && 2 == raw->count && 1 == resize->count);
+	REQUIRE(90 == bounds.right && 60 == bounds.top && 66 == bounds.bottom && !filtered->count);
+	wprintf(L"PASS clip event net-zero suppression, coalescing and independent resize and bounds baselines\n");
+
+	REQUIRE(S_OK == pane.html->put_className(CStackBSTR(L"open")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	row.Remove(kind, target);
+	Pump();
+	REQUIRE(5 == target->count && 10 == pageSink->count);
+	row.Add(kind, target, opt);
+	Pump();
+	REQUIRE(5 == target->count);
+	CheckFieldFocus(document, text);
+	REQUIRE(S_OK == source->CopyAuthoredMarkup(&after, &markup));
+	REQUIRE(!lstrcmpW(root, after) && !lstrcmpW(original, markup));
+	REQUIRE(S_FALSE == persist->IsDirty());
+	REQUIRE(S_OK == document->queryCommandEnabled(CStackBSTR(L"Undo"), &enabled) && !enabled);
+	REQUIRE(S_OK == document->queryCommandEnabled(CStackBSTR(L"Redo"), &enabled) && !enabled);
+	view.CheckDenied(1);
+	REQUIRE(S_OK == pane.html->put_className(CStackBSTR(L"cut")));
+	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	view.Close();
+	Pump();
+	REQUIRE(5 == target->count && 10 == pageSink->count);
+	wprintf(L"PASS clip event pending removal, silent rebind, clean source and history, denied script and teardown\n");
+}
+
+static void VerifyClipScrolling (View& view)
+{
+	static const char page[] = "<!doctype html><style>body{margin:0}"
+		"#outer{width:80px;height:70px;overflow:scroll}#pane{width:200px;height:120px;overflow:scroll}"
+		"#row{width:80px;height:20px;margin-left:20px}</style>"
+		"<div id='outer'><div id='pane'><div style='height:20px'></div><div id='row'></div>"
+		"<div style='height:80.5px'></div></div></div><input id='text'><div style='height:1800px'></div>";
+	view.Load(SLP(page));
+	Element outer(view.dom, L"outer");
+	Element pane(view.dom, L"pane");
+	Element row(view.dom, L"row");
+	TStackRef<IHTMLElement2> inner;
+	TStackRef<IHTMLElement2> scroller;
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLWindow2> window;
+	TStackRef<CSink> target;
+	RECT bounds = {0};
+	LONG offset;
+	const DWORD kind = TritonEventClippedBoundsChange;
+	const DWORD opt = TritonIncludeSynthetic;
+	REQUIRE(S_OK == pane.html.QueryInterface(&inner));
+	REQUIRE(S_OK == outer.html.QueryInterface(&scroller));
+	REQUIRE(S_OK == view.dom.QueryInterface(&document));
+	REQUIRE(S_OK == document->get_parentWindow(&window));
+	target.Attach(__new CSink);
+	target->during = ReadClippedBounds;
+	target->context = &bounds;
+	row.Add(kind, target, opt);
+	// Only a clipped listener is registered. The inner pane clamps at 0.5.
+	REQUIRE(S_OK == inner->put_scrollTop(1));
+	REQUIRE(S_OK == inner->get_scrollTop(&offset) && !offset);
+	REQUIRE(!target->count);
+	Pump();
+	REQUIRE(1 == target->count && 19 == bounds.top && 40 == bounds.bottom && 80 == bounds.right);
+	REQUIRE(S_OK == inner->put_scrollTop(0));
+	REQUIRE(S_OK == scroller->put_scrollLeft(10));
+	REQUIRE(S_OK == scroller->put_scrollTop(10));
+	Pump();
+	REQUIRE(2 == target->count && 10 == bounds.left && 10 == bounds.top && 80 == bounds.right);
+	REQUIRE(S_OK == window->scrollTo(0, 10));
+	REQUIRE(S_OK == scroller->put_scrollTop(0));
+	Pump();
+	REQUIRE(2 == target->count);
+	REQUIRE(S_OK == window->scrollTo(0, 30));
+	Pump();
+	REQUIRE(3 == target->count && !bounds.top && 10 == bounds.bottom);
+	REQUIRE(S_OK == window->scrollTo(0, 0));
+	Pump();
+	REQUIRE(4 == target->count && 20 == bounds.top);
+	wprintf(L"PASS clip event alone tracks fractional, nested and viewport scroll and suppresses opposing offsets\n");
+
+	row.Remove(kind, target);
+	TStackRef<CSink> again;
+	again.Attach(__new CSink);
+	again->context = static_cast<IHTMLElement2*>(scroller);
+	again->during = MoveAnchorAgain;
+	row.Add(kind, again, opt);
+	REQUIRE(S_OK == scroller->put_scrollTop(10));
+	Pump();
+	REQUIRE(8 == again->count);
+	again->during = NULL;
+	REQUIRE(S_OK == scroller->put_scrollTop(0));
+	Pump();
+	REQUIRE(9 == again->count && 4 == target->count);
+	wprintf(L"PASS clip event nested pumping, eight feedback rounds and recovery\n");
+
+	REQUIRE(S_OK == row.html->insertAdjacentHTML(CStackBSTR(L"beforebegin"), CStackBSTR(L"<div style='height:5px'></div>")));
+	SendMessageW(view.Control(), WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(10 == again->count);
+	REQUIRE(S_OK == scroller->put_scrollTop(10));
+	REQUIRE(S_OK == pane.html->put_innerHTML(CStackBSTR(L"<div id='row'></div>")));
+	SendMessageW(view.Control(), WM_PAINT, 0, 0);
+	Pump();
+	REQUIRE(10 == again->count && S_FALSE == row.events->RemoveEventListener(kind, again, 0));
+	Element fresh(view.dom, L"row");
+	fresh.Add(kind, target, opt);
+	REQUIRE(S_OK == scroller->put_scrollTop(0));
+	Pump();
+	REQUIRE(5 == target->count && 10 == again->count);
+	view.CheckDenied(0);
+	wprintf(L"PASS clip event follows surviving identity, retires a replaced target and requires explicit registration\n");
+}
+
 static void NativeDom (IClassFactory* factory, bool mixed)
 {
+	{
+		View clipEvents(factory);
+		VerifyClipEvents(clipEvents, mixed);
+	}
+	if(!mixed)
+	{
+		View clipScroll(factory);
+		VerifyClipScrolling(clipScroll);
+	}
 	{
 		View clipped(factory);
 		VerifyClippedAnchor(clipped, mixed);

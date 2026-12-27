@@ -1925,9 +1925,11 @@ LRESULT CALLBACK CTritonControl::WindowProc (HWND hwnd, UINT uMsg, WPARAM wParam
 		CTritonControl* control = reinterpret_cast<CTritonControl*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 		if(control)
 		{
-			if((WM_SHOWWINDOW == uMsg || (WM_SIZE == uMsg && control->m_viewEventHold)) &&
-				control->m_srDocument && control->m_srDocument->m_geometryWatches.Length())
+			if(control->m_srDocument && control->m_srDocument->m_geometryWatches.Length() &&
+				(WM_SHOWWINDOW == uMsg || (WM_SIZE == uMsg && (control->m_viewEventHold || control->m_srDocument->m_boundsWatches))))
 			{
+				// An empty viewport and a return to the previous size may
+				// both reuse the last layout, yet change clipped bounds.
 				// Showing restores the baseline after WS_VISIBLE is set.
 				// A listener resizing the host can defer layout until paint.
 				// Include that change in the same feedback limit as DOM edits.

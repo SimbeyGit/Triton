@@ -3544,11 +3544,12 @@ class CResizeSink : public CBaseUnknown, public ITritonElementEventSink
 public:
 	UINT count;
 	UINT bounds;
+	UINT clips;
 	LONG width;
 	HWND feedback;
 	UINT responses;
 
-	CResizeSink () : count(0), bounds(0), width(0), feedback(NULL), responses(0)
+	CResizeSink () : count(0), bounds(0), clips(0), width(0), feedback(NULL), responses(0)
 	{
 	}
 
@@ -3563,6 +3564,21 @@ public:
 		TStackRef<IHTMLElement2> box;
 		*actions = 0;
 		CheckIf(TritonPhaseTarget != info->phase, E_FAIL);
+		if(TritonEventClippedBoundsChange == info->kind)
+		{
+			TStackRef<ITritonElementView2> view;
+			TStackRef<IHTMLRect> rect;
+			Check(info->target->QueryInterface(IID_ITritonElementView2, reinterpret_cast<void**>(&view)));
+			Check(view->GetClippedClientRect(&rect));
+			width = 0;
+			if(rect)
+			{
+				Check(rect->get_right(&width));
+			}
+			++clips;
+			hr = S_OK;
+			goto Cleanup;
+		}
 		if(TritonEventBoundsChange == info->kind)
 		{
 			++bounds;
@@ -3620,7 +3636,7 @@ static HRESULT TestResizeLifetime (IOleObject* control, HWND child)
 	CheckAlloc(sink);
 	VerifyShell(GetClientRect(child, &rect) && rect.right > 80);
 	Check(panel->get_clientWidth(&before));
-	VerifyShell(E_INVALIDARG == events->AddEventListener(35, sink, TritonIncludeSynthetic));
+	VerifyShell(E_INVALIDARG == events->AddEventListener(36, sink, TritonIncludeSynthetic));
 	Check(events->AddEventListener(TritonEventBoundsChange, sink, TritonIncludeSynthetic));
 	Check(events->AddEventListener(TritonEventResize, sink, TritonIncludeSynthetic));
 	VerifyShell(SetWindowPos(child, NULL, 0, 0, rect.right - 60, rect.bottom, flags));
@@ -3686,6 +3702,89 @@ static HRESULT TestResizeLifetime (IOleObject* control, HWND child)
 	VerifyShell(11 == sink->count && 11 == sink->bounds);
 	wprintf(L"PASS bounds change shared feedback limit, recovery, Design mode and reload\n");
 	wprintf(L"PASS resize events discard pending work on Design mode and navigation\n");
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT TestClippedBoundsLifetime (IOleObject* control, HWND child)
+{
+	static const WCHAR page[] = L"<!doctype html><style>body{margin:0}#wide{width:2000px;height:20px}</style>"
+		L"<div id='wide'></div><dialog id='modal'>Modal</dialog>";
+	HRESULT hr;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> dispatch;
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<ITritonElementEvents> events;
+	TStackRef<ITritonHtmlDialogElement> modal;
+	TStackRef<CResizeSink> sink;
+	RECT client;
+	LONG narrow;
+	const DWORD kind = TritonEventClippedBoundsChange;
+	const DWORD opt = TritonIncludeSynthetic;
+	const UINT flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&document));
+	Check(dispatch.QueryInterface(&dom));
+	Check(FindField(dom, L"wide", &events));
+	Check(FindField(dom, L"modal", &modal));
+	sink.Attach(__new CResizeSink);
+	CheckAlloc(sink);
+	VerifyShell(GetClientRect(child, &client) && client.right > 80);
+	Check(events->AddEventListener(kind, sink, opt));
+	Check(events->AddEventListener(TritonEventBoundsChange, sink, opt));
+	VerifyShell(SetWindowPos(child, NULL, 0, 0, client.right - 60, client.bottom, flags));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	VerifyShell(!sink->clips && !sink->bounds);
+	PumpHostEvents();
+	VerifyShell(1 == sink->clips && !sink->bounds && sink->width > 0);
+	narrow = sink->width;
+	// No paint or fresh layout is required to empty and restore the viewport.
+	VerifyShell(SetWindowPos(child, NULL, 0, 0, 0, 0, flags));
+	PumpHostEvents();
+	VerifyShell(2 == sink->clips && !sink->width);
+	VerifyShell(SetWindowPos(child, NULL, 0, 0, client.right - 60, client.bottom, flags));
+	PumpHostEvents();
+	VerifyShell(3 == sink->clips && narrow == sink->width && !sink->bounds);
+	wprintf(L"PASS clip event viewport resize, zero area and restore without moving the target\n");
+
+	Check(modal->ShowModal());
+	VerifyShell(SetWindowPos(child, NULL, 0, 0, client.right, client.bottom, flags));
+	PumpHostEvents();
+	Check(modal->Close(NULL));
+	SendMessageW(child, WM_PAINT, 0, 0);
+	PumpHostEvents();
+	VerifyShell(3 == sink->clips);
+	VerifyShell(SetWindowPos(child, NULL, 0, 0, client.right - 60, client.bottom, flags));
+	ShowWindow(child, SW_HIDE);
+	VerifyShell(E_ACCESSDENIED == events->AddEventListener(kind, sink, opt | TritonCapture));
+	ShowWindow(child, SW_SHOWNOACTIVATE);
+	PumpHostEvents();
+	VerifyShell(3 == sink->clips);
+	VerifyShell(SetWindowPos(child, NULL, 0, 0, client.right, client.bottom, flags));
+	PumpHostEvents();
+	VerifyShell(4 == sink->clips && sink->width > narrow && !sink->bounds);
+	wprintf(L"PASS clip event modal exclusion, hidden view drops pending work and observation resumes\n");
+
+	VerifyShell(SetWindowPos(child, NULL, 0, 0, client.right - 60, client.bottom, flags));
+	Check(document->put_designMode(CStackBSTR(L"On")));
+	Check(document->put_designMode(CStackBSTR(L"Off")));
+	PumpHostEvents();
+	VerifyShell(4 == sink->clips);
+	events.Release();
+	Check(FindField(dom, L"wide", &events));
+	Check(events->AddEventListener(kind, sink, opt));
+	VerifyShell(SetWindowPos(child, NULL, 0, 0, client.right, client.bottom, flags));
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	VerifyShell(4 == sink->clips);
+	wprintf(L"PASS clip event pending work retired on Design mode and reload\n");
 
 Cleanup:
 	return hr;
@@ -10433,6 +10532,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	VerifyShell(srObject->DoVerb(OLEIVERB_UIACTIVATE, NULL, NULL, 0, NULL, NULL) == S_OK);
 	Check(srWindow->GetWindow(&hwndChild));
 	Check(TestResizeLifetime(srObject, hwndChild));
+	Check(TestClippedBoundsLifetime(srObject, hwndChild));
 	Check(TestScrollEventLifetime(srObject, hwndChild));
 	Check(TestWindowScrolling(srObject, hwndChild));
 	Check(TestNearestScroll(srObject, hwndChild));

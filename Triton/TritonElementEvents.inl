@@ -1,4 +1,9 @@
 // Included by TritonInteraction.cpp. Only this adapter translates the host ABI.
+static bool IsBoundsEvent (DWORD kind)
+{
+	return TritonEventBoundsChange == kind || TritonEventClippedBoundsChange == kind;
+}
+
 static PCWSTR ElementEventName (DWORD kind)
 {
 	static const struct
@@ -40,7 +45,8 @@ static PCWSTR ElementEventName (DWORD kind)
 		{TritonEventDoubleClick, L"dblclick"},
 		{TritonEventScroll, L"scroll"},
 		{TritonEventResize, L"resize"},
-		{TritonEventBoundsChange, L"boundschange"}
+		{TritonEventBoundsChange, L"boundschange"},
+		{TritonEventClippedBoundsChange, L"clippedboundschange"}
 	};
 	for(UINT i = 0; i < ARRAYSIZE(names); ++i)
 	{
@@ -196,7 +202,7 @@ public:
 
 	bool WatchesGeometry () const
 	{
-		return !scope && (TritonEventResize == kind || TritonEventBoundsChange == kind) && (options & TritonIncludeSynthetic);
+		return !scope && (TritonEventResize == kind || IsBoundsEvent(kind)) && (options & TritonIncludeSynthetic);
 	}
 
 	bool Capture () const
@@ -469,7 +475,7 @@ HRESULT CTritonDocument::ChangeNativeListener (CTritonDomBinding* binding, DWORD
 	listener->extended.Attach(extended.Detach());
 	listener->documentSink.Attach(scoped.Detach());
 	CheckNoTrace(m_domEvents.Add(editId, name, listener, capture, false, (options & TritonPassive) != 0,
-		TritonEventScroll == kind || TritonEventResize == kind || TritonEventBoundsChange == kind));
+		TritonEventScroll == kind || TritonEventResize == kind || IsBoundsEvent(kind)));
 	if(listener->WatchesGeometry())
 	{
 		hr = WatchGeometry(editId, index, kind);
@@ -550,7 +556,7 @@ HRESULT CTritonDocument::WatchGeometry (ULONG identity, sysint element, DWORD ki
 	// The first listener establishes a baseline, even before the first paint.
 	Check(MeasureGeometry(watch, changed));
 	Check(m_geometryWatches.Append(watch));
-	if(TritonEventBoundsChange == kind)
+	if(IsBoundsEvent(kind))
 	{
 		++m_boundsWatches;
 	}
@@ -573,7 +579,7 @@ VOID CTritonDocument::UnwatchGeometry (ULONG identity, DWORD kind)
 				{
 					--m_geometryCursor;
 				}
-				if(TritonEventBoundsChange == kind && !--m_boundsWatches)
+				if(IsBoundsEvent(kind) && !--m_boundsWatches)
 				{
 					m_boundsPending = false;
 				}
@@ -637,7 +643,7 @@ VOID CTritonDocument::DeliverGeometryEvents ()
 	{
 		return;
 	}
-	// Scroll alone needs only viewport bounds. Layout can affect both kinds.
+	// Scroll affects both bounds queries. Only layout can change client size.
 	const bool layout = layoutRequested || m_layoutPending;
 	m_layoutPending = false;
 	m_boundsPending = false;

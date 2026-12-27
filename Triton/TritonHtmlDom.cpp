@@ -6752,9 +6752,25 @@ HRESULT CTritonDocument::MeasureGeometry (GeometryWatch& watch, bool& changed)
 	}
 	else
 	{
-		// Use the same transformed, scrolled fragments as getBoundingClientRect.
 		TArray<RECT> rects;
-		Check(GetElementRects(watch.element, false, rects));
+		if(TritonEventClippedBoundsChange == watch.kind)
+		{
+			if(!DialogAllowsElement(watch.element))
+			{
+				// The clipped read is unavailable behind a modal. Resume with
+				// a silent baseline instead of reporting the blocked changes.
+				watch.valid = false;
+				hr = S_OK;
+				goto Cleanup;
+			}
+			Check(GetClippedClientRects(watch.element, rects));
+		}
+		else
+		{
+			Check(GetElementRects(watch.element, false, rects));
+		}
+		// Clipping discards zero-area fragments. Ordinary bounds retain
+		// them, so box presence can change even with four zero edges.
 		const RECT bounds = UnionGeometry(rects);
 		const bool hasBox = rects.Length() != 0;
 		changed = watch.valid && (watch.hasBox != hasBox || !EqualRect(&watch.bounds, &bounds));

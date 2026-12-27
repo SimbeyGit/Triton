@@ -274,7 +274,13 @@ enum TritonElementEventKind
 	// Like resize, requires a direct listener with TritonIncludeSynthetic.
 	// No initial event. Posted, coalesced, synthetic, native-only, capture
 	// but no bubbling or cancellation. Shares resize's eight-round limit.
-	TritonEventBoundsChange = 34
+	TritonEventBoundsChange = 34,
+	// Observe ITritonElementView2::GetClippedClientRect on the target.
+	// Fires when the final viewport edges change or the intersection becomes
+	// empty or nonempty. Movement entirely outside the clip stays silent.
+	// Read once after registration and again in the callback. S_FALSE means
+	// empty. Same direct opt-in, capture and delivery rules as bounds change.
+	TritonEventClippedBoundsChange = 35
 };
 
 enum TritonElementEventOptions
