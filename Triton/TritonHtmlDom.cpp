@@ -651,7 +651,7 @@ static HRESULT ReplaceDomMarkup (CTritonDomArena* arena, GumboNode* node, PCWSTR
 
 class CTritonHtmlElement : public CBaseUnknown, public CTritonHtmlElementBase, public CTritonHtmlElement2Base, public CTritonDomBinding,
 	public CTritonHtmlControlElementBase, public CTritonHtmlElement3Base, public IElementSelector,
-	public ITritonElementMatcher, public ITritonAttributeSource, public ITritonTextControl, public ITritonControlValidity,
+	public ITritonElementMatcher, public ITritonAttributeSource, public ITritonTextControl, public ITritonControlValidity2,
 	public ITritonControlConstraints, public ITritonCustomValidity,
 	public CTritonFrameBase, public CTritonFrameBase2, public CTritonIFrameElementBase, public CTritonIFrameElement2Base,
 	public CTritonIFrameElement3Base,
@@ -764,7 +764,7 @@ private:
 		return hr;
 	}
 
-	HRESULT FormValidity (VARIANT_BOOL* valid, bool interactive)
+	HRESULT RunValidity (VARIANT_BOOL* valid, bool interactive)
 	{
 		HRESULT hr;
 		TStackRef<CTritonHtmlElement> self(this);
@@ -772,7 +772,7 @@ private:
 		CheckIf(!valid, E_POINTER);
 		*valid = VARIANT_FALSE;
 		Check(LiveTarget(&document, true));
-		hr = m_srContent->Forms()->CheckValidity(Entry().iForm, interactive, valid);
+		hr = m_srContent->Forms()->CheckValidity(Entry().iForm, Entry().iField, interactive, valid);
 
 	Cleanup:
 		return hr;
@@ -940,6 +940,7 @@ public:
 		if(Entry().iField >= 0 && Entry().iOption < 0)
 		{
 			UNK_INTERFACE(ITritonControlValidity)
+			UNK_INTERFACE(ITritonControlValidity2)
 			if(Field().SupportsValidation())
 			{
 				UNK_INTERFACE(ITritonControlConstraints)
@@ -2076,14 +2077,24 @@ public:
 		return hr;
 	}
 
+	IFACEMETHODIMP CheckControlValidity (VARIANT_BOOL* valid)
+	{
+		return RunValidity(valid, false);
+	}
+
+	IFACEMETHODIMP ReportControlValidity (VARIANT_BOOL* valid)
+	{
+		return RunValidity(valid, true);
+	}
+
 	IFACEMETHODIMP CheckValidity (VARIANT_BOOL* valid)
 	{
-		return FormValidity(valid, false);
+		return RunValidity(valid, false);
 	}
 
 	IFACEMETHODIMP ReportValidity (VARIANT_BOOL* valid)
 	{
-		return FormValidity(valid, true);
+		return RunValidity(valid, true);
 	}
 
 	IFACEMETHODIMP GetFormDataSnapshot (IHTMLElement* submitter, ITritonFormDataSnapshot** snapshot)

@@ -222,7 +222,7 @@ TritonFormControl::TritonFormControl (sysint iElement, sysint iForm) : kind(Text
 	columns(20), rows(1), maxLength(TritonMaxFieldLength), minLength(0), fDisabled(false), fReadOnly(false),
 	fFieldsetDisabled(false), fDisabledOverride(false), fOwnDisabled(false), fReadOnlyOverride(false), fRequired(false), fMultiple(false),
 	fDefaultCheckedOverride(false), fDefaultChecked(false), fChecked(false), fIndeterminate(false), fCaptionFromMarkup(false),
-	fHasValue(false), choiceFirstRow(0), choiceCursor(-1), choiceAnchor(-1),
+	fHasValue(false), fValidating(false), choiceFirstRow(0), choiceCursor(-1), choiceAnchor(-1),
 	selectionStart(0), selectionEnd(0),
 	textRevision(0), selectionBackward(false), textTrailing(false), textScrollX(0.0f), textScrollY(0.0f), textColumn(-1.0f)
 {
@@ -2117,37 +2117,48 @@ Cleanup:
 	return hr;
 }
 
-HRESULT CTritonForms::CheckValidity (sysint form, bool interactive, VARIANT_BOOL* valid)
+HRESULT CTritonForms::CheckValidity (sysint form, sysint field, bool interactive, VARIANT_BOOL* valid)
 {
 	HRESULT hr;
 	TStackRef<CTritonForms> self(this);
-	TritonForm* active = NULL;
+	bool* guard = NULL;
 	CheckIf(!m_pSite, OLE_E_NOCONNECTION);
-	CheckIf(form < 0 || form >= m_forms.Length(), E_INVALIDARG);
-	// Share the submission guard across invalid and focus callbacks.
-	CheckIfIgnore(m_forms[form]->submitting, HRESULT_FROM_WIN32(ERROR_BUSY));
-	active = m_forms[form];
-	active->submitting = true;
-	Check(Validate(form, TritonEventSynthetic, interactive));
+	// A control uses its owner's submission guard through invalid and focus
+	// callbacks. Without an owner, only that control is busy.
+	if(field >= 0)
+	{
+		CheckIf(field >= m_fields.Length(), E_INVALIDARG);
+		form = m_fields[field]->form;
+	}
+	CheckIf((form < 0 && field < 0) || form >= m_forms.Length(), E_INVALIDARG);
+	{
+		bool& busy = form >= 0 ? m_forms[form]->submitting : m_fields[field]->fValidating;
+		CheckIfIgnore(busy, HRESULT_FROM_WIN32(ERROR_BUSY));
+		guard = &busy;
+		busy = true;
+	}
+	Check(Validate(form, TritonEventSynthetic, interactive, field));
 	*valid = S_OK == hr ? VARIANT_TRUE : VARIANT_FALSE;
 	hr = S_OK;
 
 Cleanup:
-	if(active)
+	if(guard)
 	{
-		active->submitting = false;
+		*guard = false;
 	}
 	return hr;
 }
 
-HRESULT CTritonForms::Validate (sysint form, TritonEventOrigin origin, bool interactive)
+HRESULT CTritonForms::Validate (sysint form, TritonEventOrigin origin, bool interactive, sysint field)
 {
 	HRESULT hr = S_OK;
+	const sysint first = field >= 0 ? field : 0;
+	const sysint end = field >= 0 ? field + 1 : m_fields.Length();
 	TArray<sysint> invalid;
 	sysint report = -1;
 	{
 		CTritonFormValidation validation(this);
-		for(sysint i = 0; i < m_fields.Length(); i++)
+		for(sysint i = first; i < end; i++)
 		{
 			if(m_fields[i]->form != form)
 			{
@@ -2174,7 +2185,23 @@ HRESULT CTritonForms::Validate (sysint form, TritonEventOrigin origin, bool inte
 	}
 	if(interactive && report >= 0)
 	{
-		Focus(report);
+		// DispatchFormEvent rejects a changed load, generation or model.
+		// A handler can still disable or correct the field in place. Use
+		// fresh radio group state without changing the original result.
+		if(field >= 0)
+		{
+			CTritonFormValidation validation(this);
+			TritonControlValidity current;
+			Check(validation.Evaluate(field, current));
+			if(!current.reasons)
+			{
+				report = -1;
+			}
+		}
+		if(report >= 0)
+		{
+			Focus(report);
+		}
 	}
 	hr = invalid.Length() ? S_FALSE : S_OK;
 

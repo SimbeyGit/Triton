@@ -140,6 +140,7 @@ struct TritonFormControl
 	bool fIndeterminate;
 	bool fCaptionFromMarkup;
 	bool fHasValue;
+	bool fValidating; // Reentry guard for a control without a form.
 	TritonFormString name;
 	CStackBSTR type;
 	CStackBSTR formId;
@@ -255,7 +256,7 @@ class CTritonForms : public CBaseUnknown
 	VOID DiscardTextUndo (sysint field, bool redoOnly);
 	VOID RemoveTextUndo (sysint index);
 	VOID BoundTextUndo ();
-	HRESULT Validate (sysint form, TritonEventOrigin origin, bool interactive);
+	HRESULT Validate (sysint form, TritonEventOrigin origin, bool interactive, sysint field = -1);
 	bool ValidSubmitter (sysint form, sysint submitter) const;
 	HRESULT CollectData (sysint form, sysint submitter, CTritonFormData& data, bool redact) const;
 public:
@@ -292,7 +293,7 @@ public:
 	VOID Changed (sysint field);
 	HRESULT Reset (sysint form, TritonEventOrigin origin = TritonEventNative);
 	HRESULT GetFormDataSnapshot (sysint form, sysint submitter, ITritonFormDataSnapshot** snapshot) const;
-	HRESULT CheckValidity (sysint form, bool interactive, VARIANT_BOOL* valid);
+	HRESULT CheckValidity (sysint form, sysint field, bool interactive, VARIANT_BOOL* valid);
 	HRESULT Submit (sysint form, sysint submitter, bool request, TritonEventOrigin origin = TritonEventNative);
 	HRESULT ImplicitSubmit (sysint field);
 	VOID Focus (sysint field);

@@ -8424,6 +8424,27 @@ static HRESULT CheckValiditySnapshot (IHTMLDocument2* document, IHTMLDocument3* 
 		}
 	}
 	VerifyShell(sink->invalid == invalid && sink->submit == submit && sink->focus == focus && HostFocus(document, L"anchor"));
+	// Check each control independently, including excluded controls. Only
+	// failing controls should reach the form's capture listener.
+	for(UINT i = 0; i < ARRAYSIZE(fields); ++i)
+	{
+		TStackRef<ITritonControlValidity2> commands;
+		VARIANT_BOOL valid;
+		Check(FindField(dom, fields[i].id, &commands));
+		VerifyShell(S_OK == commands->CheckControlValidity(&valid));
+		if(filled || !fields[i].initial)
+		{
+			VerifyShell(VARIANT_TRUE == valid);
+			VerifyShell(S_OK == commands->ReportControlValidity(&valid) && VARIANT_TRUE == valid);
+		}
+		else
+		{
+			VerifyShell(VARIANT_FALSE == valid);
+			++invalid;
+		}
+		VerifyShell(sink->invalid == invalid && sink->submit == submit && sink->focus == focus);
+	}
+	VerifyShell(HostFocus(document, L"anchor"));
 	// A valid request reaches the canceling submit listener. Invalid requests
 	// dispatch one event per failing control and focus the first one.
 	VerifyShell(S_FALSE == form->RequestSubmit(NULL));
@@ -8438,8 +8459,12 @@ static DWORD WINAPI WrongThreadValidity (void* data)
 {
 	VARIANT_BOOL eligible = VARIANT_TRUE;
 	DWORD reasons = MAXDWORD;
-	return RPC_E_WRONG_THREAD == static_cast<ITritonControlValidity*>(data)->GetValidity(&eligible, &reasons) &&
-		!eligible && !reasons;
+	ITritonControlValidity2* field = static_cast<ITritonControlValidity2*>(data);
+	VARIANT_BOOL checked = VARIANT_TRUE;
+	VARIANT_BOOL reported = VARIANT_TRUE;
+	return RPC_E_WRONG_THREAD == field->GetValidity(&eligible, &reasons) && !eligible && !reasons &&
+		RPC_E_WRONG_THREAD == field->CheckControlValidity(&checked) && !checked &&
+		RPC_E_WRONG_THREAD == field->ReportControlValidity(&reported) && !reported;
 }
 
 static HRESULT TestNativeValidity (IOleObject* control, HWND child)
@@ -8487,6 +8512,9 @@ static HRESULT TestNativeValidity (IOleObject* control, HWND child)
 	TStackRef<IHTMLOptionElement> first;
 	TStackRef<IHTMLElement> message;
 	TStackRef<ITritonControlValidity> field;
+	TStackRef<ITritonControlValidity2> commands;
+	TStackRef<IUnknown> original;
+	TStackRef<IUnknown> extension;
 	CStackBSTR before;
 	CStackBSTR source;
 	CStackBSTR after;
@@ -8531,7 +8559,16 @@ static HRESULT TestNativeValidity (IOleObject* control, HWND child)
 	Check(box.QueryInterface(&field));
 	VerifyShell(E_POINTER == field->GetValidity(NULL, &reasons) && !reasons);
 	VerifyShell(E_POINTER == field->GetValidity(&eligible, NULL) && !eligible);
-	worker = CreateThread(NULL, 0, WrongThreadValidity, static_cast<ITritonControlValidity*>(field), 0, NULL);
+	VerifyShell(E_NOINTERFACE == first.QueryInterface(&commands));
+	VerifyShell(E_NOINTERFACE == form.QueryInterface(&commands));
+	VerifyShell(E_NOINTERFACE == message.QueryInterface(&commands));
+	Check(field.QueryInterface(&commands));
+	Check(field.QueryInterface(&original));
+	Check(commands.QueryInterface(&extension));
+	VerifyShell(original == static_cast<IUnknown*>(extension));
+	VerifyShell(E_POINTER == commands->CheckControlValidity(NULL));
+	VerifyShell(E_POINTER == commands->ReportControlValidity(NULL));
+	worker = CreateThread(NULL, 0, WrongThreadValidity, static_cast<ITritonControlValidity2*>(commands), 0, NULL);
 	VerifyShell(worker && WAIT_OBJECT_0 == WaitForSingleObject(worker, INFINITE));
 	VerifyShell(GetExitCodeThread(worker, &code) && 1 == code);
 
@@ -8541,6 +8578,12 @@ static HRESULT TestNativeValidity (IOleObject* control, HWND child)
 	Check(bypass->AddEventListener(TritonEventInvalid, sink, options));
 	Check(bypass->AddEventListener(TritonEventSubmit, sink, options));
 	Check(CheckFieldValidity(dom, L"skipped", true, true, TritonValidityValueMissing));
+	{
+		TStackRef<ITritonControlValidity2> skipped;
+		Check(FindField(dom, L"skipped", &skipped));
+		VerifyShell(S_OK == skipped->CheckControlValidity(&eligible) && !eligible && 1 == sink->invalid);
+		sink->invalid = 0;
+	}
 	VerifyShell(S_FALSE == skip->RequestSubmit(NULL) && 1 == sink->submit && !sink->invalid);
 	Check(CheckValiditySnapshot(mode, dom, sink, false));
 	Check(CheckFieldValidity(dom, L"url", false, true, TritonValidityTypeMismatch));
@@ -8623,6 +8666,11 @@ static HRESULT TestNativeValidity (IOleObject* control, HWND child)
 	PumpHostEvents();
 	eligible = VARIANT_TRUE;
 	VerifyShell(FAILED(field->GetValidity(&eligible, &reasons)) && !eligible && !reasons);
+	eligible = VARIANT_TRUE;
+	VerifyShell(FAILED(commands->CheckControlValidity(&eligible)) && !eligible);
+	eligible = VARIANT_TRUE;
+	VerifyShell(FAILED(commands->ReportControlValidity(&eligible)) && !eligible);
+	wprintf(L"PASS field commands identity, eligibility, grouped radios, novalidate, thread, lifetime and history\n");
 	wprintf(L"PASS control validity reasons, CSS, silent reads, RequestSubmit, live state, reset and lifetime\n");
 
 Cleanup:

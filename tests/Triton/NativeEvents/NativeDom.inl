@@ -723,6 +723,205 @@ static void SetNativeError (CSink* sink, const TritonElementEvent*)
 	}
 }
 
+static void CheckFieldFocus (IHTMLDocument2* document, Element& expected)
+{
+	TStackRef<IHTMLElement> active;
+	REQUIRE(S_OK == document->get_activeElement(&active));
+	REQUIRE(active == static_cast<IHTMLElement*>(expected.html));
+}
+
+struct FieldGuard
+{
+	ITritonControlValidity2* field;
+	ITritonHtmlFormElement* form;
+};
+
+static void ReenterField (CSink* sink, const TritonElementEvent*)
+{
+	FieldGuard* guard = static_cast<FieldGuard*>(sink->context);
+	VARIANT_BOOL valid = VARIANT_TRUE;
+	REQUIRE(HRESULT_FROM_WIN32(ERROR_BUSY) == guard->field->ReportControlValidity(&valid) && !valid);
+	if(guard->form)
+	{
+		REQUIRE(HRESULT_FROM_WIN32(ERROR_BUSY) == guard->form->CheckValidity(&valid) && !valid);
+		REQUIRE(S_FALSE == guard->form->RequestSubmit(NULL));
+	}
+}
+
+static void CheckFromClick (CSink* sink, const TritonElementEvent*)
+{
+	ITritonControlValidity2* field = static_cast<ITritonControlValidity2*>(sink->context);
+	VARIANT_BOOL valid = VARIANT_TRUE;
+	if(1 == sink->count)
+	{
+		REQUIRE(S_OK == field->CheckControlValidity(&valid) && !valid);
+	}
+	else
+	{
+		// This click was raised by the authorized script's invalid listener.
+		REQUIRE(E_ACCESSDENIED == field->CheckControlValidity(&valid) && !valid);
+		valid = VARIANT_TRUE;
+		REQUIRE(E_ACCESSDENIED == field->ReportControlValidity(&valid) && !valid);
+	}
+}
+
+static void ChangeInvalidField (CSink* sink, const TritonElementEvent* info)
+{
+	TStackRef<IHTMLInputElement> input;
+	REQUIRE(S_OK == info->target->QueryInterface(IID_IHTMLInputElement, reinterpret_cast<void**>(&input)));
+	if(1 == sink->count)
+	{
+		REQUIRE(S_OK == input->put_disabled(VARIANT_TRUE));
+	}
+	else if(2 == sink->count)
+	{
+		REQUIRE(S_OK == input->put_value(CStackBSTR(L"fixed")));
+	}
+	else
+	{
+		TStackRef<IHTMLDOMNode> node;
+		TStackRef<IHTMLDOMNode> removed;
+		REQUIRE(S_OK == input.QueryInterface(&node));
+		REQUIRE(S_OK == node->removeNode(VARIANT_TRUE, &removed));
+	}
+}
+
+static void VerifyFieldCommands (View& view, bool mixed)
+{
+	static const char page[] = FORM
+		"<form id='steps'><input id='first' required><input id='next' required></form>"
+		"<input id='solo' required><button type='button' id='check'>Check</button>"
+		"<dialog id='modal'><button type='button' id='inside'>OK</button></dialog>"
+		"<script>var first=document.getElementById('first');"
+		"first.addEventListener('invalid',function(e){"
+		"if(typeof first.CheckControlValidity==='undefined'&&typeof first.ReportControlValidity==='undefined'"
+		"&&!e.bubbles&&e.cancelable&&!e.isTrusted){document.getElementById('other').click();}"
+		"e.preventDefault();});</script>";
+	view.Load(SLP(page), mixed);
+	Element start(view.dom, L"text");
+	Element form(view.dom, L"steps");
+	Element first(view.dom, L"first");
+	Element next(view.dom, L"next");
+	Element solo(view.dom, L"solo");
+	Element button(view.dom, L"check");
+	Element relay(view.dom, L"other");
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<ITritonControlValidity2> field;
+	TStackRef<ITritonControlValidity2> sibling;
+	TStackRef<ITritonControlValidity2> standalone;
+	TStackRef<ITritonHtmlFormElement> owner;
+	TStackRef<CSink> target;
+	TStackRef<CSink> other;
+	TStackRef<CSink> outside;
+	TStackRef<CSink> capture;
+	TStackRef<CSink> unexpected;
+	TStackRef<CSink> click;
+	VARIANT_BOOL valid;
+	REQUIRE(S_OK == view.dom.QueryInterface(&document));
+	REQUIRE(S_OK == first.html.QueryInterface(&field));
+	REQUIRE(S_OK == next.html.QueryInterface(&sibling));
+	REQUIRE(S_OK == solo.html.QueryInterface(&standalone));
+	REQUIRE(S_OK == form.html.QueryInterface(&owner));
+	target.Attach(__new CSink);
+	other.Attach(__new CSink);
+	outside.Attach(__new CSink);
+	capture.Attach(__new CSink);
+	unexpected.Attach(__new CSink);
+	click.Attach(__new CSink);
+	first.Add(TritonEventInvalid, target, TritonIncludeSynthetic);
+	next.Add(TritonEventInvalid, other, TritonIncludeSynthetic);
+	solo.Add(TritonEventInvalid, outside, TritonIncludeSynthetic);
+	form.Add(TritonEventInvalid, capture, TritonCapture | TritonIncludeSynthetic);
+	form.Add(TritonEventInvalid, unexpected, TritonIncludeSynthetic);
+	first.Add(TritonEventInvalid, unexpected);
+	form.Add(TritonEventSubmit, unexpected, TritonIncludeSynthetic);
+	form.Add(TritonEventFormData, unexpected, TritonIncludeSynthetic);
+	click->context = static_cast<ITritonControlValidity2*>(field);
+	click->during = CheckFromClick;
+	button.Add(TritonEventClick, click, TritonIncludeSynthetic);
+	relay.Add(TritonEventClick, click, TritonIncludeSynthetic);
+	start.Focus();
+	REQUIRE(S_OK == button.html->click());
+	REQUIRE(1 == target->count && !other->count && !outside->count && !unexpected->count);
+	REQUIRE(1 == capture->count && TritonPhaseCapture == capture->phase && capture->order < target->order);
+	REQUIRE(TritonPhaseTarget == target->phase && TritonOriginSynthetic == target->origin);
+	REQUIRE(TritonCancelable == (target->state & (TritonCancelable | TritonBubbles | TritonTrusted)));
+	CheckFieldFocus(document, start);
+	target->actions = mixed ? 0 : TritonPreventDefault;
+	REQUIRE(S_OK == field->ReportControlValidity(&valid) && !valid);
+	CheckFieldFocus(document, start);
+	REQUIRE(2 == target->count && !other->count && !outside->count && !unexpected->count);
+	REQUIRE(click->count == (mixed ? 3u : 1u));
+	button.Remove(TritonEventClick, click);
+	relay.Remove(TritonEventClick, click);
+	wprintf(L"PASS field commands single target, capture, cancellation, native callback and script boundary\n");
+	if(!mixed)
+	{
+		view.CheckDenied(1);
+		FieldGuard owned = {sibling, owner};
+		FieldGuard unowned = {standalone, NULL};
+		target->actions = 0;
+		target->context = &owned;
+		target->during = ReenterField;
+		first.Add(TritonEventFocus, target, TritonIncludeSynthetic);
+		REQUIRE(S_OK == field->ReportControlValidity(&valid) && !valid);
+		CheckFieldFocus(document, first);
+		REQUIRE(4 == target->count && TritonEventFocus == target->kind && !other->count);
+		first.Remove(TritonEventFocus, target);
+		start.Focus();
+		target->actions = TritonPreventDefault;
+		REQUIRE(S_OK == owner->ReportValidity(&valid) && !valid);
+		CheckFieldFocus(document, next);
+		REQUIRE(5 == target->count && 1 == other->count && !outside->count && !unexpected->count);
+		target->during = NULL;
+		outside->context = &unowned;
+		outside->during = ReenterField;
+		REQUIRE(S_OK == standalone->ReportControlValidity(&valid) && !valid);
+		CheckFieldFocus(document, solo);
+		REQUIRE(1 == outside->count && 5 == target->count && 1 == other->count);
+		Element modal(view.dom, L"modal");
+		Element inside(view.dom, L"inside");
+		TStackRef<ITritonHtmlDialogElement> dialog;
+		REQUIRE(S_OK == modal.html.QueryInterface(&dialog));
+		REQUIRE(S_OK == dialog->ShowModal());
+		inside.Focus();
+		REQUIRE(S_OK == standalone->ReportControlValidity(&valid) && !valid);
+		CheckFieldFocus(document, inside);
+		REQUIRE(S_OK == dialog->Close(NULL));
+		wprintf(L"PASS field commands modal focus, owner and unowned recursion guards, form fallback and no submission\n");
+
+		start.Focus();
+		TStackRef<IHTMLInputElement> input;
+		TStackRef<ITritonCustomValidity> custom;
+		REQUIRE(S_OK == solo.html.QueryInterface(&input));
+		REQUIRE(S_OK == solo.html.QueryInterface(&custom));
+		outside->count = 0;
+		outside->during = ChangeInvalidField;
+		REQUIRE(S_OK == standalone->ReportControlValidity(&valid) && !valid);
+		REQUIRE(S_OK == standalone->CheckControlValidity(&valid) && valid);
+		CheckFieldFocus(document, start);
+		REQUIRE(S_OK == input->put_disabled(VARIANT_FALSE));
+		REQUIRE(S_OK == standalone->ReportControlValidity(&valid) && !valid);
+		REQUIRE(S_OK == standalone->CheckControlValidity(&valid) && valid);
+		CheckFieldFocus(document, start);
+		REQUIRE(S_OK == custom->SetCustomValidity(CStackBSTR(L"Unavailable")));
+		REQUIRE(E_ABORT == standalone->ReportControlValidity(&valid) && !valid);
+		REQUIRE(3 == outside->count && FAILED(standalone->CheckControlValidity(&valid)) && !valid);
+		CheckFieldFocus(document, start);
+
+		Element reset(view.dom, L"reset");
+		Change change = {&view, &reset, NULL, other};
+		target->actions = 0;
+		target->context = &change;
+		target->during = Reload;
+		valid = VARIANT_TRUE;
+		REQUIRE(E_ABORT == field->ReportControlValidity(&valid) && !valid);
+		REQUIRE(FAILED(field->CheckControlValidity(&valid)) && !valid);
+		view.CheckValue(L"replacement");
+		wprintf(L"PASS field commands callback disable, correction, custom error, removal and reload\n");
+	}
+}
+
 static void VerifyCustomValidity (View& view, bool mixed)
 {
 	Element line(view.dom, L"line");
@@ -1205,6 +1404,9 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	REQUIRE(S_OK == source->GetFormDataSnapshot(NULL, &retained));
 	TStackRef<ITritonCustomValidity> custom;
 	CStackBSTR message;
+	TStackRef<ITritonControlValidity2> fieldCommands;
+	VARIANT_BOOL fieldValid = VARIANT_TRUE;
+	REQUIRE(S_OK == owner.text.QueryInterface(&fieldCommands));
 	REQUIRE(S_OK == owner.text.QueryInterface(&custom));
 	REQUIRE(S_OK == custom->SetCustomValidity(value));
 	Element sizes(owner.dom, L"sizes");
@@ -1286,6 +1488,8 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	REQUIRE(FAILED(select->put_size(5)));
 	REQUIRE(FAILED(custom->GetCustomValidity(&message)) && !message);
 	REQUIRE(FAILED(custom->SetCustomValidity(NULL)));
+	REQUIRE(FAILED(fieldCommands->ReportControlValidity(&fieldValid)) && !fieldValid);
+	fieldCommands.Release();
 	custom.Release();
 	REQUIRE(FAILED(source->GetFormDataSnapshot(NULL, &rejected)) && !rejected);
 	source.Release();
@@ -1297,6 +1501,9 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 	REQUIRE(FAILED(rules->put_required(VARIANT_FALSE)));
 	rules.Release();
 	Element designField(owner.dom, L"text");
+	REQUIRE(S_OK == designField.html.QueryInterface(&fieldCommands));
+	fieldValid = VARIANT_TRUE;
+	REQUIRE(FAILED(fieldCommands->CheckControlValidity(&fieldValid)) && !fieldValid);
 	REQUIRE(S_OK == designField.html.QueryInterface(&custom));
 	REQUIRE(FAILED(custom->GetCustomValidity(&message)) && !message);
 	REQUIRE(FAILED(custom->SetCustomValidity(value)));
@@ -1348,6 +1555,10 @@ static void VerifyNativeBoundaries (IClassFactory* factory)
 
 static void NativeDom (IClassFactory* factory, bool mixed)
 {
+	{
+		View commands(factory);
+		VerifyFieldCommands(commands, mixed);
+	}
 	static const char markup[] = FORM
 		"<div id='metadata' DATA-flag='' aria-label='row' data-@></div>"
 		"<div id='tokens' class='a old b next c'></div><div id='peer' class='a next b old c'></div>"

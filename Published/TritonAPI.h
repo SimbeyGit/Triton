@@ -421,6 +421,23 @@ interface __declspec(uuid("72CD6A85-ABB4-4799-BE7F-3E816A068496")) ITritonContro
 
 extern __declspec(selectany) const IID IID_ITritonControlValidity = __uuidof(ITritonControlValidity);
 
+// Optional commands on the same controls, including those without a form.
+// Both return S_OK with VARIANT_TRUE for valid or excluded controls. An
+// invalid control dispatches one cancelable, non-bubbling synthetic invalid
+// event and yields VARIANT_FALSE even if canceled. Use TritonIncludeSynthetic.
+// ReportControlValidity requests focus on this control if the event was
+// uncanceled and the control remains invalid and focusable. Neither command
+// submits. GetValidity remains silent. The output is required and cleared on
+// failure. Recursive checks of the same owner form or unowned control fail
+// with HRESULT_FROM_WIN32(ERROR_BUSY).
+interface __declspec(uuid("71CFFC3D-471D-4F4A-A4D9-C4F73B63203B")) ITritonControlValidity2 : ITritonControlValidity
+{
+	IFACEMETHOD(CheckControlValidity)(VARIANT_BOOL* valid) = 0;
+	IFACEMETHOD(ReportControlValidity)(VARIANT_BOOL* valid) = 0;
+};
+
+extern __declspec(selectany) const IID IID_ITritonControlValidity2 = __uuidof(ITritonControlValidity2);
+
 // Query a validation-capable control on the owning STA in active Normal
 // mode. The host supplies plain text (up to 32767 UTF-16 units, no embedded
 // NUL). NULL or empty clears the error. GetCustomValidity returns an owned
