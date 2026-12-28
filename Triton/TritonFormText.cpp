@@ -176,6 +176,32 @@ Cleanup:
 
 VOID CTritonControl::FormSelectionChanged (sysint field)
 {
+	// Value changes also come through here. Observe the model even when
+	// the field has no visible caret, without forcing layout or focus.
+	if(m_srDocument && m_srDocument->m_fieldSelections.Length())
+	{
+		CTritonTextContent* content = m_srDocument->GetTextContent();
+		const TritonFormControl& control = content->Forms()->Control(field);
+		CTritonDocument::FieldSelectionWatch* watch;
+		if(SUCCEEDED(m_srDocument->m_fieldSelections.FindPtr(content->GetElement(control.element).editId, &watch)))
+		{
+			if(m_srDocument->IsNativeDomActive() && m_srDocument->DialogAllowsElement(control.element))
+			{
+				// Keep a pending field in its original round. Edits from a
+				// listener to an already delivered field wait for the next post.
+				if(!watch->due)
+				{
+					watch->due = m_srDocument->m_fieldSelectionRounds + 1;
+				}
+				m_srDocument->m_fieldSelectionPending = true;
+				PostViewEvents();
+			}
+			else
+			{
+				watch->Update(control);
+			}
+		}
+	}
 	if(m_srDocument && PresentationWindow() && field == m_srDocument->FocusedTextField())
 	{
 		CTritonTextContent* content = m_srDocument->GetTextContent();

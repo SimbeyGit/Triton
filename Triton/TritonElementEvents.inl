@@ -52,7 +52,8 @@ static PCWSTR ElementEventName (DWORD kind)
 		{TritonEventResize, L"resize"},
 		{TritonEventBoundsChange, L"boundschange"},
 		{TritonEventClippedBoundsChange, L"clippedboundschange"},
-		{TritonEventClippedFragmentsChange, L"clippedfragmentschange"}
+		{TritonEventClippedFragmentsChange, L"clippedfragmentschange"},
+		{TritonEventTextSelectionChange, L"textselectionchange"}
 	};
 	for(UINT i = 0; i < ARRAYSIZE(names); ++i)
 	{
@@ -204,6 +205,11 @@ public:
 	bool Matches (const TritonNodeIdentity& key) const
 	{
 		return node.generation == key.generation && node.serial == key.serial && node.kind == key.kind;
+	}
+
+	bool WatchesFieldSelection () const
+	{
+		return !scope && TritonEventTextSelectionChange == kind && (options & TritonIncludeSynthetic);
 	}
 
 	bool WatchesGeometry () const
@@ -481,10 +487,10 @@ HRESULT CTritonDocument::ChangeNativeListener (CTritonDomBinding* binding, DWORD
 	listener->extended.Attach(extended.Detach());
 	listener->documentSink.Attach(scoped.Detach());
 	CheckNoTrace(m_domEvents.Add(editId, name, listener, capture, false, (options & TritonPassive) != 0,
-		TritonEventScroll == kind || TritonEventResize == kind || IsBoundsEvent(kind)));
-	if(listener->WatchesGeometry())
+		TritonEventScroll == kind || TritonEventResize == kind || IsBoundsEvent(kind) || TritonEventTextSelectionChange == kind));
+	if(listener->WatchesGeometry() || listener->WatchesFieldSelection())
 	{
-		hr = WatchGeometry(editId, index, kind);
+		hr = listener->WatchesFieldSelection() ? WatchFieldSelection(editId, index) : WatchGeometry(editId, index, kind);
 		if(FAILED(hr))
 		{
 			m_domEvents.Remove(editId, name, listener, capture);
@@ -507,6 +513,14 @@ VOID CTritonDocument::ChangeListenerCount (const CNativeElementListener* listene
 		if(!add)
 		{
 			UnwatchGeometry(listener->editId, kind);
+		}
+	}
+	else if(listener->WatchesFieldSelection())
+	{
+		FieldSelectionWatch* watch;
+		if(!add && SUCCEEDED(m_fieldSelections.FindPtr(listener->editId, &watch)) && !--watch->listeners)
+		{
+			m_fieldSelections.Remove(listener->editId, NULL);
 		}
 	}
 	else if(TritonEventScroll == kind)
@@ -539,9 +553,96 @@ bool CTritonDocument::GeometryPending () const
 VOID CTritonControl::PostViewEvents ()
 {
 	if(!m_viewEventHold && !m_viewEventPosted && m_hwnd && m_srDocument &&
-		(m_srDocument->m_scrollEvents.Length() || m_srDocument->GeometryPending()))
+		(m_srDocument->m_scrollEvents.Length() || m_srDocument->GeometryPending() || m_srDocument->m_fieldSelectionPending))
 	{
 		m_viewEventPosted = 0 != PostMessageW(m_hwnd, WM_TRITON_VIEW_EVENTS, 0, 0);
+	}
+}
+
+bool CTritonDocument::FieldSelectionWatch::Update (const TritonFormControl& field)
+{
+	const bool changed = start != field.selectionStart || end != field.selectionEnd || backward != field.selectionBackward;
+	due = 0;
+	start = field.selectionStart;
+	end = field.selectionEnd;
+	backward = field.selectionBackward;
+	return changed;
+}
+
+HRESULT CTritonDocument::WatchFieldSelection (ULONG identity, sysint element)
+{
+	HRESULT hr = S_OK;
+	const TritonStyledElement& entry = m_srTextContent->GetElement(element);
+	// Ancestors may capture without observing a field of their own.
+	CheckIfIgnore(entry.iField < 0 || entry.iOption >= 0, S_OK);
+	const TritonFormControl& field = m_srTextContent->Forms()->Control(entry.iField);
+	CheckIfIgnore(!field.IsText() || TritonFormControl::Password == field.kind, S_OK);
+	FieldSelectionWatch* existing;
+	if(SUCCEEDED(m_fieldSelections.FindPtr(identity, &existing)))
+	{
+		++existing->listeners;
+	}
+	else
+	{
+		FieldSelectionWatch watch = {element, 1};
+		watch.Update(field);
+		hr = m_fieldSelections.Add(identity, watch);
+	}
+
+Cleanup:
+	return hr;
+}
+
+VOID CTritonDocument::DeliverFieldSelectionEvents (bool notify)
+{
+	if(notify && !m_fieldSelectionPending)
+	{
+		return;
+	}
+	m_fieldSelectionPending = false;
+	const ULONG generation = m_domGeneration;
+	const UINT round = ++m_fieldSelectionRounds;
+	const bool deliver = notify && round <= 8 && IsNativeDomActive();
+	sysint i = 0;
+	while(i < m_fieldSelections.Length())
+	{
+		const ULONG identity = m_fieldSelections.GetKey(i);
+		FieldSelectionWatch& watch = *m_fieldSelections.GetValuePtr(i++);
+		// Finish this batch even if a previous sink queued more work.
+		// At the feedback limit or on hide, just refresh the baselines.
+		if(deliver && watch.due != round)
+		{
+			continue;
+		}
+		const sysint element = watch.element;
+		const TritonStyledElement& entry = m_srTextContent->GetElement(element);
+		if(entry.iField < 0 || entry.iOption >= 0)
+		{
+			continue;
+		}
+		const TritonFormControl& field = m_srTextContent->Forms()->Control(entry.iField);
+		if(!field.IsText() || TritonFormControl::Password == field.kind || !watch.Update(field) ||
+			!deliver || !DialogAllowsElement(element))
+		{
+			continue;
+		}
+		CTritonDomEvent event(ElementEventName(TritonEventTextSelectionChange), TritonEventSynthetic, false, false);
+		event.nativeOnly = true;
+		DispatchDomEvent(element, event);
+		// Never retain field or watch references across host code. A once
+		// listener can remove the current key, and a callback can rebind it.
+		if(generation != m_domGeneration || !IsNativeDomActive())
+		{
+			break;
+		}
+		if(m_fieldSelections.IndexOf(identity, &i))
+		{
+			++i;
+		}
+	}
+	if(!m_fieldSelectionPending)
+	{
+		m_fieldSelectionRounds = 0;
 	}
 }
 
@@ -890,6 +991,11 @@ CNativeElementListener* CTritonDocument::UnlinkElementListeners (const TArray<sy
 			S_OK == m_srTextContent->DomArena()->Identify(m_srTextContent->GetElement(index).node, key) && entry->Matches(key))
 		{
 			entry->index = index;
+			FieldSelectionWatch* watch;
+			if(entry->WatchesFieldSelection() && SUCCEEDED(m_fieldSelections.FindPtr(entry->editId, &watch)))
+			{
+				watch->element = index;
+			}
 			link = &entry->next;
 		}
 		else
@@ -924,6 +1030,8 @@ VOID CTritonDocument::EndInteractiveSession ()
 	m_retiringListeners = true;
 	++m_domGeneration;
 	CNativeElementListener* listeners = UnlinkElementListeners(NULL);
+	m_fieldSelectionPending = false;
+	m_fieldSelectionRounds = 0;
 	m_domEvents.Clear();
 	RevokeScript();
 	ReleaseElementListeners(listeners);

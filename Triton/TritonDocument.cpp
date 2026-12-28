@@ -160,6 +160,8 @@ CTritonDocument::CTritonDocument () :
 	m_elementListeners(NULL),
 	m_retiringListeners(false),
 	m_scrollListeners(0),
+	m_fieldSelectionPending(false),
+	m_fieldSelectionRounds(0),
 	m_watchedFragments(0),
 	m_geometryCursor(0),
 	m_geometryRounds(0),

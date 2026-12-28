@@ -191,6 +191,23 @@ private:
 	VOID ChangeListenerCount (const CNativeElementListener* listener, bool add);
 	VOID DeliverScrollEvents ();
 
+	struct FieldSelectionWatch
+	{
+		sysint element;
+		UINT listeners;
+		UINT due;
+		DWORD start;
+		DWORD end;
+		bool backward;
+
+		bool Update (const TritonFormControl& field);
+	};
+	TMap<ULONG, FieldSelectionWatch> m_fieldSelections;
+	bool m_fieldSelectionPending;
+	UINT m_fieldSelectionRounds;
+	HRESULT WatchFieldSelection (ULONG identity, sysint element);
+	VOID DeliverFieldSelectionEvents (bool notify);
+
 	// One baseline per live element and kind, shared by all opted-in sinks.
 	// Only fragment listeners retain an ordered list. Bound the combined
 	// storage even if many nested elements cover the same wrapped text.

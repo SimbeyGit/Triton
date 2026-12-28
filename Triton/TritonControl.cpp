@@ -1691,6 +1691,7 @@ LRESULT CALLBACK CTritonControl::WindowProc (HWND hwnd, UINT uMsg, WPARAM wParam
 				TStackRef<CTritonDocument> document(control->m_srDocument);
 				document->DeliverGeometryEvents();
 				document->DeliverScrollEvents();
+				document->DeliverFieldSelectionEvents(true);
 				--control->m_viewEventHold;
 				control->PostViewEvents();
 			}
@@ -1914,6 +1915,7 @@ LRESULT CALLBACK CTritonControl::WindowProc (HWND hwnd, UINT uMsg, WPARAM wParam
 		{
 			control->m_srDocument->m_scrollEvents.Clear();
 			control->m_srDocument->ResetGeometryBaselines();
+			control->m_srDocument->DeliverFieldSelectionEvents(false);
 		}
 	}
 	else if(WM_SIZE == uMsg || WM_MOVE == uMsg || (WM_SHOWWINDOW == uMsg && wParam))

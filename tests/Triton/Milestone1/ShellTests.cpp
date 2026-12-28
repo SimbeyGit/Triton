@@ -3636,7 +3636,7 @@ static HRESULT TestResizeLifetime (IOleObject* control, HWND child)
 	CheckAlloc(sink);
 	VerifyShell(GetClientRect(child, &rect) && rect.right > 80);
 	Check(panel->get_clientWidth(&before));
-	VerifyShell(E_INVALIDARG == events->AddEventListener(37, sink, TritonIncludeSynthetic));
+	VerifyShell(E_INVALIDARG == events->AddEventListener(38, sink, TritonIncludeSynthetic));
 	Check(events->AddEventListener(TritonEventBoundsChange, sink, TritonIncludeSynthetic));
 	Check(events->AddEventListener(TritonEventResize, sink, TritonIncludeSynthetic));
 	VerifyShell(SetWindowPos(child, NULL, 0, 0, rect.right - 60, rect.bottom, flags));
@@ -3912,6 +3912,141 @@ static DWORD WINAPI WrongThreadClip (void* data)
 	IHTMLRectCollection* fragments = reinterpret_cast<IHTMLRectCollection*>(1);
 	return RPC_E_WRONG_THREAD == target->GetClippedClientRect(&rect) && !rect &&
 		RPC_E_WRONG_THREAD == target->GetClippedClientRects(&fragments) && !fragments;
+}
+
+class CFieldSelectionSink : public CBaseUnknown, public ITritonElementEventSink2
+{
+public:
+	UINT count;
+	LONG first;
+	LONG last;
+	bool failed;
+
+	CFieldSelectionSink () : count(0), first(-1), last(-1), failed(false)
+	{
+	}
+
+	IMP_BASE_UNKNOWN
+	BEGIN_UNK_MAP
+		UNK_INTERFACE(ITritonElementEventSink)
+		UNK_INTERFACE(ITritonElementEventSink2)
+	END_UNK_MAP
+
+	IFACEMETHODIMP OnElementEvent (const TritonElementEvent*, DWORD*)
+	{
+		failed = true;
+		return E_UNEXPECTED;
+	}
+
+	IFACEMETHODIMP OnElementEvent2 (const TritonElementEvent* info, const TritonElementEventDetails* details, DWORD* actions)
+	{
+		HRESULT hr = S_OK;
+		TStackRef<ITritonTextControl> field;
+		++count;
+		VerifyShell(TritonEventTextSelectionChange == info->kind && TritonPhaseTarget == info->phase);
+		VerifyShell(info->target && info->target == info->currentTarget && !info->submitter);
+		VerifyShell(TritonOriginSynthetic == info->origin && !info->state && !details->available && !*actions);
+		Check(info->target->QueryInterface(IID_ITritonTextControl, reinterpret_cast<void**>(&field)));
+		Check(field->get_selectionStart(&first));
+		Check(field->get_selectionEnd(&last));
+
+	Cleanup:
+		if(FAILED(hr))
+		{
+			failed = true;
+		}
+		return hr;
+	}
+};
+
+static HRESULT TestFieldSelectionEvents (IOleObject* control, HWND child)
+{
+	static const WCHAR page[] = L"<!doctype html><style>body{margin:0}input{width:260px;height:36px}</style>"
+		L"<input id='field' value='abcdef'><dialog id='modal'><input id='inside' value='abc'></dialog>";
+	HRESULT hr;
+	const DWORD kind = TritonEventTextSelectionChange;
+	const DWORD opt = TritonIncludeSynthetic;
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IWebBrowser2> browser;
+	TStackRef<IDispatch> dispatch;
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<IHTMLDocument3> dom;
+	TStackRef<IHTMLElement2> focus;
+	TStackRef<ITritonTextControl> field;
+	TStackRef<ITritonTextControl> inside;
+	TStackRef<ITritonElementEvents> events;
+	TStackRef<ITritonElementEvents> inner;
+	TStackRef<ITritonHtmlDialogElement> modal;
+	TStackRef<CFieldSelectionSink> sink;
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&browser));
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	Check(browser->get_Document(&dispatch));
+	Check(dispatch.QueryInterface(&document));
+	Check(dispatch.QueryInterface(&dom));
+	Check(FindField(dom, L"field", &field));
+	Check(field.QueryInterface(&focus));
+	Check(field.QueryInterface(&events));
+	Check(FindField(dom, L"modal", &modal));
+	Check(FindField(dom, L"inside", &inside));
+	Check(inside.QueryInterface(&inner));
+	sink.Attach(__new CFieldSelectionSink);
+	CheckAlloc(sink);
+	Check(focus->focus());
+	Check(field->setSelectionRange(1, 4, CStackBSTR(L"backward")));
+	Check(events->AddEventListener(kind, sink, opt));
+	PumpHostEvents();
+	VerifyShell(!sink->count);
+	NavigationKey(child, VK_RIGHT);
+	VerifyShell(!sink->count);
+	PumpHostEvents();
+	VerifyShell(1 == sink->count && 4 == sink->first && 4 == sink->last);
+	SendMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(140, 16));
+	SendMessageW(child, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(10, 16));
+	SendMessageW(child, WM_LBUTTONUP, 0, MAKELPARAM(10, 16));
+	PumpHostEvents();
+	VerifyShell(2 == sink->count && sink->first < sink->last && !sink->failed);
+	wprintf(L"PASS field selection event keyboard collapse, pointer drag and extended sink range reads\n");
+
+	Check(field->setSelectionRange(1, 1, NULL));
+	Check(modal->ShowModal());
+	Check(inner->AddEventListener(kind, sink, opt));
+	Check(inside->setSelectionRange(2, 2, NULL));
+	PumpHostEvents();
+	VerifyShell(3 == sink->count && 2 == sink->first && 2 == sink->last);
+	Check(field->setSelectionRange(3, 3, NULL));
+	Check(modal->Close(NULL));
+	PumpHostEvents();
+	VerifyShell(3 == sink->count);
+	Check(field->setSelectionRange(5, 5, NULL));
+	ShowWindow(child, SW_HIDE);
+	ShowWindow(child, SW_SHOWNOACTIVATE);
+	PumpHostEvents();
+	VerifyShell(3 == sink->count);
+	Check(field->setSelectionRange(4, 4, NULL));
+	PumpHostEvents();
+	VerifyShell(4 == sink->count && 4 == sink->first && !sink->failed);
+	wprintf(L"PASS field selection event modal scope, hidden view drops pending work and observation resumes\n");
+
+	Check(field->setSelectionRange(0, 1, NULL));
+	Check(document->put_designMode(CStackBSTR(L"On")));
+	Check(document->put_designMode(CStackBSTR(L"Off")));
+	PumpHostEvents();
+	VerifyShell(4 == sink->count);
+	field.Release();
+	events.Release();
+	Check(FindField(dom, L"field", &field));
+	Check(field.QueryInterface(&events));
+	Check(events->AddEventListener(kind, sink, opt));
+	Check(field->setSelectionRange(2, 5, NULL));
+	Check(loader->LoadHtml(SLP(page), L"about:blank"));
+	PumpHostEvents();
+	VerifyShell(4 == sink->count && !sink->failed);
+	wprintf(L"PASS field selection event Design mode and reload discard pending changes\n");
+
+Cleanup:
+	return hr;
 }
 
 static DWORD WINAPI WrongThreadReplace (void* data)
@@ -10707,6 +10842,7 @@ static HRESULT TestShell (PCWSTR pcwzDLL, PCWSTR pcwzFixture)
 	Check(TestScrollEventLifetime(srObject, hwndChild));
 	Check(TestWindowScrolling(srObject, hwndChild));
 	Check(TestNearestScroll(srObject, hwndChild));
+	Check(TestFieldSelectionEvents(srObject, hwndChild));
 	Check(TestReplaceSelection(srObject));
 	Check(TestClippedClientRect(srObject, hwndChild));
 	Check(TestElementPress(srObject, hwndChild));

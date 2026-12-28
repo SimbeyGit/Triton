@@ -4012,8 +4012,242 @@ static void VerifyReplaceSelection (View& view, bool mixed)
 	wprintf(L"PASS replace selection silent native edit, field undo policy, clean markup and history, scripting denied\n");
 }
 
+static void ReadCompletedField (CSink*, const TritonElementEvent* info)
+{
+	TStackRef<ITritonTextControl> field;
+	TStackRef<IHTMLInputElement> input;
+	TStackRef<IHTMLTextAreaElement> area;
+	CStackBSTR value;
+	REQUIRE(TritonEventTextSelectionChange == info->kind && TritonPhaseTarget == info->phase);
+	REQUIRE(TritonOriginSynthetic == info->origin && !info->state && info->target == info->currentTarget);
+	REQUIRE(S_OK == info->target->QueryInterface(IID_ITritonTextControl, reinterpret_cast<void**>(&field)));
+	if(S_OK == field.QueryInterface(&input))
+	{
+		REQUIRE(S_OK == input->get_value(&value) && !lstrcmpW(value, L"aXYef"));
+		CheckReplacementRange(field, 3, 3);
+	}
+	else
+	{
+		REQUIRE(S_OK == field.QueryInterface(&area));
+		REQUIRE(S_OK == area->get_value(&value) && !lstrcmpW(value, L"aX\nYef"));
+		CheckReplacementRange(field, 4, 4);
+	}
+}
+
+static void ChangeSelectionAgain (CSink* sink, const TritonElementEvent* info)
+{
+	TStackRef<ITritonTextControl> field;
+	const UINT count = sink->count;
+	REQUIRE(count <= 8);
+	REQUIRE(S_OK == info->target->QueryInterface(IID_ITritonTextControl, reinterpret_cast<void**>(&field)));
+	const LONG offset = count % 2 ? 0 : 1;
+	REQUIRE(S_OK == field->setSelectionRange(offset, offset, NULL));
+	Pump();
+	REQUIRE(count == sink->count);
+}
+
+static void VerifyFieldSelectionEvents (View& view, bool mixed)
+{
+	static const char page[] = "<!doctype html><form id='form'><input id='text' value='abcdef' maxlength='6'>"
+		"<div id='slot'><textarea id='area'>abcdef</textarea></div><input id='read' readonly value='abc'>"
+		"<input id='secret' type='password' value='abc'><button id='other' type='button'>Focus</button></form>"
+		"<script>var area=document.getElementById('area'),count=0;"
+		"area.addEventListener('textselectionchange',function(){document.getElementById('text').value=String(++count);});"
+		"function tritonCommand(x){if(x==='dispatch')area.dispatchEvent(new Event('textselectionchange'));"
+		"else area.setSelectionRange(1,4,'backward');}</script>";
+	view.Load(SLP(page), mixed);
+	Element text(view.dom, L"text");
+	Element area(view.dom, L"area");
+	Element form(view.dom, L"form");
+	Element other(view.dom, L"other");
+	const DWORD kind = TritonEventTextSelectionChange;
+	const DWORD opt = TritonIncludeSynthetic;
+	const DWORD capture = opt | TritonCapture;
+	TStackRef<ITritonDocumentEvents> events;
+	TStackRef<ITritonTextControl2> input;
+	TStackRef<ITritonTextControl2> multi;
+	TStackRef<IHTMLFormElement> reset;
+	TStackRef<IHTMLDocument2> document;
+	TStackRef<CViewCapture> pageSink;
+	TStackRef<CSink> target;
+	TStackRef<CSink> once;
+	TStackRef<CSink> filtered;
+	TStackRef<CSink> parent;
+	TStackRef<CSink> bubble;
+	TStackRef<CSink> single;
+	CStackBSTR backward(L"backward");
+	CStackBSTR forward(L"forward");
+	CStackBSTR lines(L"X\r\nY");
+	REQUIRE(37 == kind);
+	REQUIRE(S_OK == view.dom.QueryInterface(&events));
+	REQUIRE(S_OK == view.dom.QueryInterface(&document));
+	REQUIRE(S_OK == text.html.QueryInterface(&input));
+	REQUIRE(S_OK == area.html.QueryInterface(&multi));
+	REQUIRE(S_OK == form.html.QueryInterface(&reset));
+	pageSink.Attach(__new CViewCapture(kind));
+	target.Attach(__new CSink);
+	target->target = area.html;
+	once.Attach(__new CSink);
+	filtered.Attach(__new CSink);
+	parent.Attach(__new CSink(TritonPreventDefault));
+	bubble.Attach(__new CSink);
+	single.Attach(__new CSink);
+	REQUIRE(S_OK == events->AddEventListener(TritonScopeWindow, kind, pageSink, capture));
+	REQUIRE(S_OK == events->AddEventListener(TritonScopeDocument, kind, pageSink, capture));
+	form.Add(kind, parent, capture);
+	form.Add(kind, bubble, opt);
+	area.Add(kind, filtered, TritonOnce);
+	other.Focus();
+	REQUIRE(S_OK == multi->setSelectionRange(2, 2, NULL));
+	Pump();
+	REQUIRE(!filtered->count && !parent->count && !pageSink->count);
+	area.Add(kind, target, opt);
+	area.Add(kind, once, opt | TritonOnce);
+	REQUIRE(S_FALSE == area.events->AddEventListener(kind, target, opt));
+	Pump();
+	REQUIRE(!target->count && !once->count && !pageSink->count);
+	if(mixed)
+	{
+		Command(view, L"dispatch");
+		Pump();
+		view.CheckValue(L"1");
+		REQUIRE(!target->count && !once->count && !pageSink->count);
+		Command(view, L"range");
+		REQUIRE(!target->count);
+		Pump();
+		CheckReplacementRange(multi, 1, 4, backward);
+		REQUIRE(1 == target->count && 1 == once->count && 2 == pageSink->count);
+		view.CheckValue(L"1");
+		wprintf(L"PASS field selection event synthetic script dispatch isolated, real script range observed by native host\n");
+		return;
+	}
+
+	REQUIRE(S_OK == multi->setSelectionRange(1, 4, backward));
+	REQUIRE(!target->count);
+	Pump();
+	REQUIRE(1 == target->count && 1 == once->count && 2 == pageSink->count);
+	REQUIRE(TritonPhaseCapture == parent->phase && parent->order < target->order);
+	REQUIRE(TritonPhaseTarget == target->phase && !target->state && TritonOriginSynthetic == target->origin);
+	REQUIRE(S_OK == multi->put_selectionDirection(forward));
+	Pump();
+	REQUIRE(2 == target->count && 1 == once->count && 2 == parent->count && 4 == pageSink->count);
+	REQUIRE(!bubble->count && !filtered->count);
+	CheckFieldFocus(document, other);
+	wprintf(L"PASS field selection event silent baseline, opt-in, capture, duplicate, once and unfocused direction change\n");
+
+	area.Focus();
+	other.Focus();
+	REQUIRE(S_OK == multi->setSelectionRange(1, 4, forward));
+	REQUIRE(S_OK == multi->setSelectionRange(0, 0, NULL));
+	REQUIRE(S_OK == multi->setSelectionRange(1, 4, forward));
+	Pump();
+	REQUIRE(2 == target->count);
+	text.Add(kind, single, opt);
+	REQUIRE(S_OK == input->setSelectionRange(1, 4, backward));
+	Pump();
+	REQUIRE(1 == single->count);
+	REQUIRE(HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE) == input->ReplaceSelection(CStackBSTR(L"wxyz")));
+	Pump();
+	REQUIRE(1 == single->count);
+	single->during = ReadCompletedField;
+	target->during = ReadCompletedField;
+	REQUIRE(S_OK == input->ReplaceSelection(lines));
+	REQUIRE(S_OK == multi->ReplaceSelection(lines));
+	REQUIRE(1 == single->count && 2 == target->count);
+	Pump();
+	REQUIRE(2 == single->count && 3 == target->count);
+	REQUIRE(S_OK == input->setSelectionRange(1, 3, backward));
+	REQUIRE(S_OK == input->ReplaceSelection(lines));
+	Pump();
+	REQUIRE(2 == single->count);
+	single->during = NULL;
+	REQUIRE(S_OK == input->setSelectionRange(1, 3, backward));
+	Pump();
+	single->during = ReadCompletedField;
+	REQUIRE(S_OK == input->ReplaceSelection(lines));
+	Pump();
+	REQUIRE(4 == single->count);
+	single->during = NULL;
+	target->during = NULL;
+	wprintf(L"PASS field selection event final value and caret for both controls, identical replacement, rejection and reversal\n");
+
+	REQUIRE(S_OK == view.text->put_value(CStackBSTR(L"ab")));
+	Pump();
+	CheckReplacementRange(input, 2, 2);
+	REQUIRE(5 == single->count);
+	REQUIRE(S_OK == view.text->put_value(CStackBSTR(L"cd")));
+	Pump();
+	REQUIRE(5 == single->count);
+	REQUIRE(S_OK == view.text->put_defaultValue(CStackBSTR(L"x")));
+	REQUIRE(S_OK == reset->reset());
+	Pump();
+	CheckReplacementRange(input, 1, 1);
+	REQUIRE(6 == single->count && 3 == target->count);
+	CheckFieldFocus(document, other);
+	wprintf(L"PASS field selection event clamping on value writes and Reset, value-only changes and focus alone stay silent\n");
+
+	Element secret(view.dom, L"secret");
+	Element read(view.dom, L"read");
+	TStackRef<ITritonTextControl> password;
+	TStackRef<ITritonTextControl> readonlyField;
+	TStackRef<CSink> sensitive;
+	TStackRef<CSink> allowed;
+	sensitive.Attach(__new CSink);
+	allowed.Attach(__new CSink);
+	REQUIRE(S_OK == secret.html.QueryInterface(&password));
+	REQUIRE(S_OK == read.html.QueryInterface(&readonlyField));
+	secret.Add(kind, sensitive, opt);
+	read.Add(kind, allowed, opt);
+	UINT captured = parent->count;
+	REQUIRE(S_OK == password->setSelectionRange(1, 2, NULL));
+	REQUIRE(S_OK == readonlyField->setSelectionRange(0, 2, backward));
+	Pump();
+	REQUIRE(!sensitive->count && 1 == allowed->count && captured + 1 == parent->count);
+	REQUIRE(!filtered->count && !bubble->count);
+	wprintf(L"PASS field selection event read-only text observed, password changes invisible to direct and capture listeners\n");
+
+	REQUIRE(S_OK == multi->setSelectionRange(2, 2, NULL));
+	REQUIRE(S_OK == text.html->insertAdjacentHTML(CStackBSTR(L"beforeBegin"), CStackBSTR(L"<input id='added'>")));
+	Pump();
+	REQUIRE(4 == target->count);
+	REQUIRE(S_OK == multi->setSelectionRange(3, 3, NULL));
+	area.Remove(kind, target);
+	area.Add(kind, target, opt);
+	Pump();
+	REQUIRE(4 == target->count);
+	Element slot(view.dom, L"slot");
+	REQUIRE(S_OK == multi->setSelectionRange(1, 1, NULL));
+	REQUIRE(S_OK == slot.html->put_innerHTML(CStackBSTR(L"<textarea id='area'>replacement</textarea>")));
+	Pump();
+	REQUIRE(4 == target->count && 1 == once->count);
+	wprintf(L"PASS field selection event survives live index changes, removal resets baseline, same-ID replacement drops pending work\n");
+
+	// Feedback from one field must not starve the next changed field.
+	REQUIRE(S_OK == readonlyField->setSelectionRange(1, 1, NULL));
+	single->during = ChangeSelectionAgain;
+	single->count = 0;
+	REQUIRE(S_OK == input->setSelectionRange(0, 1, NULL));
+	Pump();
+	REQUIRE(8 == single->count && 2 == allowed->count);
+	CheckReplacementRange(input, 1, 1);
+	single->during = NULL;
+	REQUIRE(S_OK == input->setSelectionRange(0, 0, NULL));
+	Pump();
+	REQUIRE(9 == single->count);
+	view.CheckDenied(1);
+	REQUIRE(S_OK == input->setSelectionRange(0, 1, NULL));
+	view.Close();
+	Pump();
+	REQUIRE(9 == single->count);
+	wprintf(L"PASS field selection event bounded feedback, nested pumps, recovery and teardown with scripting denied\n");
+}
+
 static void NativeDom (IClassFactory* factory, bool mixed)
 {
+	{
+		View selection(factory);
+		VerifyFieldSelectionEvents(selection, mixed);
+	}
 	{
 		View replace(factory);
 		VerifyReplaceSelection(replace, mixed);

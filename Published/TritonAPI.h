@@ -317,7 +317,15 @@ enum TritonElementEventKind
 	// Same direct TritonIncludeSynthetic opt-in, silent baseline, capture,
 	// coalescing and feedback limit as clipped bounds. Native only.
 	// A document retains at most 65,536 rectangles across observed lists.
-	TritonEventClippedFragmentsChange = 36
+	TritonEventClippedFragmentsChange = 36,
+	// Observe a non-password text input or textarea, including read-only
+	// and unfocused fields. Read ITritonTextControl on the target for the
+	// final UTF-16 start, end and direction. No text is carried by the event.
+	// A direct listener with TritonIncludeSynthetic establishes a silent
+	// baseline. Changes that cancel out before delivery stay silent.
+	// Posted, native-only, synthetic, noncancelable, capture without bubbling.
+	// After eight consecutive feedback rounds, refresh the baseline silently.
+	TritonEventTextSelectionChange = 37
 };
 
 enum TritonElementEventOptions
