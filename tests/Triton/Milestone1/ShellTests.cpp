@@ -10562,6 +10562,8 @@ Cleanup:
 	return hr;
 }
 
+#include "../Editing/EditorBreaks.inl"
+
 static HRESULT TestAcceleratorEditing (IOleObject* object, IOleInPlaceActiveObject* active, CTestSite* site, HWND child)
 {
 	HRESULT hr;
@@ -10619,6 +10621,7 @@ static HRESULT TestAcceleratorEditing (IOleObject* object, IOleInPlaceActiveObje
 	Check(body->get_innerText(&actual));
 	VerifyShell(0 == lstrcmpW(actual, L"BC") && callbacks + 2 == site->m_cAccelerators);
 	wprintf(L"PASS host consumes Delete or lets the editor remove exactly one character\n");
+	Check(TestEditorBreaks(document, body, child));
 
 Cleanup:
 	return hr;

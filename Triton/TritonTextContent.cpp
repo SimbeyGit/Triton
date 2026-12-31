@@ -1472,8 +1472,33 @@ UINT CTritonTextContent::TextOffsetAtMarkup (ULONG position, ULONG start, ULONG 
 	for(sysint i = 0; i < m_aOrigins.Length(); i++)
 	{
 		const TextOrigin& origin = m_aOrigins[i];
+		if(UINT_MAX == origin.dom.sourceByte)
+		{
+			// A rendered BR owns a newline and two markup edges. Generated
+			// block separators have no corresponding tag to step across.
+			if(origin.dom.iElement < 0)
+			{
+				continue;
+			}
+			const TritonStyledElement& element = m_aElements[origin.dom.iElement];
+			if(GUMBO_TAG_BR != element.tag || element.cbMarkupStart >= element.cbMarkupEnd ||
+				element.cbMarkupStart < start || element.cbMarkupEnd > end)
+			{
+				continue;
+			}
+			if(position <= element.cbMarkupStart)
+			{
+				return origin.ichText;
+			}
+			last = origin.ichText + origin.cchText;
+			if(position <= element.cbMarkupEnd)
+			{
+				return last;
+			}
+			continue;
+		}
 		TextMarkup text;
-		if(UINT_MAX == origin.dom.sourceByte || FAILED(m_aTextMarkup.Find(origin.dom.sourceByte, &text)))
+		if(FAILED(m_aTextMarkup.Find(origin.dom.sourceByte, &text)))
 		{
 			continue;
 		}

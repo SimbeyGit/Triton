@@ -1163,7 +1163,6 @@ HRESULT CTritonDocument::ReplaceSelection (BSTR text, bool html, bool backwards)
 	m_srSelection->OrderedBoundaries(range.first, range.last);
 	bool deleting = !SysStringLen(text);
 	bool collapsed = !m_srSelection->HasRange();
-	bool preserveLine = deleting && PrepareEditLine(range, true);
 	if(deleting && collapsed)
 	{
 		Check(DeleteDomUnit(backwards, range, caret));
@@ -1175,7 +1174,10 @@ HRESULT CTritonDocument::ReplaceSelection (BSTR text, bool html, bool backwards)
 		}
 		CheckIfIgnore(!m_srTextContent->Boundaries().Compare(range.first, range.last), S_FALSE);
 	}
-	if(deleting && preserveLine)
+	// A collapsed Backspace or Delete can cover the whole paragraph only
+	// after DeleteDomUnit has identified the adjacent break or grapheme.
+	bool preserveLine = deleting && PrepareEditLine(range, true);
+	if(preserveLine)
 	{
 		placeholder.Attach(SysAllocStringLen(SLP(L"\xa0")));
 		CheckAlloc(placeholder);
@@ -1185,7 +1187,7 @@ HRESULT CTritonDocument::ReplaceSelection (BSTR text, bool html, bool backwards)
 	UINT start = m_srTextContent->TextAtBoundary(range.first);
 	UINT end = m_srTextContent->TextAtBoundary(range.last);
 	Check(ReplaceBoundaryRange(range, start, end, text, html, inserted));
-	caret = deleting && preserveLine ? inserted.first : inserted.last;
+	caret = preserveLine ? inserted.first : inserted.last;
 	m_srSelection->RestoreBoundaries(caret, caret, !deleting);
 	NotifySelectionChanged();
 

@@ -125,3 +125,19 @@ Cleanup:
 	}
 	return hr;
 }
+
+static HRESULT GetEditorElementRect (IHTMLElement* element, RECT& rect)
+{
+	HRESULT hr;
+	TStackRef<IHTMLElement2> geometry;
+	TStackRef<IHTMLRect> bounds;
+	Check(element->QueryInterface(IID_PPV_ARGS(&geometry)));
+	Check(geometry->getBoundingClientRect(&bounds));
+	Check(bounds->get_left(&rect.left));
+	Check(bounds->get_top(&rect.top));
+	Check(bounds->get_right(&rect.right));
+	Check(bounds->get_bottom(&rect.bottom));
+
+Cleanup:
+	return hr;
+}

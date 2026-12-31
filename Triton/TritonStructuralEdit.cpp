@@ -1845,9 +1845,10 @@ static bool LinePlaceholder (const GumboNode* node)
 	const GumboVector& children = node->v.element.children;
 	if(!children.length)
 	{
-		// A void object is content even when it contributes no text.
+		// An explicit break is content, unlike the NBSP used for an empty line.
 		switch(node->v.element.tag)
 		{
+		case GUMBO_TAG_BR:
 		case GUMBO_TAG_IMG: case GUMBO_TAG_INPUT: case GUMBO_TAG_IFRAME: case GUMBO_TAG_OBJECT:
 		case GUMBO_TAG_EMBED: case GUMBO_TAG_VIDEO: case GUMBO_TAG_AUDIO:
 			return false;
