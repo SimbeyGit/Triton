@@ -15,6 +15,43 @@ from urllib.parse import parse_qsl, urlsplit
 import zlib
 
 
+MIB = 1024 * 1024
+
+# Encoded size and expected requests per run, including user-initiated retries.
+IMAGE_CASES = {
+    "denied": (0, 0),
+    "automatic": (16 * MIB, 1),
+    "linked": (16 * MIB + 1, 2),
+    "stream": (16 * MIB + 1, 2),
+    "enter": (32 * MIB, 2),
+    "space": (17 * MIB, 2),
+    "file": (32 * MIB + 1, 1),
+    "axis": (0, 1),
+    "pixels": (0, 1),
+    "document": (16 * MIB + 1, 1),
+    "retained": (16 * MIB, 1),
+    "shared": (8 * MIB + 1, 2),
+}
+
+
+def png(count, width=240, height=80):
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+
+    header = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
+    raw = b'\0' + b'\x24\xb5\x52' * width
+    codec = zlib.compressobj(1)
+    image = chunk(b'IDAT', b''.join(codec.compress(raw) for _ in range(height)) + codec.flush())
+    end = chunk(b'IEND', b'')
+    if count:
+        # A private ancillary chunk sets the exact encoded length without
+        # increasing the raster, corrupting IDAT or appending trailing bytes.
+        header += chunk(b'paDd', bytes(count - len(header) - len(image) - len(end) - 12))
+    result = header + image + end
+    assert not count or len(result) == count
+    return result
+
+
 def make_woff(font):
     flavor, count = struct.unpack_from(">IH", font)
     entries = bytearray()
@@ -179,7 +216,17 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(document)
             return
-        if self.path == "/iframe-top":
+        if self.path.startswith("/image-limit/"):
+            case = self.path.rsplit("/", 1)[1]
+            if case == "axis":
+                document = png(0, 8193, 1)
+            elif case == "pixels":
+                document = png(0, 8192, 4097)
+            else:
+                document = png(IMAGE_CASES[case][0])
+            kind = "image/png"
+            code = 200
+        elif self.path == "/iframe-top":
             alternate_host = self.headers["Host"].replace("127.0.0.1", "localhost")
             document = (
                 '<!doctype html><title>iframe-top</title><style>body{margin:0}</style>'
@@ -266,7 +313,8 @@ class Handler(BaseHTTPRequestHandler):
             code = 404
         self.send_response(code)
         self.send_header("Content-Type", kind)
-        self.send_header("Content-Length", str(len(document)))
+        if self.path != "/image-limit/stream":
+            self.send_header("Content-Length", str(len(document)))
         self.end_headers()
         try:
             if delay:
@@ -293,14 +341,21 @@ def main():
         dlls = root / "target"
         try:
             for config in ("Debug", "Release"):
+                previous = Handler.requests.copy()
                 process = subprocess.run(
                     [output / "ShellTests.exe", dlls / config / "Triton.dll", output / f"{config}-network.html"],
-                    env=env, capture_output=True, text=True, timeout=25,
+                    env=env, capture_output=True, text=True, timeout=60,
                 )
                 log = process.stdout + process.stderr
                 (output / f"{config}-network.log").write_text(log, encoding="utf-8")
                 print(f"{config}\n{log}", end="")
                 process.check_returncode()
+                for case, (_, expected) in IMAGE_CASES.items():
+                    route = f"/image-limit/{case}"
+                    count = Handler.requests[route] - previous[route]
+                    if count != expected:
+                        raise AssertionError(f"{config} {route} fetched {count} times, expected {expected}")
+                print(f"PASS {config} image limits and retry request counts")
             if Handler.requests["/phase-frame-depth/8"] != 2 or Handler.requests["/phase-frame-depth/9"]:
                 raise AssertionError("Iframe loading must stop at depth eight")
             for route in ("/phase-stalled-headers", "/phase-stalled-body", "/phase-stalled-css", "/phase-stalled-child"):

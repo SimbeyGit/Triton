@@ -173,7 +173,7 @@ public:
 	}
 };
 
-class CChunkedInput : public CBaseUnknown, public ISequentialStream
+class CChunkedInput : public CBaseUnknown, public ISequentialStream, public ITritonContentPolicy
 {
 private:
 	const CHAR* m_pcszBytes;
@@ -182,10 +182,13 @@ private:
 	bool m_fRead;
 	IWebBrowser2* m_pBrowser;
 	IDispatch* m_pPrevious;
+	bool m_fAllowExternal;
 
 public:
-	CChunkedInput (PCSTR pcszBytes, ULONG cbBytes, bool fFail, IWebBrowser2* pBrowser, IDispatch* pPrevious) :
-		m_pcszBytes(pcszBytes), m_cbRemaining(cbBytes), m_fFail(fFail), m_fRead(false), m_pBrowser(pBrowser), m_pPrevious(pPrevious)
+	CChunkedInput (PCSTR pcszBytes, ULONG cbBytes, bool fFail, IWebBrowser2* pBrowser,
+		IDispatch* pPrevious, bool fAllowExternal = false) :
+		m_pcszBytes(pcszBytes), m_cbRemaining(cbBytes), m_fFail(fFail), m_fRead(false), m_pBrowser(pBrowser),
+		m_pPrevious(pPrevious), m_fAllowExternal(fAllowExternal)
 	{
 	}
 
@@ -193,8 +196,14 @@ public:
 
 	BEGIN_UNK_MAP
 		UNK_INTERFACE(ISequentialStream)
+		UNK_INTERFACE(ITritonContentPolicy)
 		*ppvObj = NULL;
 	END_UNK_MAP
+
+	IFACEMETHODIMP_(BOOL) AllowsExternalResources ()
+	{
+		return m_fAllowExternal;
+	}
 
 	IFACEMETHODIMP Read (PVOID pv, ULONG cb, ULONG* pcbRead)
 	{
@@ -520,6 +529,150 @@ static HRESULT TestHttpNavigation (IWebBrowser2* pBrowser, CDocumentEvents* pEve
 	wprintf(L"PASS initial resource graph gates commitment and cascades imported CSS before DocumentComplete\n");
 	wprintf(L"PASS delayed HTTP commit, status document, redirect URL/base, header charset, history, refresh and Stop\n");
 	hr = S_OK;
+
+Cleanup:
+	return hr;
+}
+
+// The hidden OLE host can observe the notice (64 CSS pixels tall) being
+// replaced by the decoded PNG (80 pixels) without sampling the desktop.
+static HRESULT ImageBounds (HWND child, IHTMLElement2* image, RECT& box)
+{
+	HRESULT hr;
+	TStackRef<IHTMLRect> rect;
+	// Retry completion invalidates the viewport. Hidden windows need an explicit paint.
+	SendMessageW(child, WM_PAINT, 0, 0);
+	Check(image->getBoundingClientRect(&rect));
+	Check(rect->get_left(&box.left));
+	Check(rect->get_top(&box.top));
+	Check(rect->get_right(&box.right));
+	Check(rect->get_bottom(&box.bottom));
+
+Cleanup:
+	return hr;
+}
+
+static HRESULT TestImageLimits (IOleObject* control, IWebBrowser2* browser, CDocumentEvents* events, PCWSTR base)
+{
+	HRESULT hr;
+	enum Action { Denied, Automatic, Click, DragThenClick, Enter, Space, Blocked };
+	static const struct
+	{
+		PCWSTR name;
+		Action action;
+		PCSTR prefix;
+		PCSTR suffix;
+	} cases[] =
+	{
+		{L"denied", Denied, "", ""},
+		{L"automatic", Automatic, "", ""},
+		// Rejection at the 8 MiB stylesheet limit must not prevent loading the same URL as an image.
+		{L"shared", Automatic, "<link rel=stylesheet href='shared'>", ""},
+		{L"linked", DragThenClick, "<a href='#end'>", "</a><div style='height:1200px'></div><p id=end>End</p>"},
+		{L"stream", Click, "", ""},
+		{L"enter", Enter, "", ""},
+		{L"space", Space, "", ""},
+		{L"file", Blocked, "", ""},
+		{L"axis", Blocked, "", ""},
+		{L"pixels", Blocked, "", ""},
+		{L"document", Blocked, "<img src='retained'><br>", ""}
+	};
+	TStackRef<ITritonDocumentLoader> loader;
+	TStackRef<IOleWindow> window;
+	HWND child;
+	CStackBSTR id(L"test");
+	CheckAlloc(id);
+	Check(control->QueryInterface(&loader));
+	Check(control->QueryInterface(&window));
+	Check(window->GetWindow(&child));
+	HDC dc = GetDC(child);
+	VerifyLoad(dc);
+	int dpi = GetDeviceCaps(dc, LOGPIXELSX);
+	ReleaseDC(child, dc);
+
+	for(UINT i = 0; i < ARRAYSIZE(cases); i++)
+	{
+		const Action action = cases[i].action;
+		TStackRef<IDispatch> dispatch;
+		TStackRef<IHTMLDocument3> dom;
+		TStackRef<IHTMLElement> element;
+		TStackRef<IHTMLElement2> image;
+		RECT box;
+		TStackRef<IDispatch> previous;
+		TStackRef<CChunkedInput> input;
+		CHAR html[1024];
+		int length = wsprintfA(html, "<!doctype html><base href='%S/image-limit/'><style>body{margin:0}</style>"
+			"%s<img id=test src='%S'>%s", base, cases[i].prefix, cases[i].name, cases[i].suffix);
+		Check(browser->get_Document(&previous));
+		input.Attach(__new CChunkedInput(html, length, false, browser, previous, Denied != action));
+		CheckAlloc(input);
+		events->Reset();
+		Check(loader->LoadContent(input.StaticCast<ISequentialStream>()));
+		VerifyLoad(PumpFor(browser, 9000, true));
+		VerifyLoad(events->m_fValid && 3 == events->m_cEvents);
+		Check(browser->get_Document(&dispatch));
+		Check(dispatch.QueryInterface(&dom));
+		Check(dom->getElementById(id, &element));
+		VerifyLoad(element);
+		if(Denied == action)
+		{
+			// The document loaded. The server independently checks for zero image requests.
+			continue;
+		}
+		Check(element.QueryInterface(&image));
+		Check(ImageBounds(child, image, box));
+		// Fractional line positions can round the enclosing rectangle out by one pixel.
+		if(Automatic == action)
+		{
+			VerifyLoad(abs(box.bottom - box.top - 80) <= 1);
+			wprintf(L"PASS image limit %ls\n", cases[i].name);
+			continue;
+		}
+		VerifyLoad(abs(box.bottom - box.top - 64) <= 1);
+
+		if(Enter == action || Space == action)
+		{
+			const UINT key = Enter == action ? VK_RETURN : VK_SPACE;
+			SendMessageW(child, WM_KEYDOWN, VK_TAB, 1);
+			SendMessageW(child, WM_KEYUP, VK_TAB, 0xc0000001);
+			SendMessageW(child, WM_KEYDOWN, key, 1);
+			SendMessageW(child, WM_KEYUP, key, 0xc0000001);
+		}
+		else
+		{
+			LPARAM point = MAKELPARAM(MulDiv(box.left + 16, dpi, 96), MulDiv(box.top + 16, dpi, 96));
+			if(DragThenClick == action)
+			{
+				SendMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON, point);
+				SendMessageW(child, WM_MOUSEMOVE, MK_LBUTTON, point + 80);
+				SendMessageW(child, WM_LBUTTONUP, 0, point);
+				PumpFor(browser, 250, false);
+				Check(ImageBounds(child, image, box));
+				VerifyLoad(abs(box.bottom - box.top - 64) <= 1);
+			}
+			SendMessageW(child, WM_LBUTTONDOWN, MK_LBUTTON, point);
+			SendMessageW(child, WM_LBUTTONUP, 0, point);
+		}
+
+		if(Blocked == action)
+		{
+			PumpFor(browser, 250, false);
+			Check(ImageBounds(child, image, box));
+			VerifyLoad(abs(box.bottom - box.top - 64) <= 1);
+		}
+		else
+		{
+			DWORD start = GetTickCount();
+			do
+			{
+				PumpFor(browser, 30, false);
+				Check(ImageBounds(child, image, box));
+			} while(abs(box.bottom - box.top - 64) <= 1 && GetTickCount() - start < 9000);
+			VerifyLoad(abs(box.bottom - box.top - 80) <= 1);
+		}
+		VerifyLoad(3 == events->m_cEvents);
+		wprintf(L"PASS image limit %ls\n", cases[i].name);
+	}
 
 Cleanup:
 	return hr;
@@ -1026,6 +1179,7 @@ static HRESULT TestInlineFrames (IOleObject* control, IWebBrowser2* browser, ITr
 	Check(frame2->get_contentWindow(&sameWindow));
 	VerifyLoad(sameWindow == static_cast<IHTMLWindow2*>(childWindow));
 	SendMessageW(hwnd, WM_PAINT, 0, 0);
+	paneOle.Release();
 	Check(paneBrowser.QueryInterface(&paneOle));
 	VerifyLoad(OLE_E_NOT_INPLACEACTIVE == paneOle->GetWindow(&paneHwnd) && !paneHwnd);
 	wprintf(L"PASS embedded iframe automation metadata, late-bound contentDocument and dimension edits preserve child identity\n");
@@ -1036,6 +1190,7 @@ static HRESULT TestInlineFrames (IOleObject* control, IWebBrowser2* browser, ITr
 	VerifyLoad(events->m_fValid && events->m_fTopComplete && 0 == events->m_childCount && !IsWindow(paneHwnd));
 	topDispatch.Release();
 	Check(browser->get_Document(&topDispatch));
+	dom.Release();
 	Check(topDispatch.QueryInterface(&dom));
 	element.Release();
 	Check(dom->get_documentElement(&element));
@@ -1199,6 +1354,7 @@ HRESULT TestDocumentLoading (IOleObject* pControl, PCWSTR pcwzFixture)
 	VerifyLoad(0 == lstrcmpW(bstrValue, L"file"));
 	bstrValue.Clear();
 
+	srOldDispatch.Release();
 	Check(srBrowser->get_Document(&srOldDispatch));
 	bstrNavigate.Attach(SysAllocString(L"#anchor"));
 	CheckAlloc(bstrNavigate);
@@ -1256,6 +1412,7 @@ HRESULT TestDocumentLoading (IOleObject* pControl, PCWSTR pcwzFixture)
 	if(GetEnvironmentVariableW(L"SIMBEY_TRITON_HTTP_FIXTURE", wzHttp, ARRAYSIZE(wzHttp)))
 	{
 		Check(TestHttpNavigation(srBrowser, srEvents, wzHttp));
+		Check(TestImageLimits(pControl, srBrowser, srEvents, wzHttp));
 		Check(TestForms(pControl, srBrowser, srLoader, srEvents, wzHttp));
 		Check(TestInlineFrames(pControl, srBrowser, srLoader, srEvents, wzHttp));
 		Check(TestTransportCancellation(srBrowser, srEvents, wzHttp));

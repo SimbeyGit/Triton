@@ -31,6 +31,16 @@ D2D1_SIZE_F CTritonDisplayList::ReplacedSize (const CTritonTextContent& content,
 	{
 		const TritonResource& image = content.Image(element.iImage);
 		natural = D2D1::SizeF(static_cast<FLOAT>(image.width), static_cast<FLOAT>(image.height));
+		if(TritonResource::NoFailure != image.imageFailure)
+		{
+			// A rejected image can specify a tiny tracking pixel or a very tall
+			// authored box. Size the notice for its own text instead.
+			if(column.width > 0.0f)
+			{
+				natural.width = min(natural.width, column.width);
+			}
+			return natural;
+		}
 	}
 	else
 	{

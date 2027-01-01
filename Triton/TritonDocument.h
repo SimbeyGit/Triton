@@ -526,6 +526,7 @@ public:
 	VOID ValidateDomFocus (sysint fallback);
 	sysint DisclosureAt (sysint element, bool text) const;
 	bool IsDisclosureLabel (sysint element) const;
+	sysint RetryableImage (sysint element) const;
 	HRESULT SetDisclosureView (sysint details, bool open, bool enforceModal = false);
 	HRESULT ActivateDisclosure (sysint label, TritonEventOrigin origin, const TritonMouseInput* mouse = NULL);
 	HRESULT ActivateWindowlessForm (sysint element, TritonEventOrigin origin, const TritonMouseInput* mouse = NULL);

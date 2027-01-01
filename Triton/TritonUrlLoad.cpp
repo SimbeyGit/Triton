@@ -718,10 +718,10 @@ HRESULT CTritonUrlLoad::DownloadHttp ()
 	}
 	cb = sizeof(cbExpected);
 	fLengthKnown = HttpQueryInfoW(hRequest, HTTP_QUERY_CONTENT_LENGTH | HTTP_QUERY_FLAG_NUMBER, &cbExpected, &cb, NULL);
-	CheckIf(fLengthKnown && cbExpected > m_cbLimit, HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
 	if(fLengthKnown)
 	{
 		InterlockedExchange(&m_cbExpected, cbExpected);
+		CheckIf(cbExpected > m_cbLimit, HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
 	}
 	for(;;)
 	{
@@ -882,8 +882,8 @@ IFACEMETHODIMP CTritonUrlLoad::OnDataAvailable (DWORD flags, DWORD size, FORMATE
 	CheckIf(!pMedium || TYMED_ISTREAM != pMedium->tymed || !pMedium->pstm, DV_E_TYMED);
 	if(!(flags & BSCF_AVAILABLEDATASIZEUNKNOWN))
 	{
-		CheckIf(size > m_cbLimit, HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
 		InterlockedExchange(&m_cbExpected, size);
+		CheckIf(size > m_cbLimit, HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
 	}
 	m_fSawData = true;
 	Check(ReadBindingStream(pMedium->pstm));

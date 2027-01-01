@@ -1013,6 +1013,10 @@ HRESULT CTritonDisplayList::ArrangeBox (const CTritonTextContent& content, const
 		PaintItem paint = {PaintItem::Image, {child.x, rContentY, child.x + width, rContentY + height},
 			image < -1 ? style.color : 0x000000ff, image};
 		paint.hitElement = box.index + 1;
+		if(image >= 0 && TritonResource::NoFailure != content.Image(image).imageFailure)
+		{
+			Check(PrepareImageNotice(content, graphics.DWrite(), paint));
+		}
 		Check(m_aPaint.Append(paint));
 	}
 	else if(fControl)
@@ -1328,6 +1332,89 @@ static const TritonComputedStyle& PickerChoiceStyle (const CTritonTextContent& c
 	const TritonComputedStyle& style)
 {
 	return option.element >= 0 ? content.GetElement(option.element).style : style;
+}
+
+HRESULT CTritonDisplayList::PrepareImageNotice (const CTritonTextContent& content, IDWriteFactory* write, PaintItem& item)
+{
+	HRESULT hr;
+	TStackRef<IDWriteTextFormat> format;
+	TStackRef<IDWriteTextLayout> layout;
+	const FLOAT width = item.rect.right - item.rect.left;
+	const FLOAT height = item.rect.bottom - item.rect.top;
+	const TritonResource& image = content.Image(item.index);
+	const TritonResource::ImageFailure reason = content.Resources()->ImageFailure(item.index);
+	PCWSTR label;
+	UINT length;
+	WCHAR buffer[96];
+	CheckIfIgnore(width <= 0.0f || height <= 0.0f, S_FALSE);
+	if(TritonResource::AutomaticLimit == reason && content.AllowsImageRetry())
+	{
+		if(image.expectedBytes)
+		{
+			const ULONG tenths = (image.expectedBytes * 10 + 524288) / 1048576;
+			length = wsprintfW(buffer, L"Image exceeds 16 MiB\nShow image (%u.%u MiB)", tenths / 10, tenths % 10);
+			label = buffer;
+		}
+		else
+		{
+			label = L"Image exceeds 16 MiB\nShow image";
+			length = StaticLength(L"Image exceeds 16 MiB\nShow image");
+		}
+	}
+	else if(TritonResource::DocumentLimit == reason || TritonResource::PixelLimit == reason)
+	{
+		label = L"Image not displayed\nDocument image budget exceeded";
+		length = StaticLength(L"Image not displayed\nDocument image budget exceeded");
+	}
+	else if(TritonResource::DimensionLimit == reason)
+	{
+		label = L"Image not displayed\nWidth or height exceeds 8,192 px";
+		length = StaticLength(L"Image not displayed\nWidth or height exceeds 8,192 px");
+	}
+	else if(TritonResource::FileLimit == reason)
+	{
+		label = L"Image not displayed\nFile exceeds 32 MiB";
+		length = StaticLength(L"Image not displayed\nFile exceeds 32 MiB");
+	}
+	else
+	{
+		label = L"Image exceeds 16 MiB\nOpen in Normal mode to load";
+		length = StaticLength(L"Image exceeds 16 MiB\nOpen in Normal mode to load");
+	}
+	Check(write->CreateTextFormat(L"Segoe UI", NULL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+		DWRITE_FONT_STRETCH_NORMAL, 13.0f, L"", &format));
+	Check(format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER));
+	Check(format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER));
+	Check(write->CreateTextLayout(label, length, format, width, height, &layout));
+	{
+		ControlText notice = {layout, 0, 0};
+		Check(m_aControlText.Append(notice));
+		layout.Detach();
+		item.controlText = m_aControlText.Length();
+	}
+
+Cleanup:
+	return hr;
+}
+
+VOID CTritonDisplayList::ReplayImageNotice (ITritonRenderSink& sink, const PaintItem& item) const
+{
+	const bool action = m_srContent->AllowsImageRetry() &&
+		TritonResource::AutomaticLimit == m_srContent->Resources()->ImageFailure(item.index);
+	const TritonPointerState& pointer = m_srContent->PointerState();
+	const bool focus = action && pointer.focused && pointer.focused == m_srContent->GetElement(item.hitElement - 1).editId;
+	const DWORD ink = action ? 0x094985ff : 0x41464cff;
+	const FLOAT border = focus ? 3.0f : 1.0f;
+	const D2D1_RECT_F& box = item.rect;
+	sink.FillBox(box, focus ? ink : (action ? 0x628cc2ff : 0x979da4ff));
+	if(box.right - box.left > 2 * border && box.bottom - box.top > 2 * border)
+	{
+		sink.FillBox(D2D1::RectF(box.left + border, box.top + border, box.right - border, box.bottom - border),
+			action ? 0xecf5ffff : 0xf4f5f6ff);
+	}
+	sink.PushClip(box);
+	sink.DrawTextFragment(box.left, box.top, m_aControlText[item.controlText - 1].layout, ink, NULL, 0);
+	sink.PopClip();
 }
 
 HRESULT CTritonDisplayList::PrepareFileLabels (const CTritonTextContent& content, const CTritonGraphics& graphics,
@@ -2372,7 +2459,14 @@ VOID CTritonDisplayList::Replay (ITritonRenderSink& sink, FLOAT rTop, FLOAT rBot
 		case PaintItem::Image:
 			if(item.fAffine || (item.rect.top < bottom && item.rect.bottom > top))
 			{
-				ReplayImage(sink, item.rect, m_srContent->Image(item.index), item.color);
+				if(item.controlText)
+				{
+					ReplayImageNotice(sink, item);
+				}
+				else
+				{
+					ReplayImage(sink, item.rect, m_srContent->Image(item.index), item.color);
+				}
 			}
 			break;
 		case PaintItem::FormControl:

@@ -425,6 +425,20 @@ bool CTritonDocument::IsOrdinaryTarget (sysint element) const
 	return true;
 }
 
+sysint CTritonDocument::RetryableImage (sysint element) const
+{
+	if(m_fDesignMode || !m_srTextContent->HasImageNotices() || element < 0 || element >= m_srTextContent->ElementCount())
+	{
+		return -1;
+	}
+	const TritonStyledElement& entry = m_srTextContent->GetElement(element);
+	if(entry.iImage < 0 || !entry.rendered || entry.style.fVisibilityHidden || !DialogAllowsElement(element))
+	{
+		return -1;
+	}
+	return TritonResource::AutomaticLimit == m_srTextContent->Resources()->ImageFailure(entry.iImage) ? entry.iImage : -1;
+}
+
 bool CTritonDocument::CanFocusDomElement (sysint index, bool tab) const
 {
 	if(index < 0 || index >= m_srTextContent->ElementCount())
@@ -442,7 +456,8 @@ bool CTritonDocument::CanFocusDomElement (sysint index, bool tab) const
 		return field.CanFocus() && (!tab || field.tabIndex >= 0);
 	}
 	const GumboAttribute* tabindex = gumbo_get_attribute(&entry.node->v.element.attributes, "tabindex");
-	return (entry.iFrame >= 0 || IsDisclosureLabel(index) || (entry.dialogMode && !tab) || entry.bstrHref || tabindex) && (!tab || !tabindex || TritonTabIndex(entry.node, 0) >= 0);
+	return (entry.iFrame >= 0 || IsDisclosureLabel(index) || RetryableImage(index) >= 0 ||
+		(entry.dialogMode && !tab) || entry.bstrHref || tabindex) && (!tab || !tabindex || TritonTabIndex(entry.node, 0) >= 0);
 }
 
 INT CTritonDocument::DomTabOrder (sysint index) const

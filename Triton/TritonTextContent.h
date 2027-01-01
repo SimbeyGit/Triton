@@ -244,9 +244,10 @@ private:
 	bool m_fPointerRules;
 	BYTE m_dependencies;
 	bool m_hasDisclosures;
+	bool m_hasImageNotices;
 	bool m_hasWindowlessForms;
 	bool m_hasButtonLabels;
-	bool m_editButtonLabels;
+	bool m_designMode;
 	TritonPointerState m_pointerState;
 	UINT m_ichBlock;
 	UINT m_ichLine;
@@ -309,6 +310,14 @@ public:
 	SIZE_T ProjectionPayload () const;
 	bool HasPointerRules () const;
 	bool HasDisclosures () const;
+	bool AllowsImageRetry () const
+	{
+		return CssScreen == m_media && !m_designMode;
+	}
+	bool HasImageNotices () const
+	{
+		return m_hasImageNotices;
+	}
 	bool HasWindowlessForms () const;
 	bool NeedsButtonLabelProjection (bool designMode) const;
 	bool ProjectsButtonLabel (sysint element) const;

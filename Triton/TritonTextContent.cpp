@@ -109,9 +109,10 @@ CTritonTextContent::CTritonTextContent (TritonCssMedia media) :
 	m_fPointerRules(false),
 	m_dependencies(0),
 	m_hasDisclosures(false),
+	m_hasImageNotices(false),
 	m_hasWindowlessForms(false),
 	m_hasButtonLabels(false),
-	m_editButtonLabels(false),
+	m_designMode(false),
 	m_pointerState(),
 	m_ichBlock(0),
 	m_ichLine(0),
@@ -185,7 +186,7 @@ HRESULT CTritonTextContent::Create (const GumboNode* pRoot, CTritonTextContent**
 	}
 	srContent->m_pBase = base;
 	srContent->m_printSelection = selection;
-	srContent->m_editButtonLabels = CssScreen == media && designMode;
+	srContent->m_designMode = CssScreen == media && designMode;
 	Check(ProjectTritonDisclosureStates(pRoot, disclosure, effective));
 	srContent->m_hasDisclosures = effective.Length() != 0;
 	sheet.SetDisclosureStates(&effective);
@@ -300,13 +301,13 @@ bool CTritonTextContent::HasWindowlessForms () const
 
 bool CTritonTextContent::NeedsButtonLabelProjection (bool designMode) const
 {
-	return m_hasButtonLabels && m_editButtonLabels != designMode;
+	return (m_hasButtonLabels || m_hasImageNotices) && m_designMode != designMode;
 }
 
 bool CTritonTextContent::ProjectsButtonLabel (sysint element) const
 {
 	const sysint field = m_aElements[element].iField;
-	return m_editButtonLabels && field >= 0 && m_srForms->Control(field).element == element &&
+	return m_designMode && field >= 0 && m_srForms->Control(field).element == element &&
 		m_srForms->Control(field).fCaptionFromMarkup;
 }
 
@@ -383,12 +384,13 @@ VOID CTritonTextContent::SwapPresentation (CTritonTextContent& next)
 	SwapData(m_fPointerRules, next.m_fPointerRules);
 	SwapData(m_dependencies, next.m_dependencies);
 	SwapData(m_hasDisclosures, next.m_hasDisclosures);
+	SwapData(m_hasImageNotices, next.m_hasImageNotices);
 	SwapData(m_normalFlow, next.m_normalFlow);
 	SwapData(m_modalElement, next.m_modalElement);
 	SwapData(m_hasOpenDialogs, next.m_hasOpenDialogs);
 	SwapData(m_hasWindowlessForms, next.m_hasWindowlessForms);
 	SwapData(m_hasButtonLabels, next.m_hasButtonLabels);
-	SwapData(m_editButtonLabels, next.m_editButtonLabels);
+	SwapData(m_designMode, next.m_designMode);
 	SwapData(m_pointerState, next.m_pointerState);
 	SwapData(m_iBody, next.m_iBody);
 	IUnknown* arena = m_srDomArena.Detach();
@@ -2070,9 +2072,10 @@ HRESULT CTritonTextContent::ReadFlow (const GumboNode* pNode, sysint& iNext, sys
 			if(pSrc)
 			{
 				sysint image;
-				Check(m_srResources->Image(pSrc->value, m_pBase, &image));
+				Check(m_srResources->Image(pSrc->value, m_pBase, &image, CssScreen == m_media));
 				if(S_OK == hr)
 				{
+					m_hasImageNotices |= TritonResource::NoFailure != m_srResources->Get(image).imageFailure;
 					hr = AddImageFlow(iBlock, iElement, image);
 					goto Cleanup;
 				}

@@ -9,6 +9,12 @@ class CTritonSvg;
 
 struct TritonResource
 {
+	enum ImageFailure
+	{
+		NoFailure, AutomaticLimit, FileLimit, DocumentLimit, DimensionLimit, PixelLimit
+	};
+
+
 	CStackBSTR url;
 	CStackBSTR finalUrl;
 	CMemoryStream body;
@@ -20,6 +26,9 @@ struct TritonResource
 	UINT width;
 	UINT height;
 	ULONG reservedBytes;
+	ULONG expectedBytes;
+	ImageFailure imageFailure;
+	bool fImageRequest;
 	bool fDecodedImage;
 	bool fFetching;
 
@@ -46,6 +55,8 @@ class CTritonResources : public CBaseUnknown
 	ULONG m_printDataBudget;
 	ULONG m_printPixelBudget;
 	bool m_fPrintCopy;
+	TritonResource* m_retryImage;
+	DWORD m_previousStart;
 
 	bool IsCurrent (ULONG_PTR epoch) const;
 	HRESULT Open (TritonResource& item, ULONG_PTR epoch);
@@ -66,8 +77,14 @@ public:
 	HRESULT Initialize (PCWSTR origin, bool fNetwork,
 		const ULONG_PTR* pGeneration, ULONG_PTR generation, bool fExternalResources = false, CTritonLanguages* languages = NULL);
 	HRESULT GetLanguages (CTritonLanguages** result);
-	HRESULT Fetch (PCSTR utf8Url, PCWSTR base, sysint* pIndex, bool localOnly = false);
-	HRESULT Image (PCSTR utf8Url, PCWSTR base, sysint* pIndex);
+	HRESULT Fetch (PCSTR utf8Url, PCWSTR base, sysint* pIndex, bool localOnly = false, bool imageRequest = false);
+	HRESULT Image (PCSTR utf8Url, PCWSTR base, sysint* pIndex, bool placeholder = false);
+	TritonResource::ImageFailure ImageFailure (sysint index) const;
+	bool BeginImageRetry (sysint index);
+	bool RetryingImage () const
+	{
+		return NULL != m_retryImage;
+	}
 	const TritonResource& Get (sysint index) const;
 	HRESULT CaptureForPrint (SIZE_T& allowance, CTritonResources** result) const;
 	VOID SetPrintDataBudget (ULONG budget);

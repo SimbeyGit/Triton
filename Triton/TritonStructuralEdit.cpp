@@ -517,7 +517,7 @@ HRESULT CTritonDocument::PrepareFragmentImages (CTritonDomArena* arena, const TA
 		}
 		sysint index;
 		PCWSTR base = m_bstrBaseUrl ? static_cast<BSTR>(m_bstrBaseUrl) : static_cast<BSTR>(m_bstrUrl);
-		hr = resources->Fetch(src->value, base, &index, true);
+		hr = resources->Fetch(src->value, base, &index, true, true);
 		CheckIf(FAILED(hr) && E_PENDING != hr, hr);
 	}
 	resources->Finish();

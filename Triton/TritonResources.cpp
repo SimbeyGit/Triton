@@ -6,6 +6,7 @@
 
 static const UINT c_maxDocumentRequests = 96;
 static const ULONG c_maxResourceBytes = 8 * 1024 * 1024;
+static const ULONG c_maxAutomaticImageBytes = 16 * 1024 * 1024;
 static const ULONG c_maxDocumentResourceBytes = 32 * 1024 * 1024;
 // Cached raster images use 32 bits per pixel, allowing 128 MiB per document.
 static const ULONG c_maxImagePixels = 32 * 1024 * 1024;
@@ -16,6 +17,9 @@ TritonResource::TritonResource () :
 	width(0),
 	height(0),
 	reservedBytes(0),
+	expectedBytes(0),
+	imageFailure(NoFailure),
+	fImageRequest(false),
 	fDecodedImage(false),
 	fFetching(false)
 {
@@ -43,7 +47,9 @@ CTritonResources::CTritonResources () :
 	m_fFinished(false),
 	m_printDataBudget(0),
 	m_printPixelBudget(c_maxImagePixels),
-	m_fPrintCopy(false)
+	m_fPrintCopy(false),
+	m_retryImage(NULL),
+	m_previousStart(0)
 {
 }
 
@@ -126,6 +132,13 @@ HRESULT CTritonResources::Open (TritonResource& item, ULONG_PTR epoch)
 		hr = E_PENDING;
 		goto Cleanup;
 	}
+	// URLMON can report an oversize stream synchronously during BindToStorage.
+	if(HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE) == hr)
+	{
+		LONG expected;
+		load->GetProgress(&expected);
+		item.expectedBytes = static_cast<ULONG>(expected);
+	}
 	Check(hr);
 	CheckIfIgnore(!IsCurrent(epoch), E_ABORT);
 	item.srLoad.Attach(load.Detach());
@@ -143,7 +156,15 @@ HRESULT CTritonResources::Read (TritonResource& item, ULONG_PTR epoch)
 	CheckIfIgnore(!IsCurrent(epoch), E_ABORT);
 	CheckIf(GetTickCount() - m_start >= c_resourceDeadline, HRESULT_FROM_WIN32(ERROR_TIMEOUT));
 	if(item.srLoad && item.srLoad->IsReady())
+	{
 		hr = item.srLoad->GetResource(item.body, &item.finalUrl, item.type, ARRAYSIZE(item.type));
+		if(HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE) == hr)
+		{
+			LONG expected;
+			item.srLoad->GetProgress(&expected);
+			item.expectedBytes = static_cast<ULONG>(expected);
+		}
+	}
 
 Cleanup:
 	return hr;
@@ -204,6 +225,7 @@ HRESULT CTritonResources::CaptureForPrint (SIZE_T& allowance, CTritonResources**
 		CopyMemory(entry->type, source.type, sizeof(entry->type));
 		ULONG written;
 		Check(entry->body.Write(source.body.GetReadPtr(), size, &written));
+		entry->fImageRequest = source.fImageRequest;
 		entry->status = S_OK;
 		Check(copy->m_aResources.Append(entry));
 		entry = NULL;
@@ -243,7 +265,7 @@ ULONG CTritonResources::DecodedPixels () const
 	return m_pixels;
 }
 
-HRESULT CTritonResources::Fetch (PCSTR utf8Url, PCWSTR base, sysint* pIndex, bool localOnly)
+HRESULT CTritonResources::Fetch (PCSTR utf8Url, PCWSTR base, sysint* pIndex, bool localOnly, bool imageRequest)
 {
 	HRESULT hr;
 	WCHAR url[4096];
@@ -251,6 +273,7 @@ HRESULT CTritonResources::Fetch (PCSTR utf8Url, PCWSTR base, sysint* pIndex, boo
 	DWORD length = ARRAYSIZE(combined);
 	CStackBSTR embedded;
 	PCWSTR resolved = combined;
+	const ULONG automatic = imageRequest ? c_maxAutomaticImageBytes : c_maxResourceBytes;
 	TritonResource* pNew = NULL;
 	TritonResource* pItem = NULL;
 	ULONG_PTR epoch = m_epoch;
@@ -260,7 +283,7 @@ HRESULT CTritonResources::Fetch (PCSTR utf8Url, PCWSTR base, sysint* pIndex, boo
 	if(TStrMatchLeftIChecked(utf8Url, SLP("data:")))
 	{
 		INT count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8Url, -1, NULL, 0);
-		CheckIfIgnore(!count || count > 3 * c_maxResourceBytes, S_FALSE);
+		CheckIfIgnore(!count || static_cast<ULONG>(count) > 3 * automatic, S_FALSE);
 		embedded.Attach(SysAllocStringLen(NULL, count - 1));
 		CheckAlloc(embedded);
 		CheckIfIgnore(!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8Url, -1, embedded, count), S_FALSE);
@@ -281,7 +304,12 @@ HRESULT CTritonResources::Fetch (PCSTR utf8Url, PCWSTR base, sysint* pIndex, boo
 	CheckIfIgnore(localOnly && IsTritonHttpUrl(resolved), S_FALSE);
 	for(sysint i = 0; i < m_aResources.Length(); i++)
 	{
-		if(CSTR_EQUAL == CompareStringOrdinal(resolved, -1, m_aResources[i]->url, -1, FALSE))
+		// Keep small, successful bodies reusable (including print snapshots).
+		// Larger images and rejected requests belong to their own allowance.
+		const TritonResource& cached = *m_aResources[i];
+		const bool shared = S_OK == cached.status && cached.body.DataRemaining() <= c_maxResourceBytes;
+		if((shared || imageRequest == cached.fImageRequest) &&
+			CSTR_EQUAL == CompareStringOrdinal(resolved, -1, cached.url, -1, FALSE))
 		{
 			pItem = m_aResources[i];
 			*pIndex = i;
@@ -294,8 +322,9 @@ HRESULT CTritonResources::Fetch (PCSTR utf8Url, PCWSTR base, sysint* pIndex, boo
 		{
 			pNew = __new TritonResource;
 			CheckAlloc(pNew);
+			pNew->fImageRequest = imageRequest;
 			pNew->url.Attach(embedded.Detach());
-			const ULONG limit = min(c_maxResourceBytes, min(c_maxDocumentResourceBytes - m_bytes, m_printDataBudget));
+			const ULONG limit = min(automatic, min(c_maxDocumentResourceBytes - m_bytes, m_printDataBudget));
 			CheckIfIgnore(!limit, S_FALSE);
 			hr = ReadTritonDataUrl(pNew->url, pNew->body, pNew->type, ARRAYSIZE(pNew->type), limit);
 			if(E_OUTOFMEMORY != hr)
@@ -311,9 +340,10 @@ HRESULT CTritonResources::Fetch (PCSTR utf8Url, PCWSTR base, sysint* pIndex, boo
 			}
 			goto Cleanup;
 		}
-		CheckIfIgnore(m_fFinished || m_aResources.Length() >= c_maxDocumentRequests || GetTickCount() - m_start >= c_resourceDeadline, S_FALSE);
+		CheckIfIgnore(m_fFinished || m_retryImage || m_aResources.Length() >= c_maxDocumentRequests || GetTickCount() - m_start >= c_resourceDeadline, S_FALSE);
 		pNew = __new TritonResource;
 		CheckAlloc(pNew);
+		pNew->fImageRequest = imageRequest;
 		pNew->url.Attach(embedded ? embedded.Detach() : SysAllocString(resolved));
 		CheckAlloc(pNew->url);
 		Check(m_aResources.Append(pNew));
@@ -326,7 +356,7 @@ HRESULT CTritonResources::Fetch (PCSTR utf8Url, PCWSTR base, sysint* pIndex, boo
 		hr = pItem->status;
 		goto Cleanup;
 	}
-	CheckIfIgnore(m_fFinished, S_FALSE);
+	CheckIfIgnore(m_fFinished || (m_retryImage && m_retryImage != pItem), S_FALSE);
 	CheckIfIgnore(pItem->fFetching, E_PENDING);
 	pItem->fFetching = true;
 	if(GetTickCount() - m_start >= c_resourceDeadline)
@@ -340,7 +370,7 @@ HRESULT CTritonResources::Fetch (PCSTR utf8Url, PCWSTR base, sysint* pIndex, boo
 	else
 	{
 		const ULONG remaining = c_maxDocumentResourceBytes - m_bytes;
-		const ULONG limit = min(c_maxResourceBytes, remaining);
+		const ULONG limit = m_retryImage == pItem ? remaining : min(automatic, remaining);
 		if(limit > remaining - m_reservedBytes)
 		{
 			// A pending transfer owns the allowance. Retry when its actual byte count is known.
@@ -354,17 +384,38 @@ HRESULT CTritonResources::Fetch (PCSTR utf8Url, PCWSTR base, sysint* pIndex, boo
 		}
 		else
 		{
-			hr = S_FALSE;
+			hr = HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
 		}
 	}
 	pItem->fFetching = false;
 	if(!IsCurrent(epoch))
 	{
-		EndTransfer(*pItem, E_PENDING);
+		EndTransfer(*pItem, TritonResource::AutomaticLimit == pItem->imageFailure ? S_FALSE : E_PENDING);
 		hr = E_ABORT;
 	}
 	else if(E_PENDING != hr)
 	{
+		if(imageRequest)
+		{
+			pItem->imageFailure = TritonResource::NoFailure;
+			if(HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE) == hr)
+			{
+				const ULONG available = c_maxDocumentResourceBytes - m_bytes;
+				if(pItem->expectedBytes > c_maxDocumentResourceBytes ||
+					(m_retryImage == pItem && available == c_maxDocumentResourceBytes))
+				{
+					pItem->imageFailure = TritonResource::FileLimit;
+				}
+				else if(m_retryImage == pItem || available <= automatic || pItem->expectedBytes > available)
+				{
+					pItem->imageFailure = TritonResource::DocumentLimit;
+				}
+				else
+				{
+					pItem->imageFailure = TritonResource::AutomaticLimit;
+				}
+			}
+		}
 		if(FAILED(hr) && E_OUTOFMEMORY != hr && E_ABORT != hr)
 		{
 			hr = S_FALSE;
@@ -405,9 +456,19 @@ HRESULT CTritonResources::DecodeImage (TritonResource& item)
 	Check(m_srWic->CreateDecoderFromStream(srStream, NULL, WICDecodeMetadataCacheOnDemand, &srDecoder));
 	Check(srDecoder->GetFrame(0, &srFrame));
 	Check(srFrame->GetSize(&width, &height));
-	CheckIfIgnore(!width || !height || width > 8192 || height > 8192, S_FALSE);
-	CheckIfIgnore(width * height > m_printPixelBudget - m_pixels,
-		m_fPrintCopy ? HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA) : S_FALSE);
+	CheckIfIgnore(!width || !height, S_FALSE);
+	if(width > 8192 || height > 8192)
+	{
+		item.imageFailure = TritonResource::DimensionLimit;
+		hr = S_FALSE;
+		goto Cleanup;
+	}
+	if(width * height > m_printPixelBudget - m_pixels)
+	{
+		item.imageFailure = TritonResource::PixelLimit;
+		hr = m_fPrintCopy ? HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA) : S_FALSE;
+		goto Cleanup;
+	}
 	Check(m_srWic->CreateFormatConverter(&srConverter));
 	Check(srConverter->Initialize(srFrame, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, NULL,
 		0.0, WICBitmapPaletteTypeCustom));
@@ -421,10 +482,10 @@ Cleanup:
 	return hr;
 }
 
-HRESULT CTritonResources::Image (PCSTR utf8Url, PCWSTR base, sysint* pIndex)
+HRESULT CTritonResources::Image (PCSTR utf8Url, PCWSTR base, sysint* pIndex, bool placeholder)
 {
 	HRESULT hr;
-	Check(Fetch(utf8Url, base, pIndex));
+	Check(Fetch(utf8Url, base, pIndex, false, true));
 	CheckIfIgnore(S_FALSE == hr, S_FALSE);
 	TritonResource& item = *m_aResources[*pIndex];
 	if(!item.fDecodedImage)
@@ -436,7 +497,7 @@ HRESULT CTritonResources::Image (PCSTR utf8Url, PCWSTR base, sysint* pIndex)
 			hr = DecodeImage(item);
 			CheckIf(E_OUTOFMEMORY == hr || HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA) == hr, hr);
 		}
-		if(!item.srImage && item.body.DataRemaining())
+		if(!item.srImage && TritonResource::NoFailure == item.imageFailure && item.body.DataRemaining())
 		{
 			Check(CTritonSvg::FromXml(item.body.TGetReadPtr<BYTE>(), item.body.DataRemaining(), &item.srSvg));
 			if(item.srSvg)
@@ -450,11 +511,58 @@ HRESULT CTritonResources::Image (PCSTR utf8Url, PCWSTR base, sysint* pIndex)
 	hr = item.srImage || item.srSvg ? S_OK : S_FALSE;
 
 Cleanup:
+	// Only an HTML image gets a layout box. CSS, SVG and print callers still
+	// see a missing image, never a successful fetch or a synthetic bitmap.
+	if(S_FALSE == hr && placeholder && *pIndex >= 0 && !m_fPrintCopy)
+	{
+		TritonResource& failed = *m_aResources[*pIndex];
+		if(TritonResource::NoFailure != failed.imageFailure)
+		{
+			failed.width = 264;
+			failed.height = 64;
+			hr = S_OK;
+		}
+	}
 	if(S_OK != hr)
 	{
 		*pIndex = -1;
 	}
 	return hr;
+}
+
+TritonResource::ImageFailure CTritonResources::ImageFailure (sysint index) const
+{
+	const TritonResource& item = Get(index);
+	if(TritonResource::AutomaticLimit == item.imageFailure)
+	{
+		const ULONG remaining = c_maxDocumentResourceBytes - m_bytes;
+		if(remaining <= c_maxAutomaticImageBytes || item.expectedBytes > remaining)
+		{
+			return TritonResource::DocumentLimit;
+		}
+		if(m_pixels == m_printPixelBudget)
+		{
+			return TritonResource::PixelLimit;
+		}
+	}
+	return item.imageFailure;
+}
+
+bool CTritonResources::BeginImageRetry (sysint index)
+{
+	if(!m_fFinished || m_fPrintCopy || m_retryImage || index < 0 || index >= m_aResources.Length())
+	{
+		return false;
+	}
+	TritonResource* item = m_aResources[index];
+	if(TritonResource::AutomaticLimit != ImageFailure(index) || S_FALSE != item->status)
+	{
+		return false;
+	}
+	m_retryImage = item;
+	m_previousStart = m_start;
+	item->status = E_PENDING;
+	return true;
 }
 
 const TritonResource& CTritonResources::Get (sysint index) const
@@ -500,15 +608,23 @@ VOID CTritonResources::Finish ()
 {
 	TStackRef<IWICImagingFactory> wic;
 	wic.Attach(m_srWic.Detach());
+	// Detach the exception before cancellation can call back into the host.
+	// Never extend other callers' original resource deadline.
+	TritonResource* retry = m_retryImage;
+	if(retry)
+	{
+		m_retryImage = NULL;
+		m_start = m_previousStart;
+	}
 	m_pGeneration = NULL;
 	m_fFinished = true;
 	ULONG_PTR epoch = ++m_epoch;
 	for(sysint i = 0; i < m_aResources.Length() && m_epoch == epoch; i++)
 	{
 		TritonResource& item = *m_aResources[i];
-		if(E_PENDING == item.status && item.reservedBytes && !item.fFetching)
+		if(E_PENDING == item.status && !item.fFetching && (item.reservedBytes || retry == &item))
 		{
-			EndTransfer(item, E_PENDING);
+			EndTransfer(item, retry == &item ? S_FALSE : E_PENDING);
 		}
 	}
 }

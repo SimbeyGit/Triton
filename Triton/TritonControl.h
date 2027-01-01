@@ -224,6 +224,8 @@ private:
 	HRESULT ExportTransferImage (PCWSTR url, BSTR* portable);
 	VOID ReleaseTransferImages ();
 	sysint DisclosureAtPoint (LPARAM point) const;
+	sysint m_imagePress;
+	ULONG m_imageElement;
 	ULONG m_disclosurePress;
 	ULONG m_disclosureSpace;
 	ULONG m_elementPress;
@@ -555,6 +557,7 @@ private:
 	VOID PollUrlLoad ();
 	VOID CancelPendingLoads ();
 	VOID CancelDocumentLoad ();
+	VOID RetryImage (sysint image);
 	VOID RefreshViewport ();
 	VOID FinishViewport ();
 	VOID ResetEditCaret ();

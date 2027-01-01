@@ -421,6 +421,8 @@ private:
 		const TritonFormControl& field, const TritonComputedStyle& style, FLOAT width, FLOAT height, BSTR overrideText, IDWriteTextLayout** result);
 	VOID ReplayFormText (ITritonRenderSink& sink, const PaintItem& item, const TritonFormControl& field,
 		const TritonSelectionGeometry* selection) const;
+	HRESULT PrepareImageNotice (const CTritonTextContent& content, IDWriteFactory* write, PaintItem& item);
+	VOID ReplayImageNotice (ITritonRenderSink& sink, const PaintItem& item) const;
 	HRESULT PrepareFileLabels (const CTritonTextContent& content, const CTritonGraphics& graphics,
 		const TritonFormControl& field, PaintItem& item);
 	VOID ReplayFilePicker (ITritonRenderSink& sink, const PaintItem& item, const TritonFormControl& field) const;

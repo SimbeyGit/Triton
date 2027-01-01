@@ -394,7 +394,8 @@ bool CTritonDocument::NeedsViewport (FLOAT width, FLOAT height) const
 {
 	return !m_fEditing && (m_srTextContent->NeedsButtonLabelProjection(m_fDesignMode) ||
 		(m_srTextContent->HasViewportQueries() && (m_viewWidth != width || m_viewHeight != height)) ||
-		(m_srTextContent->HasDisclosures() && m_srTextContent->PointerState().focused != m_pointerState.focused) ||
+		((m_srTextContent->HasDisclosures() || m_srTextContent->HasImageNotices()) &&
+			m_srTextContent->PointerState().focused != m_pointerState.focused) ||
 		((m_srTextContent->HasPointerRules() || m_srTextContent->HasWindowlessForms()) && !(m_srTextContent->PointerState() == m_pointerState)));
 }
 

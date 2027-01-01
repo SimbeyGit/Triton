@@ -113,6 +113,8 @@ CTritonControl::CTritonControl (HINSTANCE hInstance) :
 	m_scrollKeyLoad(0),
 	m_viewScrollGrab(0.0f),
 	m_nextFrameWork(0),
+	m_imagePress(-1),
+	m_imageElement(0),
 	m_disclosurePress(0),
 	m_disclosureSpace(0),
 	m_elementPress(0),
@@ -1142,6 +1144,7 @@ VOID CTritonControl::CancelSelectionDrag ()
 {
 	CancelObjectResize();
 	StopSelectionScroll();
+	m_imagePress = -1;
 	m_disclosurePress = 0;
 	m_elementPress = 0;
 	m_simplePress = 0;
@@ -1893,6 +1896,7 @@ LRESULT CALLBACK CTritonControl::WindowProc (HWND hwnd, UINT uMsg, WPARAM wParam
 				sysint link = content->LinkElement(index);
 				if(!pControl->m_srDocument->IsDesignMode() && ((link >= 0 &&
 					!TStrMatchLeftIChecked(content->GetElement(link).bstrHref, SLP(L"javascript:"))) ||
+					pControl->m_srDocument->RetryableImage(index) >= 0 ||
 					pControl->m_srDocument->DisclosureAt(index, text) >= 0))
 				{
 					cursor = CssCursorPointer;
@@ -2064,6 +2068,34 @@ LRESULT CTritonControl::HandleViewInput (CTritonControl* pControl, HWND hwnd, UI
 				{
 					return 0;
 				}
+				// This is a renderer action. Do not follow an enclosing link, activate
+				// a label or let an authored click simulate permission to retry.
+				if(pControl->m_srDocument && pControl->m_srDocument->GetTextContent()->HasImageNotices())
+				{
+					TStackRef<CTritonDocument> document(pControl->m_srDocument);
+					bool text;
+					const sysint hit = pControl->m_renderer.ElementAtPoint(document->GetTextContent(),
+						GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), &text);
+					const sysint image = document->RetryableImage(hit);
+					if(image >= 0)
+					{
+						if(WM_LBUTTONDOWN == uMsg && !(wParam & (MK_SHIFT | MK_CONTROL)))
+						{
+							const ULONG identity = document->GetTextContent()->GetElement(hit).editId;
+							const ULONG_PTR load = pControl->m_nDocumentLoad;
+							const ULONG generation = document->m_domGeneration;
+							document->FocusDomElement(hit, TritonEventPointer);
+							if(pControl->IsCurrentPress(document, hwnd, load, generation) &&
+								document->RetryableImage(document->FindDomIdentity(identity)) == image && pControl->CaptureView())
+							{
+								pControl->m_imagePress = image;
+								pControl->m_imageElement = identity;
+								pControl->m_labelDownPoint = lParam;
+							}
+						}
+						return 0;
+					}
+				}
 				ULONG pressed = 0;
 				if(pControl->HandleNumberPointer(lParam, wParam) ||
 					pControl->PressSimpleForm(lParam, wParam, WM_LBUTTONDBLCLK == uMsg || 0 != (wParam & MK_SHIFT)))
@@ -2167,6 +2199,29 @@ LRESULT CTritonControl::HandleViewInput (CTritonControl* pControl, HWND hwnd, UI
 		}
 		if(WM_MOUSELEAVE == uMsg)
 		{
+			return 0;
+		}
+		if(pControl && pControl->m_imagePress >= 0)
+		{
+			const bool drag = pControl->SelectionDragThreshold(lParam);
+			if(WM_LBUTTONUP == uMsg || drag)
+			{
+				TStackRef<CTritonDocument> document(pControl->m_srDocument);
+				const sysint image = pControl->m_imagePress;
+				const ULONG identity = pControl->m_imageElement;
+				const ULONG_PTR load = pControl->m_nDocumentLoad;
+				pControl->CancelSelectionDrag();
+				if(!drag && document && load == pControl->m_nDocumentLoad && document == pControl->m_srDocument)
+				{
+					bool text;
+					const sysint hit = pControl->m_renderer.ElementAtPoint(document->GetTextContent(),
+						GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), &text);
+					if(hit == document->FindDomIdentity(identity) && document->RetryableImage(hit) == image)
+					{
+						pControl->RetryImage(image);
+					}
+				}
+			}
 			return 0;
 		}
 		if(pControl)
@@ -2302,6 +2357,7 @@ LRESULT CTritonControl::HandleViewInput (CTritonControl* pControl, HWND hwnd, UI
 				pControl->m_viewScrollDrag = 0;
 				pControl->m_scrollDragElement = 0;
 				pControl->m_fPendingSelectionDrag = false;
+				pControl->m_imagePress = -1;
 				pControl->m_disclosurePress = 0;
 				pControl->m_elementPress = 0;
 				pControl->m_simplePress = 0;
@@ -2469,6 +2525,20 @@ LRESULT CTritonControl::HandleViewInput (CTritonControl* pControl, HWND hwnd, UI
 					pControl->m_highSurrogate = 0;
 				}
 				return 0;
+			}
+			if((VK_RETURN == wParam || VK_SPACE == wParam) && pControl->m_srDocument &&
+				GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_MENU) >= 0)
+			{
+				CTritonDocument* document = pControl->m_srDocument;
+				const sysint image = document->RetryableImage(document->FocusedDomElement());
+				if(image >= 0)
+				{
+					if(WM_KEYDOWN == uMsg && !(lParam & 0x40000000L))
+					{
+						pControl->RetryImage(image);
+					}
+					return 0;
+				}
 			}
 			if(pControl->HandleFormPickerKey(uMsg, wParam) || pControl->HandleSimpleFormKey(uMsg, wParam, lParam) || pControl->HandleDisclosureKey(uMsg, wParam, lParam))
 			{

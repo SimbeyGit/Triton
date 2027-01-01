@@ -331,6 +331,24 @@ VOID CTritonControl::FinishViewport ()
 	}
 }
 
+// A user gesture can reopen just one failed image. Reuse viewport work for
+// asynchronous completion, generation checks and presentation-only reflow.
+VOID CTritonControl::RetryImage (sysint image)
+{
+	if(!m_srDocument || m_srDocument->IsDesignMode() || m_fChangingActivation || m_fUpdatingViewport ||
+		m_srViewportResources || !PresentationWindow() || READYSTATE_COMPLETE != m_eDocumentState)
+	{
+		return;
+	}
+	CTritonResources* resources = m_srDocument->GetTextContent()->Resources();
+	if(resources && resources->BeginImageRetry(image))
+	{
+		m_srViewportResources.Set(resources);
+		resources->Resume(&m_nDocumentLoad, m_nDocumentLoad);
+		RefreshViewport();
+	}
+}
+
 VOID CTritonControl::RefreshViewport ()
 {
 	if(m_fChangingActivation || m_fUpdatingViewport || !PresentationWindow() || !m_srDocument || READYSTATE_COMPLETE != m_eDocumentState)
@@ -338,14 +356,15 @@ VOID CTritonControl::RefreshViewport ()
 		return;
 	}
 	CTritonTextContent* content = m_srDocument->GetTextContent();
-	if(!content->HasViewportQueries() && !content->HasPointerRules() && !content->HasWindowlessForms())
+	const bool retry = m_srViewportResources && m_srViewportResources->RetryingImage();
+	if(!retry && !content->HasImageNotices() && !content->HasViewportQueries() && !content->HasPointerRules() && !content->HasWindowlessForms())
 	{
 		return;
 	}
 	FLOAT width;
 	FLOAT height;
 	ReadDocumentViewport(width, height);
-	if(!m_srDocument->NeedsViewport(width, height))
+	if(!retry && !m_srDocument->NeedsViewport(width, height))
 	{
 		FinishViewport();
 		return;
@@ -375,10 +394,14 @@ VOID CTritonControl::RefreshViewport ()
 			return;
 		}
 		FinishViewport();
-		if(S_OK == hr)
+		if(S_OK == hr && generation == m_nDocumentLoad)
 		{
 			m_renderer.InvalidateLayout();
-			if(IsFrameContext())
+			if(retry)
+			{
+				document->ValidateDomFocus(-1);
+			}
+			if(retry || IsFrameContext())
 			{
 				InvalidatePresentation();
 			}
